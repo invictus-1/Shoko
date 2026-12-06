@@ -1,0 +1,341 @@
+//! What the setup changes on the PC, and how it changes it back. Everything is per user. Every
+//! location is in `Places`, so the self-test can point all of them somewhere harmless.
+
+use crate::win::{self, Folder, Value};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const EXE: &str = "Shoko.exe";
+pub const UNINSTALLER: &str = "Uninstall Shoko.exe";
+const LINK: &str = "Shoko.lnk";
+const PROGID: &str = "Shoko.Archive";
+const NOTICES: [(&str, &str); 2] = [
+    ("License.txt", include_str!("../../../LICENSE")),
+    ("Third-party licenses.txt", include_str!("../../../assets/third-party.txt")),
+];
+const EXTENSIONS: [&str; 7] = [".zip", ".cbz", ".tar", ".tgz", ".gz", ".tzst", ".zst"];
+
+const ARCHIVE_MENU: [(&str, &str); 5] = [
+    ("Open", ""),
+    ("Extract here", "--extract-here"),
+    ("Extract to...", "--extract"),
+    ("Check for damage", "--test"),
+    ("Add to new archive...", "--add"),
+];
+const FILE_MENU: [(&str, &str); 3] =
+    [("Compress to zip", "--zip"), ("Compress (Fast)", "--fast"), ("Add to new archive...", "--add")];
+
+#[derive(Clone)]
+pub struct Places {
+    pub dir: PathBuf,
+    pub start_menu: PathBuf,
+    pub desktop: PathBuf,
+    roaming: PathBuf,
+    local: PathBuf,
+    /// Goes before every registry path. Empty for a real install.
+    pub root: String,
+}
+
+impl Places {
+    pub fn real() -> Places {
+        let get = |f| win::folder(f).unwrap_or_default();
+        let local = get(Folder::Local);
+        let mut places = Places {
+            dir: local.join("Programs").join("Shoko"),
+            start_menu: get(Folder::StartMenu),
+            desktop: get(Folder::Desktop),
+            roaming: get(Folder::Roaming),
+            local,
+            root: String::new(),
+        };
+        if let Some(existing) = installed(&places) {
+            places.dir = existing.dir;
+        }
+        places
+    }
+
+    pub fn test(dir: &Path) -> Places {
+        let dir = std::path::absolute(dir).unwrap_or(dir.to_owned());
+        Places {
+            dir: dir.join("Programs").join("Shoko"),
+            start_menu: dir.join("Start menu"),
+            desktop: dir.join("Desktop"),
+            roaming: dir.join("Roaming"),
+            local: dir.join("Local"),
+            root: format!(r"Software\Shoko-selftest-{}\", std::process::id()),
+        }
+    }
+
+    pub fn exe(&self) -> PathBuf {
+        self.dir.join(EXE)
+    }
+    pub fn uninstall_key(&self) -> String {
+        self.key(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Shoko")
+    }
+    fn key(&self, path: &str) -> String {
+        format!("{}{path}", self.root)
+    }
+    fn class(&self, path: &str) -> String {
+        self.key(&format!(r"Software\Classes\{path}"))
+    }
+    /// The "Shoko" submenu on archives, and on other files and folders. An archive matches both its
+    /// own type and `*`. Both use the same key name, so Explorer should show only the first.
+    pub fn menus(&self) -> Vec<(String, &'static [(&'static str, &'static str)])> {
+        let archive = |e: &&str| (self.class(&format!(r"SystemFileAssociations\{e}\shell\Shoko")), &ARCHIVE_MENU[..]);
+        let mut menus: Vec<_> = EXTENSIONS.iter().map(archive).collect();
+        menus.push((self.class(r"*\shell\Shoko"), &FILE_MENU[..]));
+        menus.push((self.class(r"Directory\shell\Shoko"), &FILE_MENU[..]));
+        menus
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub start_menu: bool,
+    pub desktop: bool,
+    pub menu: bool,
+    pub open_with: bool,
+}
+
+impl Options {
+    /// An update keeps what was chosen before.
+    pub fn current(places: &Places) -> Options {
+        if installed(places).is_none() {
+            return Options { start_menu: true, desktop: false, menu: true, open_with: true };
+        }
+        Options {
+            start_menu: places.start_menu.join(LINK).exists(),
+            desktop: places.desktop.join(LINK).exists(),
+            menu: win::reg_get(&places.menus()[0].0, "MUIVerb").is_some(),
+            open_with: win::reg_get(&places.class(PROGID), "").is_some(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Installed {
+    pub dir: PathBuf,
+    pub version: String,
+}
+
+pub fn installed(places: &Places) -> Option<Installed> {
+    let key = places.uninstall_key();
+    let dir = PathBuf::from(win::reg_get(&key, "InstallLocation")?);
+    let version = win::reg_get(&key, "DisplayVersion").unwrap_or_default();
+    (dir.is_absolute() && dir.join(EXE).is_file()).then_some(Installed { dir, version })
+}
+
+#[derive(Default)]
+pub struct Progress {
+    pub done: f32,
+    /// Each step with where it begins.
+    pub steps: Vec<(f32, &'static str)>,
+    pub result: Option<Result<(), String>>,
+}
+pub type Shared = Arc<Mutex<Progress>>;
+
+fn step(job: &Shared, at: f32, what: &'static str) {
+    if let Ok(mut job) = job.lock() {
+        job.done = at;
+        job.steps.push((at, what));
+    }
+}
+
+pub fn payload() -> Result<Vec<u8>, String> {
+    static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zst"));
+    if PACKED.is_empty() {
+        return Err("This setup was built without Shoko inside.".into());
+    }
+    zstd::decode_all(PACKED).map_err(|_| "This setup is damaged. Download it again.".into())
+}
+
+pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), String> {
+    step(job, 0.02, "Unpacking");
+    let bytes = payload()?;
+    step(job, 0.3, "Copying files");
+    let (dir, exe) = (&places.dir, places.exe());
+    if !dir.is_absolute() {
+        return Err("Choose a folder in Options.".into());
+    }
+    let cant = |e: io::Error| match e.kind() {
+        io::ErrorKind::PermissionDenied => {
+            format!("Setup can't write to {}. Choose another folder in Options.", dir.display())
+        }
+        _ => format!("Setup couldn't write to {} ({e}).", dir.display()),
+    };
+    fs::create_dir_all(dir).map_err(cant)?;
+    let new = dir.join("Shoko.exe.new");
+    fs::write(&new, bytes).map_err(cant)?;
+    if exe.exists() {
+        // A running exe can be renamed but not replaced. Shoko deletes the old one when it next starts.
+        let old = dir.join("Shoko.exe.old");
+        let _ = fs::remove_file(&old);
+        fs::rename(&exe, &old).map_err(|_| "Shoko is busy. Close it, then try again.".to_owned())?;
+        let _ = fs::remove_file(&old);
+    }
+    fs::rename(&new, &exe).map_err(cant)?;
+    if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
+        let _ = remove_files(&old.dir);
+    }
+    for (name, text) in NOTICES {
+        fs::write(dir.join(name), text).map_err(cant)?;
+    }
+    let uninstaller = dir.join(UNINSTALLER);
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !same(&me, &uninstaller) {
+        fs::copy(me, &uninstaller).map_err(cant)?;
+    }
+
+    step(job, 0.6, "Adding shortcuts");
+    for (on, folder) in [(options.start_menu, &places.start_menu), (options.desktop, &places.desktop)] {
+        let link = folder.join(LINK);
+        if on {
+            let _ = fs::create_dir_all(folder);
+            win::make_shortcut(&link, &exe, "Open and make archives")
+                .map_err(|e| format!("A shortcut couldn't be made ({e})."))?;
+        } else {
+            remove_shortcut(&link, &exe);
+        }
+    }
+
+    step(job, 0.75, "Setting up the right-click menu");
+    unregister(places);
+    if options.menu {
+        add_menus(places)?;
+    }
+    if options.open_with {
+        add_open_with(places)?;
+    }
+
+    step(job, 0.9, "Registering with Windows");
+    let key = places.uninstall_key();
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    let size: u64 = files.filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+    let uninstall = format!("\"{}\"", uninstaller.display());
+    for (name, value) in [
+        ("DisplayName", "Shoko"),
+        ("DisplayVersion", env!("CARGO_PKG_VERSION")),
+        ("Publisher", "invictus-1"),
+        ("DisplayIcon", &format!("{},0", exe.display())),
+        ("InstallLocation", &dir.display().to_string()),
+        ("UninstallString", &uninstall),
+        ("QuietUninstallString", &format!("{uninstall} --uninstall --quiet")),
+    ] {
+        win::reg_set(&key, name, Value::Text(value))?;
+    }
+    for (name, value) in [("EstimatedSize", (size / 1024) as u32), ("NoModify", 1), ("NoRepair", 1)] {
+        win::reg_set(&key, name, Value::Number(value))?;
+    }
+    if places.root.is_empty() {
+        win::refresh_explorer();
+    }
+    step(job, 1.0, "Done");
+    Ok(())
+}
+
+fn add_menus(places: &Places) -> Result<(), String> {
+    let exe = places.exe().display().to_string();
+    for (key, items) in places.menus() {
+        let values = [
+            ("MUIVerb", "Shoko"),
+            ("Icon", &exe),
+            ("SubCommands", ""),
+            ("MultiSelectModel", "Player"),
+            ("NeverDefault", ""),
+        ];
+        for (name, value) in values {
+            win::reg_set(&key, name, Value::Text(value))?;
+        }
+        for (i, (label, verb)) in items.iter().enumerate() {
+            let item = format!(r"{key}\shell\{i}");
+            win::reg_set(&item, "MUIVerb", Value::Text(label))?;
+            win::reg_set(&item, "MultiSelectModel", Value::Text("Player"))?;
+            let verb = if verb.is_empty() { String::new() } else { format!("{verb} ") };
+            win::reg_set(&format!(r"{item}\command"), "", Value::Text(&format!("\"{exe}\" {verb}\"%1\"")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Offers Shoko under "Open with" and in Default apps. It never takes over a file type by itself.
+fn add_open_with(places: &Places) -> Result<(), String> {
+    let exe = places.exe().display().to_string();
+    let class = places.class(PROGID);
+    win::reg_set(&class, "", Value::Text("Archive"))?;
+    win::reg_set(&format!(r"{class}\DefaultIcon"), "", Value::Text(&format!("{exe},0")))?;
+    win::reg_set(&format!(r"{class}\shell\open\command"), "", Value::Text(&format!("\"{exe}\" \"%1\"")))?;
+    let about = places.key(r"Software\Shoko\Capabilities");
+    win::reg_set(&about, "ApplicationName", Value::Text("Shoko"))?;
+    win::reg_set(&about, "ApplicationDescription", Value::Text("Open and make archives"))?;
+    for e in EXTENSIONS {
+        win::reg_set(&places.class(&format!(r"{e}\OpenWithProgids")), PROGID, Value::Text(""))?;
+        win::reg_set(&format!(r"{about}\FileAssociations"), e, Value::Text(PROGID))?;
+    }
+    win::reg_set(&places.key(r"Software\RegisteredApplications"), "Shoko", Value::Text(r"Software\Shoko\Capabilities"))
+}
+
+fn unregister(places: &Places) {
+    for (key, _) in places.menus() {
+        win::reg_delete(&key);
+    }
+    win::reg_delete(&places.class(PROGID));
+    win::reg_delete(&places.key(r"Software\Shoko"));
+    win::reg_delete_value(&places.key(r"Software\RegisteredApplications"), "Shoko");
+    for e in EXTENSIONS {
+        // The key is shared with other programs; only our own value goes.
+        win::reg_delete_value(&places.class(&format!(r"{e}\OpenWithProgids")), PROGID);
+    }
+}
+
+pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
+    step(job, 0.05, "Removing files");
+    let exe = places.exe();
+    remove_files(&places.dir)?;
+    step(job, 0.4, "Removing shortcuts");
+    remove_shortcut(&places.start_menu.join(LINK), &exe);
+    remove_shortcut(&places.desktop.join(LINK), &exe);
+    step(job, 0.6, "Removing the right-click menu");
+    unregister(places);
+    win::reg_delete(&places.uninstall_key());
+    if places.root.is_empty() {
+        win::refresh_explorer();
+    }
+    step(job, 0.85, "Tidying up");
+    // The list of recent archives and the right-click scratch folder.
+    let _ = fs::remove_file(places.roaming.join(r"Shoko\recent.txt"));
+    let _ = fs::remove_dir(places.roaming.join("Shoko"));
+    let _ = fs::remove_dir_all(places.local.join(r"Shoko\spool"));
+    let _ = fs::remove_dir(places.local.join("Shoko"));
+    step(job, 1.0, "Done");
+    Ok(())
+}
+
+/// Only Shoko's own files, then the folder if nothing else is in it.
+fn remove_files(dir: &Path) -> Result<(), String> {
+    let exe = dir.join(EXE);
+    if exe.exists() {
+        fs::remove_file(exe).map_err(|_| "Shoko is still open. Close it, then try again.".to_owned())?;
+    }
+    for name in ["Shoko.exe.old", "Shoko.exe.new", UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)) {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    let _ = fs::remove_dir(dir);
+    Ok(())
+}
+
+/// Leaves a shortcut alone if it opens something else.
+fn remove_shortcut(link: &Path, exe: &Path) {
+    if opens(link, exe) {
+        let _ = fs::remove_file(link);
+    }
+}
+
+pub fn opens(link: &Path, exe: &Path) -> bool {
+    win::shortcut_target(link).is_some_and(|t| t.as_os_str().eq_ignore_ascii_case(exe))
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}

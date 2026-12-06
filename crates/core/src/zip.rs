@@ -8,7 +8,6 @@ use rawzip::{CompressionMethod, FileReader, ZipArchive, ZipArchiveEntryWayfinder
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, SystemTime};
 
 const UNICODE_PATH: u16 = 0x7075;
@@ -88,8 +87,7 @@ impl Zip {
 
     pub fn extract(&self, out: &Output) -> Result<()> {
         self.reject_overlaps()?;
-        let total = self.entries.iter().map(|e| e.info.size).fold(0, u64::saturating_add);
-        out.control.bytes_total.store(total, Relaxed);
+        out.expect(self.entries.iter().map(|e| (e.info.name.as_str(), e.info.size)));
         let mut order: Vec<&Entry> = self.entries.iter().collect();
         order.sort_by_key(|e| std::cmp::Reverse(e.info.size.max(BIG)));
         pipeline::run(

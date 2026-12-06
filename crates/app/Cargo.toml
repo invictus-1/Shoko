@@ -1,0 +1,16 @@
+[package]
+name = "shoko-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+egui = "0.37.0"
+rfd = { version = "0.18.0", default-features = false }
+shoko-core = { path = "../core" }
+shoko-look = { path = "../look" }
+
+[lints]
+workspace = true

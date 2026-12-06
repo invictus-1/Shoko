@@ -2,7 +2,7 @@
 
 use crate::platform::write_web_mark;
 use crate::sanitize::{PathProblem, SafePath, sanitize};
-use crate::{Control, Error, Limits, Result};
+use crate::{Control, Error, ExtractOptions, Limits, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -20,6 +20,28 @@ pub enum Conflict {
     Rename,
     Skip,
     Overwrite,
+}
+
+/// Part of an archive. Names are cleaned paths with forward slashes; a folder includes its contents.
+#[derive(Debug, Clone, Default)]
+pub struct Selection {
+    pub names: HashSet<String>,
+    /// How many leading folders to leave out of the result.
+    pub skip: usize,
+}
+
+impl Selection {
+    fn place(&self, path: SafePath) -> Option<SafePath> {
+        let mut at = String::new();
+        let chosen = path.components().iter().any(|c| {
+            if !at.is_empty() {
+                at.push('/');
+            }
+            at.push_str(c);
+            self.names.contains(&at)
+        });
+        if chosen { path.skip(self.skip) } else { None }
+    }
 }
 
 /// What happened, including everything that was blocked or changed. Nothing is silent.
@@ -40,6 +62,7 @@ pub(crate) struct Output<'a> {
     root: Option<PathBuf>,
     web_mark: Option<Vec<u8>>,
     conflict: Conflict,
+    selection: Option<&'a Selection>,
     limits: &'a Limits,
     pub control: &'a Control,
     archive_size: u64,
@@ -60,8 +83,7 @@ impl<'a> Output<'a> {
     pub fn new(
         root: Option<&Path>,
         web_mark: Option<Vec<u8>>,
-        conflict: Conflict,
-        limits: &'a Limits,
+        options: &'a ExtractOptions,
         control: &'a Control,
         archive_size: u64,
     ) -> Result<Self> {
@@ -73,8 +95,9 @@ impl<'a> Output<'a> {
         Ok(Output {
             root,
             web_mark,
-            conflict,
-            limits,
+            conflict: options.conflict,
+            selection: options.selection.as_ref(),
+            limits: &options.limits,
             control,
             archive_size,
             produced: AtomicU64::new(0),
@@ -110,17 +133,29 @@ impl<'a> Output<'a> {
     pub fn accept(&self, name: &str, is_dir: bool) -> Option<SafePath> {
         match sanitize(name) {
             Ok(path) => {
+                let path = match self.selection {
+                    Some(s) => s.place(path)?,
+                    None => path,
+                };
                 if path.altered {
                     self.note(format!("{} was saved as {path}", printable(name)));
                 }
                 Some(path)
             }
+            Err(_) if self.selection.is_some() => None,
             Err(PathProblem::Empty) if is_dir => None,
             Err(why) => {
                 self.problem(name, format_args!("blocked, the path {why}"));
                 None
             }
         }
+    }
+
+    /// Unpacked size of everything that will be written, for progress.
+    pub fn expect<'n>(&self, entries: impl Iterator<Item = (&'n str, u64)>) {
+        let wanted = |name: &str| self.selection.is_none_or(|s| sanitize(name).is_ok_and(|p| s.place(p).is_some()));
+        let total = entries.filter(|(name, _)| wanted(name)).fold(0u64, |sum, (_, size)| sum.saturating_add(size));
+        self.control.bytes_total.store(total, Relaxed);
     }
 
     pub fn make_dir(&self, path: &SafePath) -> Result<()> {
@@ -192,6 +227,9 @@ impl<'a> Output<'a> {
     /// Opens a new file for an entry. `Ok(None)` means the user's conflict rule skipped it.
     pub fn create(&self, path: &SafePath) -> Result<Option<OutFile<'_>>> {
         self.control.check()?;
+        if let Some(name) = path.components().last() {
+            self.control.set_current(name);
+        }
         let wrap = |file, path, replace| OutFile { out: self, file, path, replace, written: 0, done: false };
         if self.root.is_none() {
             return Ok(Some(wrap(None, PathBuf::new(), None)));

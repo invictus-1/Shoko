@@ -230,7 +230,7 @@ fn items_in<'i>(items: &'i [Item], f: &Frame) -> impl Iterator<Item = (usize, &'
 }
 
 pub(crate) fn extract_indexed<'a>(file: &File, index: &Index, out: &'a Output<'a>) -> Result<()> {
-    out.control.bytes_total.store(index.items.iter().map(|i| i.size).sum(), Relaxed);
+    out.expect(index.items.iter().map(|i| (i.name.as_str(), i.size)));
     let mut spanning: HashMap<usize, Spanning<'a>> = HashMap::new();
     for f in &index.frames {
         for (n, i) in items_in(&index.items, f).filter(|(_, i)| i.start >= f.start) {

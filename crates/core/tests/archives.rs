@@ -186,6 +186,19 @@ fn equal_names_never_overwrite_each_other() {
 }
 
 #[test]
+fn only_the_selection_is_unpacked() {
+    let t = Temp::new();
+    zip_with(
+        &t.join("s.zip"),
+        &[(b"a/b/one.txt", b"1"), (b"a/b/c/two.txt", b"2"), (b"a/bb.txt", b"3"), (b"../x", b"4")],
+    );
+    let selection = Some(Selection { names: ["a/b".to_owned()].into(), skip: 1 });
+    let report = x(&t.join("s.zip"), &t.join("o"), &ExtractOptions { selection, ..direct() }).unwrap();
+    assert_eq!((report.files, report.problems.len()), (2, 0));
+    assert!(t.join("o/b/one.txt").exists() && t.join("o/b/c/two.txt").exists());
+}
+
+#[test]
 fn japanese_names_decode() {
     let t = Temp::new();
     // "ソフト/表示.txt" in Shift-JIS: both ソ and 表 contain a raw backslash byte.

@@ -1,5 +1,5 @@
 use crate::names::NameEncoding;
-use crate::output::{BUFFER, Conflict, Output, Report, numbered};
+use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
 use crate::sanitize::sanitize;
 use crate::{Control, Error, Format, Limits, Result, platform, tarball, zip::Zip};
 use std::fs;
@@ -14,6 +14,17 @@ pub struct EntryInfo {
     pub modified: Option<SystemTime>,
     pub is_dir: bool,
     pub encrypted: bool,
+}
+
+impl EntryInfo {
+    /// Local time as `2026-12-06 14:05`, or nothing if the archive does not say.
+    pub fn modified_text(&self) -> String {
+        let time = self.modified.and_then(|t| jiff::Timestamp::try_from(t).ok());
+        time.map_or_else(String::new, |t| {
+            let d = jiff::tz::TimeZone::system().to_datetime(t);
+            format!("{:04}-{:02}-{:02} {:02}:{:02}", d.year(), d.month(), d.day(), d.hour(), d.minute())
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -38,6 +49,8 @@ pub struct ExtractOptions {
     pub destination: Destination,
     pub conflict: Conflict,
     pub encoding: NameEncoding,
+    /// `None` unpacks everything.
+    pub selection: Option<Selection>,
     pub limits: Limits,
 }
 
@@ -106,7 +119,7 @@ fn unpack(
 ) -> Result<Report> {
     let limits = &options.limits;
     let mark = into.and_then(|_| platform::read_web_mark(archive));
-    let out = Output::new(into, mark, options.conflict, limits, control, size_of(archive)?)?;
+    let out = Output::new(into, mark, options, control, size_of(archive)?)?;
     match format {
         Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(&out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {

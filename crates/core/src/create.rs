@@ -305,6 +305,7 @@ pub fn create_zip(
         match job {
             Job::Batch(batch) => {
                 for source in batch {
+                    control.set_current(&source.name);
                     if let Err(e) = read_small(&source, &mut w.buf) {
                         note(problems, &source, e);
                         continue;
@@ -314,6 +315,7 @@ pub fn create_zip(
                 }
             }
             Job::Part(part) => {
+                control.set_current(&part.source.name);
                 part.read(&mut w.buf)?;
                 let (compress, last) = (part.compress, part.is_last());
                 pieces.push(w.piece((part.offset == 0).then_some(part.source), compress, last)?);
@@ -461,6 +463,7 @@ impl FastWorker {
         match job {
             Job::Batch(batch) => {
                 for source in batch {
+                    control.set_current(&source.name);
                     if let Err(e) = read_small(&source, buf) {
                         note(problems, &source, e);
                         continue;
@@ -475,6 +478,7 @@ impl FastWorker {
                 if part.offset == 0 {
                     items.push(tar_headers(plain, &part.source, part.source.size));
                 }
+                control.set_current(&part.source.name);
                 part.read(buf)?;
                 plain.extend_from_slice(buf);
                 if part.is_last() {

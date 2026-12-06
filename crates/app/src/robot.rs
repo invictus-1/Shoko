@@ -1,0 +1,65 @@
+//! Debug builds only: plays keys and clicks, then saves a picture of the window and quits.
+//!
+//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,text:abc,wait"
+
+use egui::{Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2};
+
+pub struct Robot {
+    shot: Option<std::path::PathBuf>,
+    steps: Vec<String>,
+    next: f64,
+}
+
+impl Default for Robot {
+    fn default() -> Self {
+        let steps = std::env::var("SHOKO_DO").unwrap_or_default();
+        let steps = steps.split(',').filter(|s| !s.is_empty()).rev().map(str::to_owned).collect();
+        Robot { shot: std::env::var_os("SHOKO_SHOT").map(Into::into), steps, next: 1.0 }
+    }
+}
+
+impl Robot {
+    pub fn drive(&mut self, ctx: &egui::Context, input: &mut RawInput) {
+        if self.shot.is_none() {
+            return;
+        }
+        ctx.request_repaint();
+        input.focused = true;
+        let time = ctx.input(|i| i.time);
+        if time < self.next {
+            return;
+        }
+        self.next = time + 0.1;
+        let Some(step) = self.steps.pop() else {
+            let Some(path) = self.shot.take() else { return };
+            let done = ctx.clone();
+            let save = egui::ScreenshotCallback::new(move |image| {
+                let _ = shoko_look::save_bmp(&path, &image);
+                done.send_viewport_cmd(ViewportCommand::Close);
+            });
+            return ctx.send_viewport_cmd(ViewportCommand::Screenshot(save));
+        };
+        if step == "wait" {
+            self.next = time + 1.0;
+        } else if let Some(text) = step.strip_prefix("text:") {
+            input.events.push(Event::Text(text.into()));
+        } else if let Some(at) = step.strip_prefix("click:") {
+            let at: Vec<f32> = at.split(':').filter_map(|n| n.parse().ok()).collect();
+            let pos = pos2(at[0], at[1]);
+            input.events.push(Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+                input.events.push(Event::PointerButton { pos, button, pressed, modifiers });
+            }
+        } else {
+            let (modifiers, name) = match step.split_once('+') {
+                Some(("ctrl", k)) => (Modifiers::CTRL | Modifiers::COMMAND, k),
+                Some((_, k)) => (Modifiers::SHIFT, k),
+                None => (Modifiers::NONE, step.as_str()),
+            };
+            input.events.push(Event::ModifiersChanged(modifiers));
+            let key = Key::from_name(name).expect("a key name");
+            input.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+        }
+    }
+}

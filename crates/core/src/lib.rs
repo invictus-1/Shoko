@@ -21,4 +21,4 @@ pub use error::{Error, Result};
 pub use extract::{Destination, EntryInfo, ExtractOptions, Listing, extract, list, test};
 pub use format::Format;
 pub use names::NameEncoding;
-pub use output::{Conflict, Report};
+pub use output::{Conflict, Report, Selection};

@@ -1,0 +1,25 @@
+[package]
+name = "shoko-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+egui = "0.37.0"
+raw-window-handle = "0.6"
+rfd = { version = "0.18.0", default-features = false }
+shoko-look = { path = "../look" }
+zstd = { version = "0.14.5", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Com", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+zstd = { version = "0.14.5", default-features = false }
+
+# Shortcuts and the registry are only reachable through unsafe Windows calls. They all live in
+# src/win.rs, the single exception; see SECURITY.md.
+[lints.rust]
+unsafe_code = "deny"

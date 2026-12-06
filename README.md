@@ -1,6 +1,6 @@
 # Shoko 書庫
 
-A fast, modern archiver for Windows. Early development: the engine and a command-line tool work, the app does not exist yet.
+A fast, modern archiver for Windows. Early development.
 
 | | Open | Create |
 |---|---|---|
@@ -19,7 +19,12 @@ shoko test    photos.zip
 
 The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 
+`build-support/make-setup.ps1` builds `dist/Shoko-Setup.exe`.
+
 - `crates/core`: the engine, no UI code
+- `crates/app`: the window and the right-click actions
+- `crates/setup`: the installer and uninstaller
+- `crates/look`: colours, fonts and controls shared by both
 - `crates/cli`: the command-line tool
 - `bench/run.ps1`: benchmark against NanaZip
 - [SECURITY.md](SECURITY.md), [docs/LIBRARIES.md](docs/LIBRARIES.md)

@@ -16,6 +16,21 @@ pub enum Format {
     Single(Compression),
 }
 
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        use Compression::*;
+        f.write_str(match self {
+            Format::Zip => "ZIP",
+            Format::Tar(None) => "TAR",
+            Format::Tar(Gzip) => "TAR.GZ",
+            Format::Tar(Zstd) => "TAR.ZST",
+            Format::Single(None) => "File",
+            Format::Single(Gzip) => "GZ",
+            Format::Single(Zstd) => "ZST",
+        })
+    }
+}
+
 const EXTENSIONS: &[(&str, Format)] = &[
     (".zip", Format::Zip),
     (".cbz", Format::Zip),
@@ -36,6 +51,11 @@ impl Format {
             let (stem, tail) = (name.get(..cut)?, name.get(cut..)?);
             (tail.eq_ignore_ascii_case(ext) && !stem.is_empty()).then(|| (*format, stem.to_owned()))
         })
+    }
+
+    /// Whether the name looks like something we can open. Does not touch the file.
+    pub fn is_known(path: &Path) -> bool {
+        Format::from_name(path).is_some()
     }
 
     /// The extension picks the reader and the signature must agree. Contents alone never

@@ -13,14 +13,17 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - { os: windows-latest, packages: --workspace }
+          # The window and installer are for Windows only.
+          - { os: ubuntu-latest, packages: -p shoko-core -p shoko-cli }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets
-      - run: cargo test --locked --release
+      - run: cargo clippy --locked --all-targets ${{ matrix.packages }}
+      - run: cargo test --locked --release ${{ matrix.packages }}
   dependencies:
     runs-on: ubuntu-latest
     env:

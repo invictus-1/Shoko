@@ -20,6 +20,15 @@ impl SafePath {
     pub fn components(&self) -> &[String] {
         &self.components
     }
+
+    /// Drops leading folders. `None` if nothing would be left.
+    pub fn skip(mut self, folders: usize) -> Option<SafePath> {
+        if folders >= self.components.len() {
+            return None;
+        }
+        self.components.drain(..folders);
+        Some(self)
+    }
 }
 
 impl fmt::Display for SafePath {

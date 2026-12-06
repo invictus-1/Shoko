@@ -18,7 +18,9 @@ Not covered: another program on the same PC swapping folders for links while Sho
 
 ## How it is checked
 
-- Our own code contains no `unsafe` (`forbid(unsafe_code)`).
+- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with one written exception: `crates/setup/src/win.rs`.
+  The installer needs Windows calls for shortcuts and the registry that Rust cannot check. They are all in that one
+  file, each with its reason, and it never touches archives.
 - The only C code is libzstd. Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for
   longer: `cargo +nightly fuzz run zip`.
 - `cargo audit` and `cargo deny` run on every change and weekly.

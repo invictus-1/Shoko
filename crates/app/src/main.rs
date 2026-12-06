@@ -1,0 +1,81 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Shoko's window.
+//!
+//!     Shoko [archive]              browse
+//!     Shoko --extract-here A...    unpack beside the archive
+//!     Shoko --extract A            ask where
+//!     Shoko --test A...            check
+//!     Shoko --zip F... / --fast F...   compress beside the files
+//!     Shoko --add F...             ask for name and format
+//!
+//! The right-click menu uses the `--` forms. They show a small progress card, or nothing at all
+//! if the job finishes before a window would be worth opening.
+
+mod app;
+mod browse;
+mod jobs;
+mod model;
+#[cfg(debug_assertions)]
+mod robot;
+mod spool;
+
+use jobs::{Job, Task};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// A job done within this time never opens a window.
+const PATIENCE: Duration = Duration::from_millis(250);
+
+fn main() -> eframe::Result {
+    let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let verb = args.first().and_then(|a| a.to_str()).and_then(|a| a.strip_prefix("--")).map(str::to_owned);
+    if verb.is_some() {
+        args.remove(0);
+    }
+    args = args.into_iter().map(|a| std::path::absolute(&a).unwrap_or(a)).collect();
+    // Explorer starts one Shoko per selected file; only one of them gets to continue.
+    if let Some(verb @ ("zip" | "fast" | "add" | "extract-here" | "test")) = verb.as_deref() {
+        args = spool::gather(verb, args);
+        if args.is_empty() {
+            return Ok(());
+        }
+    }
+    let job = |task| app::Start::Job(Box::new(Job::start(task)));
+    let start = match verb.as_deref() {
+        Some("extract-here") => job(Task::ExtractHere { archives: args, options: Default::default() }),
+        Some("test") => job(Task::Test { archives: args }),
+        Some("add") => app::Start::AskCreate(args),
+        Some(verb @ ("zip" | "fast")) => {
+            let (fast, options) = (verb == "fast", Default::default());
+            job(Task::Create { output: jobs::default_output(&args, fast), files: args, fast, options })
+        }
+        Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
+        _ => args.into_iter().next().map_or(app::Start::Home, app::Start::Browse),
+    };
+    // Checking exists to show its answer, so that one always opens a window.
+    if let app::Start::Job(job) = &start
+        && !matches!(job.task, Task::Test { .. })
+        && job.finishes_cleanly_within(PATIENCE)
+    {
+        return Ok(());
+    }
+
+    let size = match &start {
+        app::Start::Job(_) => [460.0, 250.0],
+        app::Start::AskExtract(_) => [520.0, 290.0],
+        app::Start::AskCreate(_) => [520.0, 380.0],
+        _ => [1040.0, 680.0],
+    };
+    let small = size[0] < 600.0;
+    let icon = include_bytes!("../../../assets/icon/64.rgba").to_vec();
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Shoko")
+        .with_inner_size(size)
+        .with_min_inner_size(if small { size } else { [560.0, 400.0] })
+        .with_resizable(!small)
+        .with_maximize_button(!small)
+        .with_drag_and_drop(true)
+        .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 });
+    let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
+    eframe::run_native("Shoko", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start, small)))))
+}

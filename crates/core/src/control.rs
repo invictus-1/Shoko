@@ -1,5 +1,6 @@
 use crate::{Error, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// Shared between a running job and whoever is watching it. The UI polls the counters.
@@ -11,6 +12,7 @@ pub struct Control {
     /// Zero while unknown (streamed formats do not say how big they are).
     pub bytes_total: AtomicU64,
     pub files_done: AtomicU64,
+    current: Mutex<String>,
 }
 
 impl Control {
@@ -19,6 +21,19 @@ impl Control {
     }
     pub fn set_paused(&self, paused: bool) {
         self.pause.store(paused, Relaxed);
+    }
+    pub fn is_paused(&self) -> bool {
+        self.pause.load(Relaxed)
+    }
+    /// The file most recently started.
+    pub fn current(&self) -> String {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+    pub(crate) fn set_current(&self, name: &str) {
+        // Only for display: skip it rather than make workers wait for each other.
+        if let Ok(mut current) = self.current.try_lock() {
+            name.clone_into(&mut current);
+        }
     }
     pub(crate) fn check(&self) -> Result<()> {
         while self.pause.load(Relaxed) && !self.cancel.load(Relaxed) {
