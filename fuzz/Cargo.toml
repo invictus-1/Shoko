@@ -1,0 +1,38 @@
+[package]
+name = "shoko-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+shoko-core = { path = "../crates/core" }
+
+[[bin]]
+name = "sanitize"
+path = "fuzz_targets/sanitize.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "zip"
+path = "fuzz_targets/zip.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tar"
+path = "fuzz_targets/tar.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tar_zst"
+path = "fuzz_targets/tar_zst.rs"
+test = false
+doc = false
+
+[workspace]

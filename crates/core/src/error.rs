@@ -1,0 +1,49 @@
+use std::{fmt, io, path::Path};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+pub enum Error {
+    Cancelled,
+    /// The file is not a format we open, or its contents do not match its extension.
+    Unsupported(String),
+    /// Damaged, truncated or deliberately malformed archive.
+    Corrupt(String),
+    /// A zip-bomb limit was hit.
+    Limit(String),
+    Io {
+        context: String,
+        source: io::Error,
+    },
+}
+
+impl Error {
+    pub(crate) fn corrupt(e: impl fmt::Display) -> Self {
+        Error::Corrupt(e.to_string())
+    }
+    pub(crate) fn io(path: &Path, source: io::Error) -> Self {
+        Error::Io { context: path.display().to_string(), source }
+    }
+    /// Errors that must stop the whole job rather than only the current entry.
+    pub(crate) fn is_fatal(&self) -> bool {
+        match self {
+            Error::Cancelled | Error::Limit(_) => true,
+            Error::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Cancelled => write!(f, "cancelled"),
+            Error::Unsupported(m) => write!(f, "not supported: {m}"),
+            Error::Corrupt(m) => write!(f, "damaged archive: {m}"),
+            Error::Limit(m) => write!(f, "stopped by safety limit: {m}"),
+            Error::Io { context, source } => write!(f, "{context}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

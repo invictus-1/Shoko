@@ -1,0 +1,532 @@
+//! Archive creation. Big files are cut into pieces and small ones grouped, so both use all cores.
+
+use crate::index::{self, Item};
+use crate::output::{create_numbered, printable};
+use crate::platform::read_exact_at;
+use crate::{Control, Error, Result, pipeline};
+use flate2::{Compress, Compression, FlushCompress, Status};
+use rawzip::{CompressionMethod, DataDescriptorOutput, ZipArchiveWriter, time::UtcDateTime};
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
+
+/// Independent zstd blocks. Bigger compresses slightly better; smaller uses less memory.
+const FAST_CHUNK: usize = 4 << 20;
+const ZIP_CHUNK: usize = 1 << 20;
+const BATCH_FILES: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct CreateOptions {
+    /// 1 to 9.
+    pub zip_level: u32,
+    /// 1 to 19.
+    pub zstd_level: i32,
+}
+
+impl Default for CreateOptions {
+    fn default() -> Self {
+        CreateOptions { zip_level: 6, zstd_level: 3 }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct CreateReport {
+    pub output: PathBuf,
+    pub files: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    /// Files that could not be read and links that were left out.
+    pub problems: Vec<String>,
+}
+
+type Problems = Mutex<Vec<String>>;
+
+#[derive(Debug, Clone)]
+struct Source {
+    path: PathBuf,
+    /// Forward slashes, no trailing slash.
+    name: String,
+    size: u64,
+    mtime: u64,
+    is_dir: bool,
+}
+
+fn unix_secs(meta: &fs::Metadata) -> u64 {
+    let since = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+    since.map_or(0, |d| d.as_secs())
+}
+
+fn scan(inputs: &[PathBuf], control: &Control, problems: &mut Vec<String>) -> Result<Vec<Source>> {
+    let mut found = Vec::new();
+    let mut stack = Vec::new();
+    for input in inputs.iter().rev() {
+        let full = fs::canonicalize(input).map_err(|e| Error::io(input, e))?;
+        let name = full.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+        let name = name.ok_or_else(|| Error::Unsupported(format!("{} cannot be archived", input.display())))?;
+        let meta = fs::metadata(&full).map_err(|e| Error::io(input, e))?;
+        stack.push((full, name, meta));
+    }
+    while let Some((path, name, meta)) = stack.pop() {
+        control.check()?;
+        let is_dir = meta.is_dir();
+        if is_dir {
+            let children = match fs::read_dir(&path) {
+                Ok(c) => c,
+                Err(e) => {
+                    problems.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            for child in children {
+                let child = child.map_err(|e| Error::io(&path, e))?;
+                let file_name = child.file_name();
+                let Some(text) = file_name.to_str() else {
+                    problems.push(format!("{name}/{}: the name is not valid text, skipped", file_name.display()));
+                    continue;
+                };
+                let child_name = format!("{name}/{text}");
+                match child.metadata() {
+                    Ok(m) if m.file_type().is_symlink() => problems.push(format!("{child_name}: link, skipped")),
+                    Ok(m) => stack.push((child.path(), child_name, m)),
+                    Err(e) => problems.push(format!("{child_name}: {e}")),
+                }
+            }
+        }
+        let size = if is_dir { 0 } else { meta.len() };
+        found.push(Source { size, mtime: unix_secs(&meta), path, name, is_dir });
+    }
+    Ok(found)
+}
+
+/// One slice of a big file.
+struct Part {
+    source: Source,
+    file: Arc<File>,
+    offset: u64,
+    len: usize,
+    compress: bool,
+}
+
+impl Part {
+    fn is_last(&self) -> bool {
+        self.offset + self.len as u64 == self.source.size
+    }
+    fn read(&self, buf: &mut Vec<u8>) -> Result<()> {
+        buf.resize(self.len, 0);
+        read_exact_at(&self.file, buf, self.offset).map_err(|e| Error::io(&self.source.path, e))
+    }
+}
+
+enum Job {
+    /// Several whole small files (or folders).
+    Batch(Vec<Source>),
+    Part(Part),
+}
+
+fn plan(
+    sources: Vec<Source>,
+    chunk: usize,
+    problems: &Problems,
+    send: &mut dyn FnMut(Job) -> Result<()>,
+) -> Result<()> {
+    let (mut batch, mut batch_size) = (Vec::new(), 0);
+    for mut source in sources {
+        if source.size <= chunk as u64 {
+            if batch_size + source.size > chunk as u64 || batch.len() >= BATCH_FILES {
+                send(Job::Batch(std::mem::take(&mut batch)))?;
+                batch_size = 0;
+            }
+            batch_size += source.size;
+            batch.push(source);
+            continue;
+        }
+        // Opened here so an unreadable file is skipped cleanly before any of it is written.
+        let opened = File::open(&source.path).and_then(|f| f.metadata().map(|m| (f, m.len())));
+        let (file, size) = match opened {
+            Ok((f, size)) => (Arc::new(f), size),
+            Err(e) => {
+                note(problems, &source, e);
+                continue;
+            }
+        };
+        source.size = size;
+        if size == 0 {
+            batch.push(source);
+            continue;
+        }
+        let compress = looks_compressible(&file, size);
+        let mut offset = 0;
+        while offset < size {
+            let len = (size - offset).min(chunk as u64) as usize;
+            send(Job::Part(Part { source: source.clone(), file: file.clone(), offset, len, compress }))?;
+            offset += len as u64;
+        }
+    }
+    if batch.is_empty() { Ok(()) } else { send(Job::Batch(batch)) }
+}
+
+fn note(problems: &Problems, source: &Source, e: std::io::Error) {
+    let text = format!("{}: {e}", printable(&source.name));
+    problems.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+}
+
+/// Samples a big file so videos and other already-compressed data are not squeezed for nothing.
+fn looks_compressible(file: &File, size: u64) -> bool {
+    const SAMPLE: usize = 64 << 10;
+    let mut buf = vec![0; SAMPLE];
+    (0..8u64).any(|i| {
+        let offset = size.saturating_sub(SAMPLE as u64) / 7 * i;
+        match read_exact_at(file, &mut buf, offset) {
+            Ok(()) => zstd::bulk::compress(&buf, 1).map_or(true, |c| c.len() < SAMPLE * 97 / 100),
+            Err(_) => true,
+        }
+    })
+}
+
+fn read_small(source: &Source, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    buf.clear();
+    if !source.is_dir {
+        File::open(&source.path)?.read_to_end(buf)?;
+    }
+    Ok(())
+}
+
+/// Writes to a temporary name and only takes the final name once complete.
+fn write_output(
+    output: &Path,
+    inputs: &[PathBuf],
+    control: &Control,
+    body: impl FnOnce(Vec<Source>, &mut BufWriter<&File>, &Problems) -> Result<(u64, u64)>,
+) -> Result<CreateReport> {
+    let mut problems = Vec::new();
+    // Scanned before the output exists, so an archive never tries to contain itself.
+    let sources = scan(inputs, control, &mut problems)?;
+    control.bytes_total.store(sources.iter().map(|s| s.size).sum(), Relaxed);
+    let dir = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let name = output.file_name().and_then(|n| n.to_str());
+    let name = name.ok_or_else(|| Error::Unsupported("invalid output name".into()))?;
+    if output.exists() {
+        return Err(Error::io(output, std::io::ErrorKind::AlreadyExists.into()));
+    }
+    let (temp, file) = create_numbered(dir, &format!("{name}.partial"))?;
+    let problems = Mutex::new(problems);
+    let result = (|| {
+        let mut writer = BufWriter::with_capacity(1 << 20, &file);
+        let totals = body(sources, &mut writer, &problems)?;
+        writer.flush().map_err(|e| Error::io(output, e))?;
+        Ok((totals, file.metadata().map_err(|e| Error::io(output, e))?.len()))
+    })();
+    drop(file);
+    let renamed = result.and_then(|r| fs::rename(&temp, output).map(|()| r).map_err(|e| Error::io(output, e)));
+    match renamed {
+        Ok(((files, bytes_in), bytes_out)) => Ok(CreateReport {
+            output: output.to_owned(),
+            files,
+            bytes_in,
+            bytes_out,
+            problems: problems.into_inner().unwrap_or_else(PoisonError::into_inner),
+        }),
+        Err(e) => {
+            let _ = fs::remove_file(&temp);
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- .zip
+
+struct ZipPiece {
+    /// Set on an entry's first piece.
+    start: Option<Source>,
+    data: Vec<u8>,
+    crc: crc32fast::Hasher,
+    size: u64,
+    last: bool,
+}
+
+/// Compressors are reused: setting one up costs more than compressing a small file.
+struct ZipWorker {
+    buf: Vec<u8>,
+    squeeze: Compress,
+    store: Compress,
+}
+
+impl ZipWorker {
+    fn new(level: u32) -> ZipWorker {
+        let compress = |level| Compress::new(Compression::new(level), false);
+        ZipWorker { buf: Vec::new(), squeeze: compress(level), store: compress(0) }
+    }
+
+    /// Turns the contents of `buf` into the next piece of an entry.
+    fn piece(&mut self, start: Option<Source>, compress: bool, last: bool) -> Result<ZipPiece> {
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&self.buf);
+        let z = if compress { &mut self.squeeze } else { &mut self.store };
+        Ok(ZipPiece { start, data: deflate(z, &self.buf, last)?, crc, size: self.buf.len() as u64, last })
+    }
+}
+
+/// Raw deflate. Every piece but the last ends on a byte boundary, so pieces compressed on
+/// different cores can simply be joined into one valid stream.
+fn deflate(z: &mut Compress, input: &[u8], last: bool) -> Result<Vec<u8>> {
+    z.reset();
+    let mut out = Vec::with_capacity(input.len() / 2 + 64);
+    let flush = if last { FlushCompress::Finish } else { FlushCompress::Sync };
+    loop {
+        if out.capacity() - out.len() < 64 {
+            out.reserve(out.capacity().max(4096));
+        }
+        let used = z.total_in() as usize;
+        let status = z.compress_vec(&input[used..], &mut out, flush).map_err(Error::corrupt)?;
+        // A flush is complete once all input is taken and there is output space to spare.
+        let flushed = !last && z.total_in() as usize == input.len() && out.len() < out.capacity();
+        if status == Status::StreamEnd || flushed {
+            return Ok(out);
+        }
+    }
+}
+
+pub fn create_zip(
+    output: &Path,
+    inputs: &[PathBuf],
+    options: &CreateOptions,
+    control: &Control,
+) -> Result<CreateReport> {
+    let level = options.zip_level.clamp(1, 9);
+    let work = |w: &mut ZipWorker, job: Job, problems: &Problems| -> Result<Vec<ZipPiece>> {
+        control.check()?;
+        let mut pieces = Vec::new();
+        match job {
+            Job::Batch(batch) => {
+                for source in batch {
+                    if let Err(e) = read_small(&source, &mut w.buf) {
+                        note(problems, &source, e);
+                        continue;
+                    }
+                    pieces.push(w.piece(Some(source), true, true)?);
+                    control.bytes_done.fetch_add(w.buf.len() as u64, Relaxed);
+                }
+            }
+            Job::Part(part) => {
+                part.read(&mut w.buf)?;
+                let (compress, last) = (part.compress, part.is_last());
+                pieces.push(w.piece((part.offset == 0).then_some(part.source), compress, last)?);
+                control.bytes_done.fetch_add(w.buf.len() as u64, Relaxed);
+            }
+        }
+        Ok(pieces)
+    };
+    write_output(output, inputs, control, |sources, writer, problems| {
+        let (mut files, mut total) = (0, 0);
+        pipeline::run(
+            pipeline::threads() * 8,
+            true,
+            |send| plan(sources, ZIP_CHUNK, problems, send),
+            || ZipWorker::new(level),
+            |w, job| work(w, job, problems),
+            |next| {
+                let mut zip = ZipArchiveWriter::new(&mut *writer);
+                let mut queue = Vec::new().into_iter();
+                let mut pull = || -> Result<Option<ZipPiece>> {
+                    loop {
+                        if let Some(p) = queue.next() {
+                            return Ok(Some(p));
+                        }
+                        let Some(more) = next()? else { return Ok(None) };
+                        queue = more.into_iter();
+                    }
+                };
+                while let Some(mut piece) = pull()? {
+                    let source = piece.start.take().ok_or_else(|| Error::corrupt("pieces out of order"))?;
+                    let time = UtcDateTime::from_unix(source.mtime as i64);
+                    if source.is_dir {
+                        let name = format!("{}/", source.name);
+                        zip.new_dir(name.as_str()).last_modified(time).create().map_err(Error::corrupt)?;
+                        continue;
+                    }
+                    // Always deflate, even for data that does not shrink: "stored" entries written
+                    // as a stream are refused by some other tools.
+                    let entry = zip.new_file(source.name.as_str()).last_modified(time);
+                    let entry = entry.compression_method(CompressionMethod::DEFLATE);
+                    let (mut entry, _) = entry.start().map_err(Error::corrupt)?;
+                    let mut crc = crc32fast::Hasher::new();
+                    let mut size = 0;
+                    loop {
+                        entry.write_all(&piece.data).map_err(|e| Error::io(output, e))?;
+                        crc.combine(&piece.crc);
+                        size += piece.size;
+                        if piece.last {
+                            break;
+                        }
+                        piece = pull()?.ok_or(Error::Cancelled)?;
+                    }
+                    entry.finish(DataDescriptorOutput::new(crc.finalize(), size)).map_err(Error::corrupt)?;
+                    files += 1;
+                    total += size;
+                    control.files_done.fetch_add(1, Relaxed);
+                }
+                zip.finish().map_err(Error::corrupt)?;
+                Ok(())
+            },
+        )?;
+        Ok((files, total))
+    })
+}
+
+// ---------------------------------------------------------------- indexed .tar.zst
+
+/// Appends the tar headers for one entry and describes it for the index.
+fn tar_headers(out: &mut Vec<u8>, source: &Source, size: u64) -> Item {
+    let start = out.len();
+    let name = if source.is_dir { format!("{}/", source.name) } else { source.name.clone() };
+    let plain = name.is_ascii() && name.len() <= 100;
+    let mut extra = Vec::new();
+    if !plain {
+        // The one tar name field that is defined to be UTF-8, so Japanese names survive anywhere.
+        pax_record(&mut extra, "path", &name);
+    }
+    if size >= 8 << 30 {
+        pax_record(&mut extra, "size", &size.to_string());
+    }
+    if !extra.is_empty() {
+        out.extend_from_slice(&tar_block("pax-header", tar::EntryType::XHeader, extra.len() as u64, 0));
+        out.extend_from_slice(&extra);
+        out.resize(start + 512 + extra.len().next_multiple_of(512), 0);
+    }
+    let kind = if source.is_dir { tar::EntryType::Directory } else { tar::EntryType::Regular };
+    let short = if plain { name.as_str() } else { "long-name" };
+    out.extend_from_slice(&tar_block(short, kind, size, source.mtime));
+    let header_len = (out.len() - start) as u32;
+    Item { start: start as u64, header_len, size, mtime: source.mtime, is_dir: source.is_dir, name }
+}
+
+/// `name` must be at most 100 bytes.
+fn tar_block(name: &str, kind: tar::EntryType, size: u64, mtime: u64) -> [u8; 512] {
+    let mut header = tar::Header::new_ustar();
+    header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+    header.set_entry_type(kind);
+    header.set_mode(if kind.is_dir() { 0o755 } else { 0o644 });
+    header.set_uid(0);
+    header.set_gid(0);
+    header.set_size(size);
+    header.set_mtime(mtime);
+    header.set_cksum();
+    *header.as_bytes()
+}
+
+/// `"<length> key=value\n"`, where the length counts its own digits.
+fn pax_record(out: &mut Vec<u8>, key: &str, value: &str) {
+    let rest = key.len() + value.len() + 3;
+    let mut len = rest + 1;
+    while len != rest + len.to_string().len() {
+        len = rest + len.to_string().len();
+    }
+    out.extend_from_slice(format!("{len} {key}={value}\n").as_bytes());
+}
+
+struct FastPiece {
+    frame: Vec<u8>,
+    plain: u32,
+    /// Starts are relative to this piece.
+    items: Vec<Item>,
+}
+
+#[derive(Default)]
+struct FastWorker {
+    zstd: Option<zstd::bulk::Compressor<'static>>,
+    plain: Vec<u8>,
+    buf: Vec<u8>,
+}
+
+impl FastWorker {
+    fn new(level: i32) -> FastWorker {
+        let mut zstd = zstd::bulk::Compressor::new(level).ok();
+        if zstd.as_mut().is_some_and(|z| z.include_checksum(true).is_err()) {
+            zstd = None;
+        }
+        FastWorker { zstd, ..Default::default() }
+    }
+
+    fn run(&mut self, job: Job, control: &Control, problems: &Problems) -> Result<FastPiece> {
+        control.check()?;
+        let (plain, buf) = (&mut self.plain, &mut self.buf);
+        plain.clear();
+        let mut items = Vec::new();
+        match job {
+            Job::Batch(batch) => {
+                for source in batch {
+                    if let Err(e) = read_small(&source, buf) {
+                        note(problems, &source, e);
+                        continue;
+                    }
+                    items.push(tar_headers(plain, &source, buf.len() as u64));
+                    plain.extend_from_slice(buf);
+                    plain.resize(plain.len().next_multiple_of(512), 0);
+                    control.bytes_done.fetch_add(buf.len() as u64, Relaxed);
+                }
+            }
+            Job::Part(part) => {
+                if part.offset == 0 {
+                    items.push(tar_headers(plain, &part.source, part.source.size));
+                }
+                part.read(buf)?;
+                plain.extend_from_slice(buf);
+                if part.is_last() {
+                    let size = part.source.size;
+                    plain.resize(plain.len() + (size.next_multiple_of(512) - size) as usize, 0);
+                }
+                control.bytes_done.fetch_add(buf.len() as u64, Relaxed);
+            }
+        }
+        let size = u32::try_from(plain.len()).map_err(|_| Error::Unsupported("a file grew while being read".into()))?;
+        let zstd = self.zstd.as_mut().ok_or_else(|| Error::corrupt("could not start the compressor"))?;
+        let frame = if size == 0 { Vec::new() } else { zstd.compress(plain).map_err(Error::corrupt)? };
+        Ok(FastPiece { frame, plain: size, items })
+    }
+}
+
+pub fn create_fast(
+    output: &Path,
+    inputs: &[PathBuf],
+    options: &CreateOptions,
+    control: &Control,
+) -> Result<CreateReport> {
+    let level = options.zstd_level.clamp(1, 19);
+    write_output(output, inputs, control, |sources, writer, problems| {
+        let (mut frames, mut items) = (Vec::new(), Vec::<Item>::new());
+        let mut position = 0u64;
+        pipeline::run(
+            pipeline::threads() * 2,
+            true,
+            |send| plan(sources, FAST_CHUNK, problems, send),
+            || FastWorker::new(level),
+            |worker, job| worker.run(job, control, problems),
+            |next| {
+                while let Some(piece) = next()? {
+                    if piece.plain == 0 {
+                        continue;
+                    }
+                    writer.write_all(&piece.frame).map_err(|e| Error::io(output, e))?;
+                    frames.push((piece.frame.len() as u32, piece.plain));
+                    control.files_done.fetch_add(piece.items.len() as u64, Relaxed);
+                    items.extend(piece.items.into_iter().map(|i| Item { start: i.start + position, ..i }));
+                    position += u64::from(piece.plain);
+                }
+                Ok(())
+            },
+        )?;
+        // The end-of-archive marker every tar file needs.
+        let end = zstd::bulk::compress(&[0; 1024], 1).map_err(Error::corrupt)?;
+        frames.push((end.len() as u32, 1024));
+        let index = index::encode(&frames, &items)?;
+        writer.write_all(&end).and_then(|()| writer.write_all(&index)).map_err(|e| Error::io(output, e))?;
+        let files = items.iter().filter(|i| !i.is_dir).count() as u64;
+        Ok((files, items.iter().map(|i| i.size).sum()))
+    })
+}

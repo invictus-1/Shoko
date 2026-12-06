@@ -1,0 +1,35 @@
+# Library review
+
+Reviewed 2026-12-06 against crates.io, the OSV vulnerability database, and the source of each crate.
+Nothing is added without an entry here. `Cargo.lock` pins exact versions.
+
+## In use
+
+| Crate | For | Code | Why |
+|---|---|---|---|
+| `rawzip` 0.5 | ZIP structure | Rust, no unsafe, no dependencies | Built for parallel reading and writing. No known vulnerabilities. Leaves paths and file creation to us. Small project with one maintainer. |
+| `flate2` + `zlib-rs` | Deflate, gzip | Rust, with unsafe inside | Maintained by the Rust project and Trifecta Tech. One old denial-of-service bug, fixed in 2024. |
+| `zstd` 0.14 | Zstandard | **C** (Meta's libzstd) | The reference implementation. The Rust version, `ruzstd`, was passed over for speed (not measured here). |
+| `tar` 0.4.46 | Tar headers | Rust | Past vulnerabilities were mostly in its unpack functions, which we never call. 0.4.45 and 0.4.46 fixed header-parsing bugs, so never go below 0.4.46. |
+| `encoding_rs` | Shift-JIS names | Rust | Firefox's decoder. |
+| `crc32fast` | Checksums | Rust | Hardware-accelerated, no known issues found. |
+| `jiff` 1.1 | ZIP local times | Rust | Replaced `chrono`, flagged unmaintained (RUSTSEC-2026-0543). |
+
+## Rejected
+
+| Crate | Why |
+|---|---|
+| `zip` | 15 advisory entries in OSV, most from 2026, and a much bigger dependency tree. |
+| `xz2` | No release since 2022. |
+| `chrono` | Unmaintained (RUSTSEC-2026-0543). |
+
+## Planned, not added yet
+
+| Format | Candidate | Verdict |
+|---|---|---|
+| 7z, xz | `sevenz-rust2` 0.27, `lzma-rust2` 0.26 | Go. Pure Rust, active, can write 7z. A path-escape bug (fixed in 0.21.1) was in its extract helper, which we would not use. |
+| bz2 | `bzip2` with `libbz2-rs-sys` | Go. Rust port. |
+| LZH | `delharc` 0.8 | Go, with a check: it lists `chrono` as a dependency. See if that can be turned off. |
+| CAB | `cab` 0.6 | Go, with fuzzing. Last release 2024, but the repository is still active. |
+| ISO | `hadris-iso` 2.5 | Test first against real discs, including Shift-JIS names. |
+| RAR | `rars` 0.13 or `unrar` | Undecided. `rars` is Rust but only dates from April 2026 and is very large. `unrar` is the official C++ code, the kind of code this project avoids; if used, it should run in a separate restricted process. |

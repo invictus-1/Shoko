@@ -1,0 +1,24 @@
+//! Archive engine: formats, parallel pipeline and extraction safety. No UI code lives here.
+#![forbid(unsafe_code)]
+
+mod control;
+mod create;
+mod error;
+mod extract;
+mod format;
+mod index;
+pub mod names;
+mod output;
+mod pipeline;
+mod platform;
+pub mod sanitize;
+mod tarball;
+mod zip;
+
+pub use control::{Control, Limits};
+pub use create::{CreateOptions, CreateReport, create_fast, create_zip};
+pub use error::{Error, Result};
+pub use extract::{Destination, EntryInfo, ExtractOptions, Listing, extract, list, test};
+pub use format::Format;
+pub use names::NameEncoding;
+pub use output::{Conflict, Report};

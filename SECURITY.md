@@ -1,0 +1,24 @@
+# Security
+
+Please report vulnerabilities privately through the repository's **Security > Report a vulnerability** page,
+not in a public issue.
+
+## What Shoko guarantees when unpacking
+
+- Every path goes through one sanitizer (`crates/core/src/sanitize.rs`). `..`, absolute, drive and network
+  paths are refused. Device names, stream colons and text-direction tricks are neutralised and reported.
+- Links inside archives are never created, and existing links or junctions are never followed.
+- Existing files are only replaced if you chose that, and only after the new file passed its checks.
+- Zip-bomb limits count bytes actually written, not what the archive claims. Overlapping ZIP entries are refused.
+- If the archive was downloaded, the files it contains get the same Windows "downloaded" marker. If a drive
+  cannot store it, Shoko says so.
+- A file's extension picks the reader, and its contents must match. Contents alone never pick a reader.
+
+Not covered: another program on the same PC swapping folders for links while Shoko is unpacking.
+
+## How it is checked
+
+- Our own code contains no `unsafe` (`forbid(unsafe_code)`).
+- The only C code is libzstd. Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for
+  longer: `cargo +nightly fuzz run zip`.
+- `cargo audit` and `cargo deny` run on every change and weekly.

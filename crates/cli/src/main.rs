@@ -1,0 +1,149 @@
+#![forbid(unsafe_code)]
+
+use shoko_core::*;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+shoko list    <archive>                   show what is inside
+shoko test    <archive>                   check it without unpacking
+shoko extract <archive> [--to DIR]        unpack (makes a folder unless the archive has one)
+shoko zip     <output.zip> <files...>     compress for sharing
+shoko fast    <output.tar.zst> <files...> compress for yourself, fast
+
+Options:
+  --direct                        unpack straight into the folder
+  --on-conflict rename|skip|overwrite
+  --names auto|utf8|sjis|cp437    encoding of old filenames
+  --level N                       compression level (zip 1-9, fast 1-19)
+  --quiet                         no progress line";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `Ok(false)` means it finished, but some files had problems.
+fn run() -> std::result::Result<bool, String> {
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next().and_then(|c| c.into_string().ok()).ok_or(USAGE)?;
+    let mut options = ExtractOptions::default();
+    let mut create = CreateOptions::default();
+    let (mut paths, mut to, mut quiet) = (Vec::<PathBuf>::new(), PathBuf::from("."), false);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{} needs a value", arg.display()));
+        match arg.to_str() {
+            Some("--to") => to = value()?.into(),
+            Some("--direct") => options.destination = Destination::Direct,
+            Some("--quiet") => quiet = true,
+            Some("--on-conflict") => {
+                options.conflict = match value()?.to_str() {
+                    Some("rename") => Conflict::Rename,
+                    Some("skip") => Conflict::Skip,
+                    Some("overwrite") => Conflict::Overwrite,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            Some("--names") => {
+                options.encoding = match value()?.to_str() {
+                    Some("auto") => NameEncoding::Auto,
+                    Some("utf8") => NameEncoding::Utf8,
+                    Some("sjis") => NameEncoding::ShiftJis,
+                    Some("cp437") => NameEncoding::Cp437,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            Some("--level") => {
+                let level = value()?.to_str().and_then(|v| v.parse::<u8>().ok()).ok_or(USAGE)?;
+                create = CreateOptions { zip_level: level.into(), zstd_level: level.into() };
+            }
+            Some(o) if o.starts_with("--") => return Err(format!("unknown option {o}\n\n{USAGE}")),
+            _ => paths.push(arg.into()),
+        }
+    }
+    let (first, rest) = paths.split_first().ok_or(USAGE)?;
+    let control = Control::default();
+    let started = Instant::now();
+    let say = |e: Error| e.to_string();
+    match command.as_str() {
+        "list" => {
+            let listing = list(first, &options, &control).map_err(say)?;
+            let mut text = String::new();
+            for e in &listing.entries {
+                let size = if e.is_dir { String::new() } else { e.size.to_string() };
+                let name: String = e.name.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect();
+                text += &format!("{size:>14}  {name}\n");
+            }
+            println!("{text}{} entries", listing.entries.len());
+            Ok(true)
+        }
+        "test" | "extract" => {
+            let report = watch(&control, quiet, || match command.as_str() {
+                "test" => test(first, &options, &control),
+                _ => extract(first, &to, &options, &control),
+            });
+            let report = report.map_err(say)?;
+            report.notes.iter().take(50).for_each(|n| println!("note: {n}"));
+            let verb = match command.as_str() {
+                "test" => "checked".into(),
+                _ => format!("unpacked to {}", report.output.display()),
+            };
+            summary(&verb, report.files, report.bytes, started);
+            Ok(problems(&report.problems))
+        }
+        "zip" | "fast" if !rest.is_empty() => {
+            let make = if command == "zip" { create_zip } else { create_fast };
+            let report = watch(&control, quiet, || make(first, rest, &create, &control)).map_err(say)?;
+            summary(&format!("created {}", report.output.display()), report.files, report.bytes_in, started);
+            let percent = report.bytes_out as f64 * 100.0 / report.bytes_in.max(1) as f64;
+            println!("{} bytes, {percent:.1}% of original", report.bytes_out);
+            Ok(problems(&report.problems))
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn summary(what: &str, files: u64, bytes: u64, started: Instant) {
+    let secs = started.elapsed().as_secs_f64();
+    println!("{what}: {files} files, {bytes} bytes in {secs:.2}s ({:.0} MB/s)", bytes as f64 / 1e6 / secs);
+}
+
+fn problems(list: &[String]) -> bool {
+    list.iter().take(50).for_each(|p| eprintln!("problem: {p}"));
+    if list.len() > 50 {
+        eprintln!("...and {} more problems", list.len() - 50);
+    }
+    list.is_empty()
+}
+
+/// Runs a job on another thread while showing its progress.
+fn watch<T: Send>(control: &Control, quiet: bool, job: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let main = std::thread::current();
+        let worker = scope.spawn(move || {
+            let result = job();
+            main.unpark();
+            result
+        });
+        while !worker.is_finished() {
+            std::thread::park_timeout(Duration::from_millis(100));
+            if !quiet && !worker.is_finished() {
+                let mb = |n: &std::sync::atomic::AtomicU64| n.load(Relaxed) / 1_000_000;
+                let files = control.files_done.load(Relaxed);
+                eprint!("\r{:>7} of {} MB, {files} files   ", mb(&control.bytes_done), mb(&control.bytes_total));
+            }
+        }
+        if !quiet {
+            eprint!("\r{:60}\r", "");
+        }
+        worker.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}

@@ -1,0 +1,323 @@
+//! End-to-end tests: round trips, hostile archives, and random corruption.
+
+use shoko_core::*;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("shoko-test-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+        fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+    fn join(&self, p: &str) -> PathBuf {
+        self.0.join(p)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Repeatable pseudo-random bytes.
+fn noise(len: usize, mut seed: u64) -> Vec<u8> {
+    let mut step = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    (0..len).map(|_| (step() >> 24) as u8).collect()
+}
+
+fn tree(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut all = Vec::new();
+    let mut stack = vec![root.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for e in fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+            if path.is_dir() {
+                all.push((name, None));
+                stack.push(path);
+            } else {
+                all.push((name, Some(fs::read(path).unwrap())));
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+fn sample(t: &Temp) -> PathBuf {
+    let root = t.join("サンプル v1.2");
+    fs::create_dir_all(root.join("empty")).unwrap();
+    fs::create_dir_all(root.join("deep/er")).unwrap();
+    fs::write(root.join("zero.bin"), b"").unwrap();
+    fs::write(root.join("deep/er/ソフト.txt"), "こんにちは".repeat(1000)).unwrap();
+    fs::write(root.join(format!("deep/{}.txt", "long".repeat(40))), b"long name").unwrap();
+    fs::write(root.join("noise.bin"), noise(11_000_003, 7)).unwrap();
+    fs::write(root.join("text.log"), "the same line again\n".repeat(700_000)).unwrap();
+    // Exact multiples of both block sizes, where off-by-one mistakes live.
+    fs::write(root.join("exact.bin"), noise(8 << 20, 9)).unwrap();
+    fs::write(root.join("exact-one.bin"), noise(4 << 20, 10)).unwrap();
+    for i in 0..700 {
+        fs::write(root.join(format!("small-{i}.txt")), noise(i * 7, i as u64 + 1)).unwrap();
+    }
+    root
+}
+
+fn x(archive: &Path, to: &Path, options: &ExtractOptions) -> Result<Report> {
+    extract(archive, to, options, &Control::default())
+}
+
+fn direct() -> ExtractOptions {
+    ExtractOptions { destination: Destination::Direct, ..Default::default() }
+}
+
+#[test]
+fn round_trips() {
+    let t = Temp::new();
+    let root = sample(&t);
+    let want = tree(&root);
+    for (name, make) in [("a.zip", create_zip as fn(&_, &_, &_, &_) -> _), ("a.tar.zst", create_fast)] {
+        let archive = t.join(name);
+        let made: CreateReport =
+            make(&archive, std::slice::from_ref(&root), &CreateOptions::default(), &Control::default()).unwrap();
+        assert!(made.problems.is_empty(), "{:?}", made.problems);
+        assert_eq!(made.files, 707);
+
+        let listing = list(&archive, &ExtractOptions::default(), &Control::default()).unwrap();
+        assert!(listing.instant);
+        assert_eq!(listing.entries.len(), want.len() + 1);
+        assert_eq!(test(&archive, &ExtractOptions::default(), &Control::default()).unwrap().files, 707);
+
+        let out = t.join(&format!("out-{name}"));
+        let report = x(&archive, &out, &ExtractOptions::default()).unwrap();
+        assert!(report.problems.is_empty() && report.notes.is_empty(), "{report:?}");
+        assert_eq!(report.output.file_name(), root.file_name(), "single folder is used as is");
+        assert_eq!(tree(&report.output), want);
+        let time = |p: &Path| fs::metadata(p.join("text.log")).unwrap().modified().unwrap();
+        assert!(time(&root).duration_since(time(&report.output)).unwrap().as_secs() < 2);
+
+        // A second time must not touch the first result.
+        assert!(x(&archive, &out, &ExtractOptions::default()).unwrap().output.ends_with("サンプル v1.2 (2)"));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 2, "no leftovers");
+    }
+    // The indexed file must be an ordinary .tar.zst for everyone else.
+    let plain = zstd::stream::decode_all(fs::File::open(t.join("a.tar.zst")).unwrap()).unwrap();
+    fs::write(t.join("plain.tar"), &plain).unwrap();
+    fs::write(t.join("plain.tar.zst"), zstd::bulk::compress(&plain, 1).unwrap()).unwrap();
+    for name in ["plain.tar", "plain.tar.zst"] {
+        assert!(!list(&t.join(name), &ExtractOptions::default(), &Control::default()).unwrap().instant);
+        assert_eq!(tree(&x(&t.join(name), &t.join("s"), &ExtractOptions::default()).unwrap().output), want);
+    }
+}
+
+fn zip_with(path: &Path, entries: &[(&[u8], &[u8])]) {
+    let mut zip = rawzip::ZipArchiveWriter::new(fs::File::create(path).unwrap());
+    for (name, data) in entries {
+        let file = zip.new_file(rawzip::path::EntryPath::verbatim(*name));
+        let (mut e, config) = file.start().unwrap();
+        let mut w = config.wrap(&mut e);
+        std::io::Write::write_all(&mut w, data).unwrap();
+        let (_, d) = w.finish().unwrap();
+        e.finish(d).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn hostile_zip_stays_inside() {
+    let t = Temp::new();
+    let archive = t.join("evil.zip");
+    zip_with(
+        &archive,
+        &[
+            (b"../escape.txt", b"x"),
+            (b"a/..\\..\\escape.txt", b"x"),
+            (b"C:\\escape.txt", b"x"),
+            (b"\\\\server\\share\\escape.txt", b"x"),
+            (b"/escape.txt", b"x"),
+            (b"ok.txt", b"fine"),
+            (b"OK.txt", b"same name, other case"),
+            (b"ok.txt:hidden", b"stream"),
+            (b"NUL.txt", b"device"),
+        ],
+    );
+    for conflict in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
+        let out = t.join(&format!("out/{conflict:?}"));
+        let report = x(&archive, &out, &ExtractOptions { conflict, ..direct() }).unwrap();
+        assert_eq!(report.problems.len(), 5, "{:?}", report.problems);
+        assert_eq!(report.files, 4);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 4, "{:?}", tree(&out));
+        assert_eq!(
+            fs::read_dir(t.join("out")).unwrap().count(),
+            tree(&t.join("out")).iter().filter(|e| !e.0.contains('/')).count()
+        );
+    }
+    assert!(!tree(&t.0).iter().any(|(n, _)| n.contains("escape")));
+}
+
+/// Entries that only differ by case are unpacked at the same moment by different threads.
+#[test]
+fn equal_names_never_overwrite_each_other() {
+    let t = Temp::new();
+    let archive = t.join("same.zip");
+    let names: [&[u8]; 8] =
+        [b"a.txt", b"A.txt", b"a.TXT", b"A.TXT", b"a (2).txt", b"a.txt.partial", b"A.txt.partial", b"a (3).txt"];
+    let entries: Vec<_> = names.iter().enumerate().map(|(i, n)| (*n, &b"01234567"[i..i + 1])).collect();
+    zip_with(&archive, &entries);
+    for round in 0..60 {
+        for conflict in [Conflict::Rename, Conflict::Overwrite, Conflict::Skip] {
+            let out = t.join(&format!("{round}{conflict:?}"));
+            x(&archive, &out, &ExtractOptions { conflict, ..direct() }).unwrap();
+            let mut found: Vec<u8> = tree(&out).into_iter().flat_map(|(_, data)| data.unwrap()).collect();
+            found.sort();
+            assert_eq!(found, b"01234567", "{conflict:?} round {round}");
+        }
+    }
+}
+
+#[test]
+fn japanese_names_decode() {
+    let t = Temp::new();
+    // "ソフト/表示.txt" in Shift-JIS: both ソ and 表 contain a raw backslash byte.
+    zip_with(&t.join("j.zip"), &[(b"\x83\x5c\x83\x74\x83\x67/\x95\x5c\x8e\xa6.txt", b"x")]);
+    let report = x(&t.join("j.zip"), &t.join("o"), &ExtractOptions::default()).unwrap();
+    assert!(report.output.join("表示.txt").exists() && report.output.ends_with("ソフト"), "{report:?}");
+}
+
+#[test]
+fn loose_files_get_a_folder_and_conflicts_are_safe() {
+    let t = Temp::new();
+    zip_with(&t.join("v1.5.zip"), &[(b"a.txt", b"new"), (b"b.txt", b"new")]);
+    let out = t.join("o");
+    assert!(x(&t.join("v1.5.zip"), &out, &ExtractOptions::default()).unwrap().output.ends_with("v1.5"));
+    fs::write(out.join("a.txt"), b"old").unwrap();
+    let run = |conflict| x(&t.join("v1.5.zip"), &out, &ExtractOptions { conflict, ..direct() }).unwrap();
+    run(Conflict::Skip);
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"old");
+    run(Conflict::Rename);
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"old");
+    assert_eq!(fs::read(out.join("a (2).txt")).unwrap(), b"new");
+    run(Conflict::Overwrite);
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"new");
+}
+
+#[test]
+fn bombs_are_stopped() {
+    let t = Temp::new();
+    fs::write(t.join("zeros"), vec![0; 64 << 20]).unwrap();
+    let limits = Limits { ratio_floor: 1 << 20, ..Default::default() };
+    let options = ExtractOptions { limits, ..Default::default() };
+    for (name, make) in [("b.zip", create_zip as fn(&_, &_, &_, &_) -> Result<_>), ("b.tar.zst", create_fast)] {
+        make(&t.join(name), &[t.join("zeros")], &CreateOptions::default(), &Control::default()).unwrap();
+        assert!(matches!(x(&t.join(name), &t.join("o"), &options), Err(Error::Limit(_))), "{name}");
+        assert_eq!(fs::read_dir(t.join("o")).unwrap().count(), 0, "nothing left behind");
+    }
+}
+
+#[test]
+fn wrong_contents_are_refused() {
+    let t = Temp::new();
+    zip_with(&t.join("real.zip"), &[(b"a", b"x")]);
+    fs::copy(t.join("real.zip"), t.join("fake.tar.zst")).unwrap();
+    fs::write(t.join("fake.zip"), b"NTFS image pretending").unwrap();
+    for name in ["fake.tar.zst", "fake.zip"] {
+        assert!(matches!(x(&t.join(name), &t.0, &direct()), Err(Error::Unsupported(_))));
+    }
+}
+
+#[test]
+fn links_in_tar_are_not_created() {
+    let t = Temp::new();
+    let mut b = tar::Builder::new(fs::File::create(t.join("l.tar")).unwrap());
+    for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_size(0);
+        b.append_link(&mut h, "link", "C:/Windows").unwrap();
+    }
+    let mut h = tar::Header::new_gnu();
+    h.set_size(2);
+    b.append_data(&mut h, "link/file", &b"hi"[..]).unwrap();
+    b.finish().unwrap();
+    let report = x(&t.join("l.tar"), &t.join("o"), &direct()).unwrap();
+    assert_eq!((report.problems.len(), report.files), (2, 1));
+    assert_eq!(fs::read(t.join("o/link/file")).unwrap(), b"hi");
+}
+
+#[cfg(windows)]
+#[test]
+fn junctions_are_not_followed_and_web_mark_is_kept() {
+    let t = Temp::new();
+    let (out, outside) = (t.join("o"), t.join("outside"));
+    fs::create_dir_all(&out).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(out.join("j")).arg(&outside).output();
+    assert!(made.unwrap().status.success());
+    let archive = t.join("m.zip");
+    zip_with(&archive, &[(b"j/evil.exe", b"x"), (b"good.exe", b"x")]);
+    let mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    fs::write(format!("{}:Zone.Identifier", archive.display()), mark).unwrap();
+    let report = x(&archive, &out, &direct()).unwrap();
+    assert_eq!((report.problems.len(), report.files), (1, 1), "{report:?}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    let copied = fs::read_to_string(format!("{}:Zone.Identifier", out.join("good.exe").display())).unwrap();
+    assert_eq!(copied, mark);
+}
+
+/// A small stand-in for the real fuzzers: damage archives at random and make sure the result is
+/// always an error or a correct file, never a crash, a hang or a silently wrong file.
+#[test]
+fn random_damage_never_goes_unnoticed() {
+    let t = Temp::new();
+    let root = t.join("data");
+    fs::create_dir_all(&root).unwrap();
+    for i in 0..12 {
+        fs::write(root.join(format!("f{i}.txt")), format!("line {i}\n").repeat(200 * i + 1)).unwrap();
+    }
+    fs::write(root.join("big.bin"), noise(5_000_000, 3)).unwrap();
+    let want = tree(&t.join("data"));
+    let quick = CreateOptions { zip_level: 1, zstd_level: 1 };
+    let inputs = [root];
+    create_zip(&t.join("a.zip"), &inputs, &quick, &Control::default()).unwrap();
+    create_fast(&t.join("a.tar.zst"), &inputs, &quick, &Control::default()).unwrap();
+    for name in ["a.zip", "a.tar.zst"] {
+        let good = fs::read(t.join(name)).unwrap();
+        for round in 0..150u64 {
+            let mut bad = good.clone();
+            let r = noise(16, round * 7919 + 1);
+            let n = u64::from_le_bytes(r[..8].try_into().unwrap()) as usize;
+            // Aim most of the damage at the headers and the index rather than the big file.
+            let tail = bad.len().saturating_sub(1500);
+            let at = if round % 4 == 0 { n % bad.len() } else { tail + n % (bad.len() - tail) };
+            if round % 10 == 9 {
+                bad.truncate(at)
+            } else {
+                bad[at] ^= r[9].max(1)
+            }
+            let dir = Temp::new();
+            let file = dir.join(name);
+            fs::write(&file, bad).unwrap();
+            let _ = list(&file, &ExtractOptions::default(), &Control::default());
+            if let Ok(report) = x(&file, &dir.join("o"), &direct())
+                && report.problems.is_empty()
+            {
+                for (path, data) in tree(&dir.join("o/data")) {
+                    // A damaged name is fine; damaged contents are not.
+                    if let Some(w) = want.iter().find(|w| w.0 == path) {
+                        assert!(w.1 == data, "{name} round {round}: {path} is silently wrong");
+                    }
+                }
+            }
+        }
+    }
+}

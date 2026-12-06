@@ -1,0 +1,367 @@
+//! The only code that creates files during extraction.
+
+use crate::platform::write_web_mark;
+use crate::sanitize::{PathProblem, SafePath, sanitize};
+use crate::{Control, Error, Limits, Result};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
+
+pub(crate) const BUFFER: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Conflict {
+    /// Keep both: the new file becomes "name (2).ext".
+    #[default]
+    Rename,
+    Skip,
+    Overwrite,
+}
+
+/// What happened, including everything that was blocked or changed. Nothing is silent.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub files: u64,
+    pub bytes: u64,
+    /// Where the result ended up.
+    pub output: PathBuf,
+    /// Entries that failed or were refused for safety.
+    pub problems: Vec<String>,
+    /// Harmless changes, such as a name Windows does not allow being adjusted.
+    pub notes: Vec<String>,
+}
+
+pub(crate) struct Output<'a> {
+    /// `None` when only testing.
+    root: Option<PathBuf>,
+    web_mark: Option<Vec<u8>>,
+    conflict: Conflict,
+    limits: &'a Limits,
+    pub control: &'a Control,
+    archive_size: u64,
+    produced: AtomicU64,
+    files: AtomicU64,
+    dirs: Mutex<HashSet<PathBuf>>,
+    /// Lowercased paths taken by this archive, with the last number handed out for each.
+    claimed: Mutex<HashMap<String, u32>>,
+    problems: Mutex<Vec<String>>,
+    notes: Mutex<Vec<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<'a> Output<'a> {
+    pub fn new(
+        root: Option<&Path>,
+        web_mark: Option<Vec<u8>>,
+        conflict: Conflict,
+        limits: &'a Limits,
+        control: &'a Control,
+        archive_size: u64,
+    ) -> Result<Self> {
+        // Canonical paths are `\\?\` paths on Windows: no length limit, no name rewriting.
+        let root = match root {
+            Some(r) => Some(fs::canonicalize(r).map_err(|e| Error::io(r, e))?),
+            None => None,
+        };
+        Ok(Output {
+            root,
+            web_mark,
+            conflict,
+            limits,
+            control,
+            archive_size,
+            produced: AtomicU64::new(0),
+            files: AtomicU64::new(0),
+            dirs: Mutex::default(),
+            claimed: Mutex::default(),
+            problems: Mutex::default(),
+            notes: Mutex::default(),
+        })
+    }
+
+    pub fn problem(&self, name: &str, why: impl std::fmt::Display) {
+        lock(&self.problems).push(format!("{}: {why}", printable(name)));
+    }
+
+    fn note(&self, text: String) {
+        lock(&self.notes).push(text);
+    }
+
+    /// Ends one entry: ordinary failures are recorded, job-wide ones are passed up.
+    pub fn settle(&self, name: &str, result: Result<()>) -> Result<()> {
+        match result {
+            Err(e) if e.is_fatal() => Err(e),
+            Err(e) => {
+                self.problem(name, e);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// Validates a name from the archive. `None` means it was refused (and reported).
+    pub fn accept(&self, name: &str, is_dir: bool) -> Option<SafePath> {
+        match sanitize(name) {
+            Ok(path) => {
+                if path.altered {
+                    self.note(format!("{} was saved as {path}", printable(name)));
+                }
+                Some(path)
+            }
+            Err(PathProblem::Empty) if is_dir => None,
+            Err(why) => {
+                self.problem(name, format_args!("blocked, the path {why}"));
+                None
+            }
+        }
+    }
+
+    pub fn make_dir(&self, path: &SafePath) -> Result<()> {
+        self.ensure_dirs(path.components()).map(drop)
+    }
+
+    /// Creates each level itself and refuses to pass through links or junctions.
+    fn ensure_dirs(&self, components: &[String]) -> Result<PathBuf> {
+        let Some(root) = &self.root else { return Ok(PathBuf::new()) };
+        let mut dir = root.clone();
+        dir.extend(components);
+        if components.is_empty() || lock(&self.dirs).contains(&dir) {
+            return Ok(dir);
+        }
+        let mut at = root.clone();
+        for c in components {
+            at.push(c);
+            if lock(&self.dirs).contains(&at) {
+                continue;
+            }
+            match fs::create_dir(&at) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    let meta = fs::symlink_metadata(&at).map_err(|e| Error::io(&at, e))?;
+                    if meta.file_type().is_symlink() {
+                        return Err(Error::Unsupported("blocked, the path goes through a link".into()));
+                    }
+                    if !meta.is_dir() {
+                        return Err(Error::io(&at, e));
+                    }
+                }
+                Err(e) => return Err(Error::io(&at, e)),
+            }
+            lock(&self.dirs).insert(at.clone());
+        }
+        Ok(dir)
+    }
+
+    /// Reserves a name no other entry of this archive has, ignoring case like Windows does.
+    /// Two entries can then never write to the same file, whichever thread is faster.
+    fn claim(&self, dir: &Path, name: &str) -> PathBuf {
+        let key = |p: &Path| p.to_string_lossy().to_lowercase();
+        let plain = dir.join(name);
+        let mut claimed = lock(&self.claimed);
+        // Remembers the last number used, so thousands of equal names stay cheap.
+        let mut n = claimed.get(&key(&plain)).map_or(1, |n| n + 1);
+        loop {
+            let path = dir.join(numbered(name, n));
+            if n == 1 || !claimed.contains_key(&key(&path)) {
+                claimed.insert(key(&path), 1);
+                claimed.insert(key(&plain), n);
+                return path;
+            }
+            n += 1;
+        }
+    }
+
+    fn create_temp(&self, dir: &Path, name: &str) -> Result<(PathBuf, File)> {
+        loop {
+            let temp = self.claim(dir, &format!("{name}.partial"));
+            match create_new(&temp) {
+                Ok(file) => return Ok((temp, file)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(Error::io(&temp, e)),
+            }
+        }
+    }
+
+    /// Opens a new file for an entry. `Ok(None)` means the user's conflict rule skipped it.
+    pub fn create(&self, path: &SafePath) -> Result<Option<OutFile<'_>>> {
+        self.control.check()?;
+        let wrap = |file, path, replace| OutFile { out: self, file, path, replace, written: 0, done: false };
+        if self.root.is_none() {
+            return Ok(Some(wrap(None, PathBuf::new(), None)));
+        }
+        let (name, parents) = path.components().split_last().ok_or_else(|| Error::corrupt("empty path"))?;
+        let dir = self.ensure_dirs(parents)?;
+        let out = loop {
+            let target = self.claim(&dir, name);
+            match create_new(&target) {
+                Ok(file) => break wrap(Some(file), target, None),
+                // Nothing else in this archive can own a claimed name, so this file is the user's.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => match self.conflict {
+                    Conflict::Skip => {
+                        self.note(format!("{} already exists, skipped", printable(name)));
+                        return Ok(None);
+                    }
+                    Conflict::Overwrite if !target.is_dir() => {
+                        // Write beside it and swap at the end, so a bad archive cannot destroy the original.
+                        let (temp, file) = self.create_temp(&dir, name)?;
+                        break wrap(Some(file), temp, Some(target));
+                    }
+                    _ => continue,
+                },
+                Err(e) => return Err(Error::io(&target, e)),
+            }
+        };
+        let saved = out.replace.as_ref().unwrap_or(&out.path).file_name().unwrap_or_default().to_string_lossy();
+        if saved != name.as_str() {
+            self.note(format!("{} already exists, saved as {saved}", printable(name)));
+        }
+        // Marked before any content is written, so no unmarked file can be left behind.
+        if let Some(mark) = &self.web_mark
+            && write_web_mark(&out.path, mark).is_err()
+        {
+            let text = "some files could not get Windows' \"downloaded from the internet\" marker";
+            let mut notes = lock(&self.notes);
+            if !notes.iter().any(|n| n == text) {
+                notes.push(text.into());
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Counts real output against the zip-bomb limits.
+    fn count(&self, n: usize) -> Result<()> {
+        self.control.check()?;
+        self.control.bytes_done.fetch_add(n as u64, Relaxed);
+        let total = self.produced.fetch_add(n as u64, Relaxed) + n as u64;
+        self.limits.check_bytes(total, self.archive_size)
+    }
+
+    pub fn into_report(self) -> Report {
+        Report {
+            files: self.files.into_inner(),
+            bytes: self.produced.into_inner(),
+            output: PathBuf::new(),
+            problems: self.problems.into_inner().unwrap_or_else(PoisonError::into_inner),
+            notes: self.notes.into_inner().unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+}
+
+/// A file being extracted. Deleted on drop unless `finish` succeeded.
+pub(crate) struct OutFile<'a> {
+    out: &'a Output<'a>,
+    file: Option<File>,
+    path: PathBuf,
+    replace: Option<PathBuf>,
+    pub written: u64,
+    done: bool,
+}
+
+impl OutFile<'_> {
+    pub fn write(&mut self, data: &[u8]) -> Result<()> {
+        self.out.count(data.len())?;
+        self.written += data.len() as u64;
+        match &mut self.file {
+            Some(f) => f.write_all(data).map_err(|e| Error::io(&self.path, e)),
+            None => Ok(()),
+        }
+    }
+
+    /// Copies until the end of `from`, failing as soon as it exceeds `limit`.
+    pub fn copy(
+        &mut self,
+        from: &mut impl Read,
+        buf: &mut [u8],
+        limit: u64,
+        mut seen: impl FnMut(&[u8]),
+    ) -> Result<()> {
+        loop {
+            let n = fill(from, buf).map_err(Error::corrupt)?;
+            if n == 0 {
+                return Ok(());
+            }
+            if self.written + n as u64 > limit {
+                return Err(Error::Corrupt("contains more data than it declares".into()));
+            }
+            seen(&buf[..n]);
+            self.write(&buf[..n])?;
+        }
+    }
+
+    pub fn finish(mut self, modified: Option<SystemTime>) -> Result<()> {
+        if let Some(file) = self.file.take() {
+            if let Some(t) = modified {
+                let _ = file.set_modified(t);
+            }
+            drop(file);
+            if let Some(target) = &self.replace {
+                fs::rename(&self.path, target).map_err(|e| Error::io(target, e))?;
+            }
+        }
+        self.done = true;
+        self.out.files.fetch_add(1, Relaxed);
+        self.out.control.files_done.fetch_add(1, Relaxed);
+        Ok(())
+    }
+}
+
+impl Drop for OutFile<'_> {
+    fn drop(&mut self) {
+        self.file = None;
+        if !self.done && !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Reads until `buf` is full or the input ends.
+pub(crate) fn fill(from: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match from.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// `create_new` never follows a link and never truncates an existing file.
+fn create_new(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// `numbered("a.txt", 2)` is `a (2).txt`; 1 leaves the name alone.
+pub(crate) fn numbered(name: &str, n: u32) -> String {
+    match name.rfind('.') {
+        _ if n < 2 => name.to_owned(),
+        Some(dot) if dot > 0 => format!("{} ({n}){}", &name[..dot], &name[dot..]),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+pub(crate) fn create_numbered(dir: &Path, name: &str) -> Result<(PathBuf, File)> {
+    for n in 1..100_000 {
+        let path = dir.join(numbered(name, n));
+        match create_new(&path) {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(Error::io(&path, e)),
+        }
+    }
+    Err(Error::Unsupported(format!("too many files named {name}")))
+}
+
+/// Archive-supplied text must not carry control characters into a terminal or the UI.
+pub(crate) fn printable(name: &str) -> String {
+    name.chars().take(300).map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect()
+}
