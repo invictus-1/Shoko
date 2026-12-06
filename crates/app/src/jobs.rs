@@ -6,6 +6,36 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+/// What to create.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pack {
+    Zip,
+    SevenZ,
+    Fast,
+}
+
+impl Pack {
+    /// In the order the dialog shows them.
+    pub const ALL: [Pack; 3] = [Pack::Zip, Pack::SevenZ, Pack::Fast];
+
+    pub fn from_verb(verb: &str) -> Option<Pack> {
+        match verb {
+            "zip" => Some(Pack::Zip),
+            "7z" => Some(Pack::SevenZ),
+            "fast" => Some(Pack::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Pack::Zip => "zip",
+            Pack::SevenZ => "7z",
+            Pack::Fast => "tar.zst",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Task {
     ExtractHere {
@@ -27,7 +57,7 @@ pub enum Task {
     Create {
         files: Vec<PathBuf>,
         output: PathBuf,
-        fast: bool,
+        pack: Pack,
         options: CreateOptions,
     },
     Test {
@@ -171,8 +201,12 @@ fn run(task: Task, control: &Control) -> Outcome {
             }
             outcome
         }
-        Task::Create { files, output, fast, options } => {
-            let make = if fast { create_fast } else { create_zip };
+        Task::Create { files, output, pack, options } => {
+            let make = match pack {
+                Pack::Zip => create_zip,
+                Pack::SevenZ => create_7z,
+                Pack::Fast => create_fast,
+            };
             match make(&output, &files, &options, control) {
                 Ok(r) => Outcome {
                     title: format!("Created {}", r.output.file_name().unwrap_or_default().to_string_lossy()),
@@ -248,7 +282,7 @@ pub fn parent(path: &Path) -> &Path {
 }
 
 /// A free name beside the first file: its own name, or the folder's if there are several.
-pub fn default_output(files: &[PathBuf], fast: bool) -> PathBuf {
+pub fn default_output(files: &[PathBuf], pack: Pack) -> PathBuf {
     let dir = parent(&files[0]);
     let stem = match files {
         [one] if one.is_dir() => one.file_name(),
@@ -256,11 +290,11 @@ pub fn default_output(files: &[PathBuf], fast: bool) -> PathBuf {
         _ => dir.file_name(),
     };
     let stem = stem.map_or_else(|| "Archive".into(), |s| s.to_string_lossy().into_owned());
-    free_name(dir, &stem, fast)
+    free_name(dir, &stem, pack)
 }
 
-pub fn free_name(dir: &Path, stem: &str, fast: bool) -> PathBuf {
-    let ext = if fast { "tar.zst" } else { "zip" };
+pub fn free_name(dir: &Path, stem: &str, pack: Pack) -> PathBuf {
+    let ext = pack.extension();
     let mut path = dir.join(format!("{stem}.{ext}"));
     let mut n = 2;
     while path.exists() {

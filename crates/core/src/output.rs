@@ -67,6 +67,7 @@ pub(crate) struct Output<'a> {
     pub control: &'a Control,
     archive_size: u64,
     produced: AtomicU64,
+    skipped: AtomicU64,
     files: AtomicU64,
     dirs: Mutex<HashSet<PathBuf>>,
     /// Lowercased paths taken by this archive, with the last number handed out for each.
@@ -101,6 +102,7 @@ impl<'a> Output<'a> {
             control,
             archive_size,
             produced: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
             files: AtomicU64::new(0),
             dirs: Mutex::default(),
             claimed: Mutex::default(),
@@ -278,7 +280,14 @@ impl<'a> Output<'a> {
         self.control.check()?;
         self.control.bytes_done.fetch_add(n as u64, Relaxed);
         let total = self.produced.fetch_add(n as u64, Relaxed) + n as u64;
-        self.limits.check_bytes(total, self.archive_size)
+        self.limits.check_bytes(total + self.skipped.load(Relaxed), self.archive_size)
+    }
+
+    /// Counts data that had to be unpacked only to reach what comes after it.
+    pub fn skip(&self, n: usize) -> Result<()> {
+        self.control.check()?;
+        let total = self.skipped.fetch_add(n as u64, Relaxed) + n as u64;
+        self.limits.check_bytes(total + self.produced.load(Relaxed), self.archive_size)
     }
 
     pub fn into_report(self) -> Report {
@@ -360,7 +369,7 @@ impl Drop for OutFile<'_> {
 }
 
 /// Reads until `buf` is full or the input ends.
-pub(crate) fn fill(from: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn fill(from: &mut (impl Read + ?Sized), buf: &mut [u8]) -> io::Result<usize> {
     let mut n = 0;
     while n < buf.len() {
         match from.read(&mut buf[n..]) {

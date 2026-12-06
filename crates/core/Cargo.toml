@@ -11,7 +11,9 @@ crc32fast = "1.5.6"
 encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["encoder", "std"] }
 rawzip = "0.5.3"
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["bzip2", "compress", "deflate", "ppmd", "zstd"] }
 tar = { version = "0.4.46", default-features = false }
 zstd = { version = "0.14.5", default-features = false }
 

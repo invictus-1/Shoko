@@ -15,7 +15,7 @@ const NOTICES: [(&str, &str); 2] = [
     ("License.txt", include_str!("../../../LICENSE")),
     ("Third-party licenses.txt", include_str!("../../../assets/third-party.txt")),
 ];
-const EXTENSIONS: [&str; 7] = [".zip", ".cbz", ".tar", ".tgz", ".gz", ".tzst", ".zst"];
+const EXTENSIONS: [&str; 8] = [".zip", ".7z", ".cbz", ".tar", ".tgz", ".gz", ".tzst", ".zst"];
 
 const ARCHIVE_MENU: [(&str, &str); 5] = [
     ("Open", ""),
@@ -24,8 +24,12 @@ const ARCHIVE_MENU: [(&str, &str); 5] = [
     ("Check for damage", "--test"),
     ("Add to new archive...", "--add"),
 ];
-const FILE_MENU: [(&str, &str); 3] =
-    [("Compress to zip", "--zip"), ("Compress (Fast)", "--fast"), ("Add to new archive...", "--add")];
+const FILE_MENU: [(&str, &str); 4] = [
+    ("Compress to zip", "--zip"),
+    ("Compress to 7z", "--7z"),
+    ("Compress (Fast)", "--fast"),
+    ("Add to new archive...", "--add"),
+];
 
 #[derive(Clone)]
 pub struct Places {

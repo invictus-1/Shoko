@@ -11,6 +11,7 @@ pub enum Compression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Zip,
+    SevenZ,
     Tar(Compression),
     /// One compressed file with no archive around it.
     Single(Compression),
@@ -21,6 +22,7 @@ impl std::fmt::Display for Format {
         use Compression::*;
         f.write_str(match self {
             Format::Zip => "ZIP",
+            Format::SevenZ => "7Z",
             Format::Tar(None) => "TAR",
             Format::Tar(Gzip) => "TAR.GZ",
             Format::Tar(Zstd) => "TAR.ZST",
@@ -34,6 +36,7 @@ impl std::fmt::Display for Format {
 const EXTENSIONS: &[(&str, Format)] = &[
     (".zip", Format::Zip),
     (".cbz", Format::Zip),
+    (".7z", Format::SevenZ),
     (".tar.zst", Format::Tar(Compression::Zstd)),
     (".tzst", Format::Tar(Compression::Zstd)),
     (".tar.gz", Format::Tar(Compression::Gzip)),
@@ -67,6 +70,7 @@ impl Format {
         File::open(path).and_then(|f| f.take(512).read_to_end(&mut head)).map_err(|e| Error::io(path, e))?;
         let ok = match format {
             Format::Zip => head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06"),
+            Format::SevenZ => head.starts_with(b"7z\xBC\xAF\x27\x1C"),
             Format::Tar(Compression::None) => head.len() == 512,
             Format::Tar(c) | Format::Single(c) => match c {
                 Compression::Gzip => head.starts_with(&[0x1F, 0x8B]),

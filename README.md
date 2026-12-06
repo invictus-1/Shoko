@@ -5,12 +5,14 @@ A fast, modern archiver for Windows. Early development.
 | | Open | Create |
 |---|---|---|
 | zip | yes | yes, also splits single big files across all cores |
+| 7z | yes, unpacks on all cores (no passwords yet) | yes |
 | tar.zst | yes | yes, with an index for instant listing and all-core unpacking |
 | tar, tar.gz, gz, zst | yes | |
-| 7z, rar, xz, bz2, lzh, iso, cab | planned | 7z planned |
+| rar, xz, bz2, lzh, iso, cab | planned | |
 
 ```
 shoko zip     photos.zip photos
+shoko 7z      photos.7z photos
 shoko fast    photos.tar.zst photos
 shoko extract photos.zip
 shoko list    photos.zip

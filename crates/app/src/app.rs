@@ -1,7 +1,7 @@
 //! The window: home screen, dialogs and the progress card.
 
 use crate::browse::{Act, Browser, Loading};
-use crate::jobs::{self, Job, Outcome, Task, count};
+use crate::jobs::{self, Job, Outcome, Pack, Task, count};
 use crate::spool::data_dir;
 use egui::{Align2, Key, Rect, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use shoko_core::{Conflict, CreateOptions, Destination, ExtractOptions, Format, NameEncoding, Selection};
@@ -30,7 +30,8 @@ struct CreateDialog {
     files: Vec<PathBuf>,
     name: String,
     folder: String,
-    fast: usize,
+    /// Place in `Pack::ALL`.
+    pack: usize,
     level: usize,
 }
 
@@ -45,7 +46,7 @@ impl Dialog {
         Dialog::Extract(ExtractDialog { archive, into, smart: true, conflict: 0, encoding, selection })
     }
     fn create(files: Vec<PathBuf>) -> Dialog {
-        let mut dialog = CreateDialog { files: vec![], name: String::new(), folder: String::new(), fast: 0, level: 1 };
+        let mut dialog = CreateDialog { files: vec![], name: String::new(), folder: String::new(), pack: 0, level: 1 };
         dialog.add(files);
         Dialog::Create(dialog)
     }
@@ -60,14 +61,14 @@ impl CreateDialog {
             }
         }
         if first && !self.files.is_empty() {
-            let output = jobs::default_output(&self.files, self.fast == 1);
+            let output = jobs::default_output(&self.files, Pack::ALL[self.pack]);
             self.folder = jobs::parent(&output).display().to_string();
             self.name = Format::stem(&output);
         }
     }
 
     fn output(&self) -> PathBuf {
-        let ext = if self.fast == 1 { "tar.zst" } else { "zip" };
+        let ext = Pack::ALL[self.pack].extension();
         Path::new(self.folder.trim()).join(format!("{}.{ext}", self.name.trim()))
     }
 
@@ -155,7 +156,7 @@ impl App {
     }
 
     fn pick_archive(&mut self, ui: &Ui, frame: &eframe::Frame) {
-        let types = ["zip", "cbz", "tar", "zst", "tzst", "gz", "tgz"];
+        let types = ["zip", "7z", "cbz", "tar", "zst", "tzst", "gz", "tgz"];
         let picker =
             rfd::FileDialog::new().set_parent(frame).add_filter("Archives", &types).add_filter("All files", &["*"]);
         if let Some(path) = picker.pick_file() {
@@ -629,7 +630,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     y += 46.0;
     label(ui, r, y + 18.0, "Name");
     field(ui, at(x, y, w - 76.0), "Name", &mut d.name);
-    let ext = if d.fast == 1 { ".tar.zst" } else { ".zip" };
+    let ext = format!(".{}", Pack::ALL[d.pack].extension());
     ui.painter().text(pos2(x + w - 66.0, y + 18.0), Align2::LEFT_CENTER, ext, font(14.0), MUTED);
     y += 46.0;
     label(ui, r, y + 18.0, "Save in");
@@ -639,7 +640,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     }
     y += 46.0;
     label(ui, r, y + 18.0, "Format");
-    choice_at(ui, at(x, y, w), &["Zip, opens anywhere", "Fast, for your own use"], &mut d.fast);
+    choice_at(ui, at(x, y, w), &["Zip, for anyone", "7z, smallest", "Fast, for you"], &mut d.pack);
     y += 46.0;
     label(ui, r, y + 18.0, "Aim for");
     choice_at(ui, at(x, y, w), &["Speed", "Balance", "Small size"], &mut d.level);
@@ -654,8 +655,12 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     if !answers(ui, r, "Create", objection.is_none())? {
         return Some(Answer::Cancel);
     }
-    let options = CreateOptions { zip_level: [1, 6, 9][d.level], zstd_level: [1, 3, 15][d.level] };
-    Some(Answer::Go(Task::Create { files: d.files.clone(), output: d.output(), fast: d.fast == 1, options }))
+    let options = CreateOptions {
+        zip_level: [1, 6, 9][d.level],
+        zstd_level: [1, 3, 15][d.level],
+        lzma_level: [3, 5, 9][d.level],
+    };
+    Some(Answer::Go(Task::Create { files: d.files.clone(), output: d.output(), pack: Pack::ALL[d.pack], options }))
 }
 
 // ---------------------------------------------------------------- files Shoko keeps

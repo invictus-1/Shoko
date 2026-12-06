@@ -8,6 +8,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+crc32fast = "1.5"
 libfuzzer-sys = "0.4"
 shoko-core = { path = "../crates/core" }
 
@@ -32,6 +33,12 @@ doc = false
 [[bin]]
 name = "tar_zst"
 path = "fuzz_targets/tar_zst.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "sevenz"
+path = "fuzz_targets/sevenz.rs"
 test = false
 doc = false
 

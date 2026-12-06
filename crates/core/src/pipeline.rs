@@ -14,7 +14,7 @@ pub(crate) fn threads() -> usize {
 pub(crate) fn run<J: Send, R: Send, S>(
     depth: usize,
     ordered: bool,
-    produce: impl FnOnce(&mut dyn FnMut(J) -> Result<()>) -> Result<()> + Send,
+    produce: impl FnOnce(&mut (dyn FnMut(J) -> Result<()> + Send)) -> Result<()> + Send,
     state: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, J) -> Result<R> + Sync,
     consume: impl FnOnce(&mut dyn FnMut() -> Result<Option<R>>) -> Result<()>,
@@ -31,7 +31,7 @@ pub(crate) fn run<J: Send, R: Send, S>(
         let producer = scope.spawn(move || {
             let mut seq = 0;
             catch_unwind(AssertUnwindSafe(|| {
-                produce(&mut |job| {
+                produce(&mut move |job| {
                     token_rx.recv().map_err(|_| Error::Cancelled)?;
                     job_tx.send((seq, job)).map_err(|_| Error::Cancelled)?;
                     seq += 1;
@@ -40,7 +40,7 @@ pub(crate) fn run<J: Send, R: Send, S>(
             }))
             .unwrap_or_else(|_| Err(decoder_crashed()))
         });
-        for _ in 0..threads() {
+        for _ in 0..threads().min(depth) {
             let (result_tx, job_rx, state, work) = (result_tx.clone(), &job_rx, &state, &work);
             scope.spawn(move || {
                 let mut s = state();

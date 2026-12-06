@@ -12,11 +12,12 @@ mod output;
 mod pipeline;
 mod platform;
 pub mod sanitize;
+mod sevenz;
 mod tarball;
 mod zip;
 
 pub use control::{Control, Limits};
-pub use create::{CreateOptions, CreateReport, create_fast, create_zip};
+pub use create::{CreateOptions, CreateReport, create_7z, create_fast, create_zip};
 pub use error::{Error, Result};
 pub use extract::{Destination, EntryInfo, ExtractOptions, Listing, extract, list, test};
 pub use format::Format;

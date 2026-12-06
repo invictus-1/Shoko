@@ -11,13 +11,14 @@ shoko list    <archive>                   show what is inside
 shoko test    <archive>                   check it without unpacking
 shoko extract <archive> [--to DIR]        unpack (makes a folder unless the archive has one)
 shoko zip     <output.zip> <files...>     compress for sharing
+shoko 7z      <output.7z> <files...>      compress as small as possible, slow
 shoko fast    <output.tar.zst> <files...> compress for yourself, fast
 
 Options:
   --direct                        unpack straight into the folder
   --on-conflict rename|skip|overwrite
   --names auto|utf8|sjis|cp437    encoding of old filenames
-  --level N                       compression level (zip 1-9, fast 1-19)
+  --level N                       compression level (zip and 7z 1-9, fast 1-19)
   --quiet                         no progress line";
 
 fn main() -> ExitCode {
@@ -63,7 +64,7 @@ fn run() -> std::result::Result<bool, String> {
             }
             Some("--level") => {
                 let level = value()?.to_str().and_then(|v| v.parse::<u8>().ok()).ok_or(USAGE)?;
-                create = CreateOptions { zip_level: level.into(), zstd_level: level.into() };
+                create = CreateOptions { zip_level: level.into(), zstd_level: level.into(), lzma_level: level.into() };
             }
             Some(o) if o.starts_with("--") => return Err(format!("unknown option {o}\n\n{USAGE}")),
             _ => paths.push(arg.into()),
@@ -99,8 +100,12 @@ fn run() -> std::result::Result<bool, String> {
             summary(&verb, report.files, report.bytes, started);
             Ok(problems(&report.problems))
         }
-        "zip" | "fast" if !rest.is_empty() => {
-            let make = if command == "zip" { create_zip } else { create_fast };
+        "zip" | "7z" | "fast" if !rest.is_empty() => {
+            let make = match command.as_str() {
+                "zip" => create_zip,
+                "7z" => create_7z,
+                _ => create_fast,
+            };
             let report = watch(&control, quiet, || make(first, rest, &create, &control)).map_err(say)?;
             summary(&format!("created {}", report.output.display()), report.files, report.bytes_in, started);
             let percent = report.bytes_out as f64 * 100.0 / report.bytes_in.max(1) as f64;

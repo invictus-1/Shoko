@@ -13,6 +13,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+mod sevenz;
+pub use sevenz::create_7z;
+
 /// Independent zstd blocks. Bigger compresses slightly better; smaller uses less memory.
 const FAST_CHUNK: usize = 4 << 20;
 const ZIP_CHUNK: usize = 1 << 20;
@@ -24,11 +27,13 @@ pub struct CreateOptions {
     pub zip_level: u32,
     /// 1 to 19.
     pub zstd_level: i32,
+    /// For .7z, 1 to 9.
+    pub lzma_level: u32,
 }
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions { zip_level: 6, zstd_level: 3 }
+        CreateOptions { zip_level: 6, zstd_level: 3, lzma_level: 5 }
     }
 }
 

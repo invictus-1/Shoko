@@ -5,7 +5,7 @@
 //!     Shoko --extract-here A...    unpack beside the archive
 //!     Shoko --extract A            ask where
 //!     Shoko --test A...            check
-//!     Shoko --zip F... / --fast F...   compress beside the files
+//!     Shoko --zip F...             compress beside the files, also --7z and --fast
 //!     Shoko --add F...             ask for name and format
 //!
 //! The right-click menu uses the `--` forms. They show a small progress card, or nothing at all
@@ -19,7 +19,7 @@ mod model;
 mod robot;
 mod spool;
 
-use jobs::{Job, Task};
+use jobs::{Job, Pack, Task};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
     }
     args = args.into_iter().map(|a| std::path::absolute(&a).unwrap_or(a)).collect();
     // Explorer starts one Shoko per selected file; only one of them gets to continue.
-    if let Some(verb @ ("zip" | "fast" | "add" | "extract-here" | "test")) = verb.as_deref() {
+    if let Some(verb @ ("zip" | "7z" | "fast" | "add" | "extract-here" | "test")) = verb.as_deref() {
         args = spool::gather(verb, args);
         if args.is_empty() {
             return Ok(());
@@ -45,12 +45,14 @@ fn main() -> eframe::Result {
         Some("extract-here") => job(Task::ExtractHere { archives: args, options: Default::default() }),
         Some("test") => job(Task::Test { archives: args }),
         Some("add") => app::Start::AskCreate(args),
-        Some(verb @ ("zip" | "fast")) => {
-            let (fast, options) = (verb == "fast", Default::default());
-            job(Task::Create { output: jobs::default_output(&args, fast), files: args, fast, options })
-        }
         Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
-        _ => args.into_iter().next().map_or(app::Start::Home, app::Start::Browse),
+        verb => match verb.and_then(Pack::from_verb) {
+            Some(pack) => {
+                let output = jobs::default_output(&args, pack);
+                job(Task::Create { output, files: args, pack, options: Default::default() })
+            }
+            None => args.into_iter().next().map_or(app::Start::Home, app::Start::Browse),
+        },
     };
     // Checking exists to show its answer, so that one always opens a window.
     if let app::Start::Job(job) = &start

@@ -1,7 +1,7 @@
 use crate::names::NameEncoding;
 use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
 use crate::sanitize::sanitize;
-use crate::{Control, Error, Format, Limits, Result, platform, tarball, zip::Zip};
+use crate::{Control, Error, Format, Limits, Result, platform, sevenz::SevenZ, tarball, zip::Zip};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -66,6 +66,7 @@ pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
             let zip = Zip::open(archive, options.encoding, limits)?;
             (true, zip.entries.into_iter().map(|e| e.info).collect())
         }
+        Format::SevenZ => (true, SevenZ::open(archive, limits)?.list()),
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((_, index)) => (true, index.items.iter().map(EntryInfo::from).collect()),
             None => {
@@ -122,6 +123,7 @@ fn unpack(
     let out = Output::new(into, mark, options, control, size_of(archive)?)?;
     match format {
         Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(&out)?,
+        Format::SevenZ => SevenZ::open(archive, limits)?.extract(&out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((file, index)) => tarball::extract_indexed(&file, &index, &out)?,
             None => tarball::extract_stream(archive, c, options.encoding, limits, &out)?,

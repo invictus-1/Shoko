@@ -1,5 +1,6 @@
 //! End-to-end tests: round trips, hostile archives, and random corruption.
 
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, encoder_options::Lzma2Options};
 use shoko_core::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,7 +87,9 @@ fn round_trips() {
     let t = Temp::new();
     let root = sample(&t);
     let want = tree(&root);
-    for (name, make) in [("a.zip", create_zip as fn(&_, &_, &_, &_) -> _), ("a.tar.zst", create_fast)] {
+    for (name, make) in
+        [("a.zip", create_zip as fn(&_, &_, &_, &_) -> _), ("a.7z", create_7z), ("a.tar.zst", create_fast)]
+    {
         let archive = t.join(name);
         let made: CreateReport =
             make(&archive, std::slice::from_ref(&root), &CreateOptions::default(), &Control::default()).unwrap();
@@ -230,7 +233,9 @@ fn bombs_are_stopped() {
     fs::write(t.join("zeros"), vec![0; 64 << 20]).unwrap();
     let limits = Limits { ratio_floor: 1 << 20, ..Default::default() };
     let options = ExtractOptions { limits, ..Default::default() };
-    for (name, make) in [("b.zip", create_zip as fn(&_, &_, &_, &_) -> Result<_>), ("b.tar.zst", create_fast)] {
+    for (name, make) in
+        [("b.zip", create_zip as fn(&_, &_, &_, &_) -> Result<_>), ("b.7z", create_7z), ("b.tar.zst", create_fast)]
+    {
         make(&t.join(name), &[t.join("zeros")], &CreateOptions::default(), &Control::default()).unwrap();
         assert!(matches!(x(&t.join(name), &t.join("o"), &options), Err(Error::Limit(_))), "{name}");
         assert_eq!(fs::read_dir(t.join("o")).unwrap().count(), 0, "nothing left behind");
@@ -267,6 +272,82 @@ fn links_in_tar_are_not_created() {
     assert_eq!(fs::read(t.join("o/link/file")).unwrap(), b"hi");
 }
 
+#[test]
+fn hostile_7z_stays_inside() {
+    let t = Temp::new();
+    let mut z = ArchiveWriter::create(t.join("evil.7z")).unwrap();
+    for name in ["../escape.txt", "C:\\escape.txt", "/escape.txt", "ok.txt", "OK.txt", "link"] {
+        let mut entry = ArchiveEntry::new_file(name);
+        entry.has_windows_attributes = name == "link";
+        entry.windows_attributes = 0xA1FF_8000;
+        // Dates far outside what Windows can hold must not matter.
+        entry.has_last_modified_date = true;
+        entry.last_modified_date = u64::MAX.into();
+        z.push_archive_entry(entry, Some(&b"C:/Windows"[..])).unwrap();
+    }
+    z.push_archive_entry(ArchiveEntry::new_directory("../escape"), None::<&[u8]>).unwrap();
+    z.finish().unwrap();
+    let report = x(&t.join("evil.7z"), &t.join("o"), &direct()).unwrap();
+    assert_eq!((report.problems.len(), report.files), (5, 2), "{report:?}");
+    assert_eq!(fs::read_dir(t.join("o")).unwrap().count(), 2);
+    assert!(!tree(&t.0).iter().any(|(n, _)| n.contains("escape")));
+}
+
+/// Files bigger than a solid block take their own route into the archive.
+#[test]
+fn big_files_in_7z_are_complete() {
+    let t = Temp::new();
+    let root = t.join("big");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("noise.mp4"), noise(40_000_001, 5)).unwrap();
+    fs::write(root.join("text.log"), (0..5_000_000).map(|i| format!("{i} ")).collect::<String>()).unwrap();
+    fs::write(root.join("tool.exe"), noise(3_000, 6).repeat(500)).unwrap();
+    fs::write(root.join("photo.jpg"), noise(900_000, 8)).unwrap();
+    fs::write(root.join("self.dll"), fs::read(std::env::current_exe().unwrap()).unwrap()).unwrap();
+    fs::write(root.join("notes.txt"), (0..9_000).map(|i| format!("note {} ", i * i)).collect::<String>()).unwrap();
+    for lzma_level in [1, 9] {
+        let options = CreateOptions { lzma_level, ..Default::default() };
+        let archive = t.join(&format!("{lzma_level}.7z"));
+        let made = create_7z(&archive, std::slice::from_ref(&root), &options, &Control::default()).unwrap();
+        assert!(made.problems.is_empty(), "{made:?}");
+        assert!(tree(&x(&archive, &t.join("o"), &ExtractOptions::default()).unwrap().output) == tree(&root));
+    }
+}
+
+/// One long LZMA2 stream made of many pieces, as 7-Zip writes them.
+#[test]
+fn long_7z_streams_are_split_correctly() {
+    let t = Temp::new();
+    let mut z = ArchiveWriter::create(t.join("s.7z")).unwrap();
+    z.set_content_methods(vec![Lzma2Options::from_level_mt(1, 8, 5 << 20).into()]);
+    let text = |i: usize| format!("file {i} says the same thing again\n").repeat(40_000 * i + 5);
+    let want: Vec<_> = (0..12).map(|i| (format!("{i:02}.txt"), Some(text(i).into_bytes()))).collect();
+    let entries = want.iter().map(|w| ArchiveEntry::new_file(&w.0)).collect();
+    let readers = want.iter().map(|w| w.1.as_deref().unwrap().into()).collect();
+    z.push_archive_entries::<&[u8]>(entries, readers).unwrap();
+    z.finish().unwrap();
+    let report = x(&t.join("s.7z"), &t.join("o"), &direct()).unwrap();
+    assert!(report.problems.is_empty(), "{report:?}");
+    assert!(tree(&t.join("o")) == want);
+
+    for pick in ["03.txt", "11.txt"] {
+        let selection = Some(Selection { names: [pick.to_owned()].into(), skip: 0 });
+        let report = x(&t.join("s.7z"), &t.join(pick), &ExtractOptions { selection, ..direct() }).unwrap();
+        assert_eq!((report.files, report.problems.len()), (1, 0), "{report:?}");
+        assert!(tree(&t.join(pick))[0] == *want.iter().find(|w| w.0 == pick).unwrap());
+    }
+
+    // Damage in the middle: everything before it survives, everything lost is named.
+    let mut bad = fs::read(t.join("s.7z")).unwrap();
+    let middle = bad.len() / 2;
+    bad[middle..middle + 50].fill(0x55);
+    fs::write(t.join("bad.7z"), bad).unwrap();
+    let report = x(&t.join("bad.7z"), &t.join("b"), &direct()).unwrap();
+    assert!(report.files > 2 && !report.problems.is_empty(), "{report:?}");
+    assert_eq!(report.files as usize + report.problems.len(), 12);
+    assert!(tree(&t.join("b")).iter().all(|f| want.contains(f)));
+}
+
 #[cfg(windows)]
 #[test]
 fn junctions_are_not_followed_and_web_mark_is_kept() {
@@ -299,11 +380,12 @@ fn random_damage_never_goes_unnoticed() {
     }
     fs::write(root.join("big.bin"), noise(5_000_000, 3)).unwrap();
     let want = tree(&t.join("data"));
-    let quick = CreateOptions { zip_level: 1, zstd_level: 1 };
+    let quick = CreateOptions { zip_level: 1, zstd_level: 1, lzma_level: 1 };
     let inputs = [root];
     create_zip(&t.join("a.zip"), &inputs, &quick, &Control::default()).unwrap();
     create_fast(&t.join("a.tar.zst"), &inputs, &quick, &Control::default()).unwrap();
-    for name in ["a.zip", "a.tar.zst"] {
+    create_7z(&t.join("a.7z"), &inputs, &quick, &Control::default()).unwrap();
+    for name in ["a.zip", "a.7z", "a.tar.zst"] {
         let good = fs::read(t.join(name)).unwrap();
         for round in 0..150u64 {
             let mut bad = good.clone();
