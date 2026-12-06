@@ -62,8 +62,26 @@ pub enum Task {
     },
     Test {
         archives: Vec<PathBuf>,
+        options: ExtractOptions,
     },
 }
+
+impl Task {
+    /// The same work again with a password, only for the archives that were locked.
+    pub fn unlock(mut self, locked: &[(PathBuf, String)], password: Option<Password>) -> Task {
+        match &mut self {
+            Task::ExtractHere { archives, options } | Task::Test { archives, options } => {
+                *archives = locked.iter().map(|(path, _)| path.clone()).collect();
+                options.password = password;
+            }
+            Task::Extract { options, .. } | Task::Peek { options, .. } => options.password = password,
+            Task::Create { .. } => {}
+        }
+        self
+    }
+}
+
+const FAILED: &str = "That didn't work";
 
 #[derive(Clone, Default)]
 pub struct Outcome {
@@ -74,6 +92,58 @@ pub struct Outcome {
     pub notes: Vec<String>,
     pub result: Option<PathBuf>,
     pub cancelled: bool,
+    /// Archives that need a password, or a different one, and how to say so.
+    pub locked: Vec<(PathBuf, String)>,
+    pub wrong_password: bool,
+    verb: &'static str,
+    files: u64,
+    bytes: u64,
+    seconds: f64,
+}
+
+impl Outcome {
+    fn sum_up(&mut self) {
+        self.title = match self.verb {
+            "Checked" if self.problems.is_empty() => "No problems found".into(),
+            verb => format!("{verb} {}", count(self.files, "file")),
+        };
+        self.detail = format!("{} in {}", size(self.bytes), duration(self.seconds));
+    }
+
+    /// Whether anything happened besides finding locked archives.
+    pub fn is_partial(&self) -> bool {
+        self.files > 0 || !self.problems.is_empty() || !self.notes.is_empty()
+    }
+
+    /// Joins the second try at the locked archives to what happened before it.
+    pub fn after(mut self, mut earlier: Outcome) -> Outcome {
+        if self.cancelled || !earlier.is_partial() {
+            return self;
+        }
+        if let ([(path, _)], [problem], FAILED) = (&earlier.locked[..], &mut self.problems[..], self.title.as_str()) {
+            *problem = named(path, problem);
+        }
+        earlier.problems.append(&mut self.problems);
+        earlier.notes.append(&mut self.notes);
+        earlier.result = self.result.or(earlier.result);
+        earlier.files += self.files;
+        earlier.bytes += self.bytes;
+        earlier.seconds += self.seconds;
+        (earlier.locked, earlier.wrong_password) = (self.locked, self.wrong_password);
+        earlier.sum_up();
+        earlier
+    }
+
+    /// The locked archives stay locked.
+    pub fn give_up(mut self) -> Outcome {
+        self.problems.extend(self.locked.drain(..).map(|(path, text)| named(&path, &text)));
+        self.sum_up();
+        self
+    }
+}
+
+fn named(path: &Path, text: &str) -> String {
+    format!("{}: {text}", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 #[derive(Default)]
@@ -119,7 +189,7 @@ impl Job {
         let guard = self.done.outcome.lock().unwrap_or_else(PoisonError::into_inner);
         let waited = self.done.signal.wait_timeout_while(guard, limit, |o| o.is_none());
         let (outcome, _) = waited.unwrap_or_else(PoisonError::into_inner);
-        outcome.as_ref().is_some_and(|o| o.problems.is_empty())
+        outcome.as_ref().is_some_and(|o| o.problems.is_empty() && o.locked.is_empty())
     }
 
     /// Cancels, then gives the workers a moment to remove half-written files.
@@ -138,8 +208,8 @@ impl Job {
             Task::Extract { archive, .. } => format!("Unpacking {}", name(archive)),
             Task::Peek { file, .. } => format!("Opening {}", name(file)),
             Task::Create { output, .. } => format!("Creating {}", name(output)),
-            Task::Test { archives } if archives.len() > 1 => format!("Checking {} archives", archives.len()),
-            Task::Test { archives } => format!("Checking {}", name(&archives[0])),
+            Task::Test { archives, .. } if archives.len() > 1 => format!("Checking {} archives", archives.len()),
+            Task::Test { archives, .. } => format!("Checking {}", name(&archives[0])),
         }
     }
 
@@ -187,18 +257,15 @@ fn run(task: Task, control: &Control) -> Outcome {
         }
         Task::Peek { archive, into, file, options } => {
             let mut outcome = many(&[archive], "Opened", started, control, |a| extract(a, &into, &options, control));
-            if outcome.problems.is_empty() && !outcome.cancelled {
+            if outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
                 open(&file);
             }
             outcome.result = None;
             outcome
         }
-        Task::Test { archives } => {
-            let mut outcome = many(&archives, "Checked", started, control, |a| test(a, &Default::default(), control));
+        Task::Test { archives, options } => {
+            let mut outcome = many(&archives, "Checked", started, control, |a| test(a, &options, control));
             outcome.result = None;
-            if outcome.problems.is_empty() && !outcome.cancelled {
-                outcome.title = "No problems found".into();
-            }
             outcome
         }
         Task::Create { files, output, pack, options } => {
@@ -228,35 +295,35 @@ fn run(task: Task, control: &Control) -> Outcome {
 
 fn many(
     archives: &[PathBuf],
-    verb: &str,
+    verb: &'static str,
     started: Instant,
     control: &Control,
     each: impl Fn(&Path) -> Result<Report>,
 ) -> Outcome {
-    let mut all = Outcome::default();
-    let (mut files, mut bytes) = (0, 0);
+    let mut all = Outcome { verb, ..Default::default() };
     for archive in archives {
         // Each archive gets its own run of the progress bar.
         control.bytes_total.store(0, Relaxed);
         control.bytes_done.store(0, Relaxed);
         match each(archive) {
             Ok(r) => {
-                files += r.files;
-                bytes += r.bytes;
+                all.files += r.files;
+                all.bytes += r.bytes;
                 all.problems.extend(r.problems);
                 all.notes.extend(r.notes);
                 all.result = Some(r.output);
             }
-            Err(e) if archives.len() == 1 => return failed(e, "That didn't work"),
-            Err(Error::Cancelled) => return failed(Error::Cancelled, ""),
-            Err(e) => {
-                let name = archive.file_name().unwrap_or_default().to_string_lossy();
-                all.problems.push(format!("{name}: {}", explain(&e)));
+            Err(e @ Error::Password { wrong }) => {
+                all.locked.push((archive.clone(), explain(&e)));
+                all.wrong_password |= wrong;
             }
+            Err(e) if archives.len() == 1 => return failed(e, FAILED),
+            Err(Error::Cancelled) => return failed(Error::Cancelled, ""),
+            Err(e) => all.problems.push(named(archive, &explain(&e))),
         }
     }
-    all.title = format!("{verb} {}", count(files, "file"));
-    all.detail = format!("{} in {}", size(bytes), duration(started.elapsed().as_secs_f64()));
+    all.seconds = started.elapsed().as_secs_f64();
+    all.sum_up();
     all
 }
 

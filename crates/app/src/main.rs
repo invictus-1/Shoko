@@ -43,7 +43,7 @@ fn main() -> eframe::Result {
     let job = |task| app::Start::Job(Box::new(Job::start(task)));
     let start = match verb.as_deref() {
         Some("extract-here") => job(Task::ExtractHere { archives: args, options: Default::default() }),
-        Some("test") => job(Task::Test { archives: args }),
+        Some("test") => job(Task::Test { archives: args, options: Default::default() }),
         Some("add") => app::Start::AskCreate(args),
         Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
         verb => match verb.and_then(Pack::from_verb) {
@@ -65,7 +65,7 @@ fn main() -> eframe::Result {
     let size = match &start {
         app::Start::Job(_) => [460.0, 250.0],
         app::Start::AskExtract(_) => [520.0, 290.0],
-        app::Start::AskCreate(_) => [520.0, 380.0],
+        app::Start::AskCreate(_) => [520.0, 446.0],
         _ => [1040.0, 680.0],
     };
     let small = size[0] < 600.0;

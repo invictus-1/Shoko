@@ -153,10 +153,13 @@ impl<'a> Output<'a> {
         }
     }
 
+    pub fn wants(&self, name: &str) -> bool {
+        self.selection.is_none_or(|s| sanitize(name).is_ok_and(|p| s.place(p).is_some()))
+    }
+
     /// Unpacked size of everything that will be written, for progress.
     pub fn expect<'n>(&self, entries: impl Iterator<Item = (&'n str, u64)>) {
-        let wanted = |name: &str| self.selection.is_none_or(|s| sanitize(name).is_ok_and(|p| s.place(p).is_some()));
-        let total = entries.filter(|(name, _)| wanted(name)).fold(0u64, |sum, (_, size)| sum.saturating_add(size));
+        let total = entries.filter(|(name, _)| self.wants(name)).fold(0u64, |sum, (_, size)| sum.saturating_add(size));
         self.control.bytes_total.store(total, Relaxed);
     }
 

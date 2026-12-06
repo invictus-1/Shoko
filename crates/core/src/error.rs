@@ -9,6 +9,10 @@ pub enum Error {
     Unsupported(String),
     /// Damaged, truncated or deliberately malformed archive.
     Corrupt(String),
+    Password {
+        /// False when none was given.
+        wrong: bool,
+    },
     /// A zip-bomb limit was hit.
     Limit(String),
     Io {
@@ -40,6 +44,8 @@ impl fmt::Display for Error {
             Error::Cancelled => write!(f, "cancelled"),
             Error::Unsupported(m) => write!(f, "not supported: {m}"),
             Error::Corrupt(m) => write!(f, "damaged archive: {m}"),
+            Error::Password { wrong: false } => write!(f, "needs a password"),
+            Error::Password { wrong: true } => write!(f, "wrong password, or the archive is damaged"),
             Error::Limit(m) => write!(f, "stopped by safety limit: {m}"),
             Error::Io { context, source } => write!(f, "{context}: {source}"),
         }

@@ -12,6 +12,7 @@ mod output;
 mod pipeline;
 mod platform;
 pub mod sanitize;
+mod secret;
 mod sevenz;
 mod tarball;
 mod zip;
@@ -23,3 +24,4 @@ pub use extract::{Destination, EntryInfo, ExtractOptions, Listing, extract, list
 pub use format::Format;
 pub use names::NameEncoding;
 pub use output::{Conflict, Report, Selection};
+pub use secret::Password;

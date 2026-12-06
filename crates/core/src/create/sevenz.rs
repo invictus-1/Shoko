@@ -3,7 +3,7 @@
 use super::{CreateOptions, CreateReport, Problems, Source, looks_compressible, note, read_small, write_output};
 use crate::sevenz::workers_for;
 use crate::{Control, Error, Result, pipeline};
-use sevenz_rust2::encoder_options::{Lzma2Options, PpmdOptions};
+use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options, PpmdOptions};
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
 use sevenz_rust2::{PreparedBlock, SourceReader, prepare_block};
 use std::fs::File;
@@ -134,6 +134,20 @@ pub fn create_7z(
         (_, sevenz_rust2::Error::Io(e, _)) => Error::io(output, e),
         (_, e) => Error::corrupt(e),
     };
+    let key = options.password.as_ref().map(|p| {
+        let mut aes = AesEncoderOptions::new(p.text().into());
+        // As slow to guess as 7-Zip's own archives. The library's default is far weaker.
+        aes.num_cycles_power = 19;
+        aes
+    });
+    // Everything written goes through here. The key is shared, the starting point is always new.
+    let lock = |mut methods: Vec<EncoderConfiguration>| {
+        if let Some(key) = &key {
+            let iv = AesEncoderOptions::new(key.password.clone()).iv;
+            methods.insert(0, AesEncoderOptions { iv, ..key.clone() }.into());
+        }
+        methods
+    };
     let squeeze = |size: u64| {
         let mut lzma = Lzma2Options::from_level(level);
         lzma.set_dictionary_size(fitting(size, dictionary));
@@ -162,14 +176,18 @@ pub fn create_7z(
         }
         let pointless = group.kind == Kind::Packed && !files.iter().any(|f| sample_shrinks(f));
         let size: u64 = files.iter().map(|f| f.len() as u64).sum();
-        let methods = if pointless { store() } else { squeeze(size) };
+        let mut methods = if pointless { store() } else { squeeze(size) };
+        if group.kind == Kind::Program {
+            methods.push(EncoderMethod::BCJ_X86_FILTER.into());
+        }
         let pack = |methods, count| {
             let entries = sources.iter().map(|s| entry_7z(s, true)).collect();
             let readers = files.iter().zip(&sources);
             let readers = readers.map(|(f, s)| Counted { count, ..Counted::new(f.as_slice(), &s.name, control) });
-            prepare_block(Arc::new(methods), entries, readers.map(SourceReader::new).collect()).map_err(failed)
+            prepare_block(Arc::new(lock(methods)), entries, readers.map(SourceReader::new).collect()).map_err(failed)
         };
-        if group.kind == Kind::Program {
+        // The better filter for programs is written by hand, without encryption.
+        if group.kind == Kind::Program && key.is_none() {
             let block = programs::pack(&files, level, fitting(size, dictionary), control)?;
             return Ok((Some(Packed::Program(block, sources)), empty));
         }
@@ -233,7 +251,7 @@ pub fn create_7z(
                     continue;
                 }
             };
-            archive.set_content_methods(if looks_compressible(&file, size) {
+            let methods = if looks_compressible(&file, size) {
                 // Shorter pieces keep more cores busy and cost a single file very little.
                 let piece = (size / workers as u64).clamp(dictionary.into(), block);
                 let mut lzma = Lzma2Options::from_level_mt(level, workers as u32, piece);
@@ -241,7 +259,8 @@ pub fn create_7z(
                 vec![lzma.into()]
             } else {
                 store()
-            });
+            };
+            archive.set_content_methods(lock(methods));
             // Sampling moves the read position on Windows.
             file.rewind().map_err(|e| Error::io(&source.path, e))?;
             let from = Counted::new(std::io::BufReader::with_capacity(1 << 20, file), &source.name, control);
@@ -252,6 +271,8 @@ pub fn create_7z(
             files += 1;
             control.files_done.store(files, Relaxed);
         }
+        // Also decides how the file list is written: encrypted if there is a password.
+        archive.set_content_methods(lock(store()));
         archive.finish().map_err(|e| Error::io(output, e))?;
         Ok((files, control.bytes_done.load(Relaxed)))
     })

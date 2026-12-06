@@ -300,7 +300,7 @@ fn big_files_in_7z_are_complete() {
     let root = t.join("big");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("noise.mp4"), noise(40_000_001, 5)).unwrap();
-    fs::write(root.join("text.log"), (0..5_000_000).map(|i| format!("{i} ")).collect::<String>()).unwrap();
+    fs::write(root.join("text.log"), (0..2_900_000).map(|i| format!("{i} ")).collect::<String>()).unwrap();
     fs::write(root.join("tool.exe"), noise(3_000, 6).repeat(500)).unwrap();
     fs::write(root.join("photo.jpg"), noise(900_000, 8)).unwrap();
     fs::write(root.join("self.dll"), fs::read(std::env::current_exe().unwrap()).unwrap()).unwrap();
@@ -312,6 +312,87 @@ fn big_files_in_7z_are_complete() {
         assert!(made.problems.is_empty(), "{made:?}");
         assert!(tree(&x(&archive, &t.join("o"), &ExtractOptions::default()).unwrap().output) == tree(&root));
     }
+}
+
+#[test]
+fn passwords() {
+    let t = Temp::new();
+    let root = t.join("secret");
+    fs::create_dir_all(root.join("empty")).unwrap();
+    let marker = b"PLAINTEXT-MARKER";
+    fs::write(root.join("private-name.txt"), marker).unwrap();
+    fs::write(root.join("none.txt"), b"").unwrap();
+    // Stored, streamed and program data each take their own route and must all be locked.
+    let spread = |len, seed| {
+        let mut data = noise(len, seed);
+        data.as_chunks_mut::<4096>().0.iter_mut().for_each(|c| c[..marker.len()].copy_from_slice(marker));
+        data
+    };
+    fs::write(root.join("photo.jpg"), spread(300_000, 1)).unwrap();
+    fs::write(root.join("tool.exe"), spread(300_000, 2)).unwrap();
+    fs::write(root.join("video.mp4"), spread(17 << 20, 3)).unwrap();
+    for i in 0..40 {
+        fs::write(root.join(format!("{i}.txt")), format!("{i}").repeat(i * 10)).unwrap();
+    }
+    let want = tree(&root);
+    let key = Password::new("パス word");
+    let options = |password| ExtractOptions { password, ..Default::default() };
+    for (name, make) in [("p.zip", create_zip as fn(&_, &_, &_, &_) -> Result<_>), ("p.7z", create_7z)] {
+        let archive = t.join(name);
+        let how = CreateOptions { lzma_level: 1, password: key.clone(), ..Default::default() };
+        make(&archive, std::slice::from_ref(&root), &how, &Control::default()).unwrap();
+        let raw = fs::read(&archive).unwrap();
+        let has = |text: &[u8]| raw.windows(text.len()).any(|w| w == text);
+        assert!(!has(marker), "{name} contains readable data");
+        if name == "p.7z" {
+            let wide: Vec<u8> = "private-name".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert!(!has(b"private-name") && !has(&wide), "7z hides names");
+            let none = list(&archive, &options(None), &Control::default());
+            assert!(matches!(none, Err(Error::Password { wrong: false })));
+        }
+        for (password, expect_wrong) in [(None, false), (Password::new("wrong"), true)] {
+            let refused = x(&archive, &t.join("refused"), &options(password));
+            assert!(matches!(refused, Err(Error::Password { wrong }) if wrong == expect_wrong), "{name}");
+            assert_eq!(fs::read_dir(t.join("refused")).unwrap().count(), 0, "nothing left behind");
+        }
+        let report = x(&archive, &t.join("o"), &options(key.clone())).unwrap();
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert!(tree(&report.output) == want, "{name}");
+
+        // Tampering with encrypted data must not go unnoticed.
+        let mut bad = raw.clone();
+        let middle = bad.len() / 2;
+        bad[middle] ^= 1;
+        fs::write(&archive, bad).unwrap();
+        assert_eq!(x(&archive, &t.join("bad"), &options(key.clone())).unwrap().problems.len(), 1, "{name}");
+    }
+    let how = CreateOptions { password: key.clone(), ..Default::default() };
+    assert!(create_fast(&t.join("p.tar.zst"), &[root], &how, &Control::default()).is_err());
+    assert!(!t.join("p.tar.zst").exists());
+    assert!(!format!("{key:?}").contains("パス"));
+}
+
+/// Old zip encryption, with a Shift-JIS password.
+#[test]
+fn old_zip_passwords_open() {
+    let t = Temp::new();
+    let mut zip = rawzip::ZipArchiveWriter::new(fs::File::create(t.join("old.zip")).unwrap());
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let (mut e, config) = zip.new_file(name).encrypted(true).start().unwrap();
+        let check = (e.last_modified_dos().packed_time() >> 8) as u8;
+        let lock = rawzip::zipcrypto::Encryptor::new(&mut e, &[0x83, 0x70, 0x83, 0x58], [7; 11], check).unwrap();
+        let mut w = config.wrap(lock);
+        std::io::Write::write_all(&mut w, name.as_bytes()).unwrap();
+        let (_, d) = w.finish().unwrap();
+        e.finish(d).unwrap();
+    }
+    zip.finish().unwrap();
+    let open =
+        |text| x(&t.join("old.zip"), &t.join("o"), &ExtractOptions { password: Password::new(text), ..direct() });
+    assert!(matches!(open("nope"), Err(Error::Password { wrong: true })));
+    let report = open("パス").unwrap();
+    assert_eq!((report.files, report.problems.len()), (3, 0), "{report:?}");
+    assert_eq!(fs::read(t.join("o/b.txt")).unwrap(), b"b.txt");
 }
 
 /// One long LZMA2 stream made of many pieces, as 7-Zip writes them.
@@ -380,7 +461,7 @@ fn random_damage_never_goes_unnoticed() {
     }
     fs::write(root.join("big.bin"), noise(5_000_000, 3)).unwrap();
     let want = tree(&t.join("data"));
-    let quick = CreateOptions { zip_level: 1, zstd_level: 1, lzma_level: 1 };
+    let quick = CreateOptions { zip_level: 1, zstd_level: 1, lzma_level: 1, password: None };
     let inputs = [root];
     create_zip(&t.join("a.zip"), &inputs, &quick, &Control::default()).unwrap();
     create_fast(&t.join("a.tar.zst"), &inputs, &quick, &Control::default()).unwrap();

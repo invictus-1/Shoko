@@ -5,9 +5,10 @@ use crate::extract::EntryInfo;
 use crate::output::{BUFFER, Output, fill};
 use crate::platform::read_exact_at;
 use crate::sanitize::SafePath;
+use crate::secret::Password;
 use crate::{Error, Limits, Result, pipeline};
 use lzma_rust2::Lzma2Reader;
-use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as LibError, Password};
+use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as LibError, Password as LibPassword};
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
@@ -23,6 +24,7 @@ const DATA_START: u64 = 32;
 const SMALL: u64 = 256 << 10;
 /// LZMA2 blocks with less to unpack than this are not worth splitting.
 const SPLIT_FROM: u64 = 64 * MB;
+const LOST: &str = "lost, the data before it is damaged";
 /// The largest dictionary we open. 7-Zip itself rarely goes past 1 GB.
 const MAX_DICTIONARY: u64 = 2048 * MB;
 
@@ -40,6 +42,7 @@ pub(crate) fn workers_for(each: u64) -> usize {
 pub(crate) struct SevenZ {
     path: PathBuf,
     archive: Archive,
+    password: LibPassword,
 }
 
 /// The files of one block that are needed, in stream order.
@@ -48,7 +51,6 @@ struct Block {
     files: Vec<usize>,
     /// Bytes up to the end of the last wanted file.
     needed: u64,
-    encrypted: bool,
 }
 
 struct Small {
@@ -66,16 +68,25 @@ struct Job<'a> {
 }
 
 impl SevenZ {
-    pub fn open(path: &Path, limits: &Limits) -> Result<SevenZ> {
+    pub fn open(path: &Path, password: Option<&Password>, limits: &Limits) -> Result<SevenZ> {
         let file = File::open(path).map_err(|e| Error::io(path, e))?;
         let size = file.metadata().map_err(|e| Error::io(path, e))?.len();
         // A tiny file must not be able to claim a gigantic file list.
         let limit = size.saturating_mul(16).saturating_add(20 * MB).min(512 * MB);
         let mut reader = BufReader::new(file);
-        let archive = Archive::read_with_memory_limit(&mut reader, &Password::empty(), (limit / 1024) as usize)
-            .map_err(library_error)?;
+        let mut read = |p: &LibPassword| Archive::read_with_memory_limit(&mut reader, p, (limit / 1024) as usize);
+        let password = password.map_or_else(LibPassword::empty, |p| LibPassword::from(p.text()));
+        let archive = match read(&password) {
+            // With an encrypted file list, a wrong password looks like damage.
+            Err(_)
+                if !password.is_empty() && matches!(read(&LibPassword::empty()), Err(LibError::PasswordRequired)) =>
+            {
+                return Err(Error::Password { wrong: true });
+            }
+            result => result.map_err(library_error)?,
+        };
         limits.check_entries(archive.files.len() as u64)?;
-        Ok(SevenZ { path: path.to_owned(), archive })
+        Ok(SevenZ { path: path.to_owned(), archive, password })
     }
 
     pub fn list(&self) -> Vec<EntryInfo> {
@@ -103,6 +114,7 @@ impl SevenZ {
 
     pub fn extract(&self, out: &Output) -> Result<()> {
         let files = &self.archive.files;
+        self.try_password(out)?;
         out.expect(files.iter().map(|f| (f.name.as_str(), size(f))));
         let mut paths = Vec::with_capacity(files.len());
         for f in files {
@@ -150,6 +162,48 @@ impl SevenZ {
         )
     }
 
+    /// Asks for a password before anything is written, and tries it on one file: the smallest that
+    /// is first in its block.
+    fn try_password(&self, out: &Output) -> Result<()> {
+        let map = &self.archive.stream_map.file_block_index;
+        let mut seen = None;
+        let mut best: Option<(u64, usize)> = None;
+        let mut first = None;
+        for (i, f) in self.archive.files.iter().enumerate().filter(|(_, f)| f.has_stream) {
+            let (Some(block), true) = (map[i], self.archive.is_file_encrypted(i)) else { continue };
+            if seen != Some(block) {
+                (seen, first) = (Some(block), Some((f.size, block)));
+            }
+            if first.is_some() && out.wants(&f.name) {
+                best = [best, first.take()].into_iter().flatten().min();
+            }
+        }
+        let Some((_, block)) = best else { return Ok(()) };
+        if self.password.is_empty() {
+            return Err(Error::Password { wrong: false });
+        }
+        let file = File::open(&self.path).map_err(|e| Error::io(&self.path, e))?;
+        let mut source = BufReader::with_capacity(64 << 10, file);
+        let decoder = self.decoder(block, &mut source);
+        // A wrong password fails at once in compressed data. Stored data needs its checksum.
+        let result = decoder.for_each_entries(&mut |entry, reader| {
+            if entry.has_stream {
+                io::copy(&mut reader.take(64 * MB), &mut io::sink())?;
+            }
+            Ok(!entry.has_stream)
+        });
+        result.map(drop).map_err(|e| match library_error(e) {
+            Error::Corrupt(_) => Error::Password { wrong: true },
+            e => e,
+        })
+    }
+
+    fn decoder<'a>(&'a self, block: usize, source: &'a mut BufReader<File>) -> BlockDecoder<'a, BufReader<File>> {
+        // The library's own threads could be made to use unlimited memory, so it gets one.
+        let limit = (MAX_DICTIONARY / 1024) as usize + 1024;
+        BlockDecoder::new_with_memory_limit(1, limit, block, &self.archive, &self.password, source)
+    }
+
     /// Groups wanted files by block, and lists the wanted files that have no data.
     fn plan(&self, paths: &[Option<SafePath>]) -> Result<(Vec<Block>, Vec<usize>)> {
         let (mut blocks, mut empty): (Vec<Block>, _) = (Vec::new(), Vec::new());
@@ -176,8 +230,7 @@ impl SevenZ {
                 continue;
             }
             if blocks.last().is_none_or(|b| b.index != index) {
-                let encrypted = self.archive.is_file_encrypted(i);
-                blocks.push(Block { index, files: Vec::new(), needed: 0, encrypted });
+                blocks.push(Block { index, files: Vec::new(), needed: 0 });
             }
             if let Some(block) = blocks.last_mut() {
                 block.files.append(&mut before);
@@ -188,13 +241,6 @@ impl SevenZ {
     }
 
     fn unpack(&self, blocks: Vec<Block>, job: &Job) -> Result<()> {
-        let (locked, blocks): (Vec<_>, Vec<_>) = blocks.into_iter().partition(|b| b.encrypted);
-        if blocks.is_empty() && !locked.is_empty() {
-            return Err(Error::Unsupported("password-protected archive".into()));
-        }
-        for i in locked.iter().flat_map(|b| &b.files) {
-            job.fail(*i, "password-protected entry");
-        }
         let (mut split, mut whole): (Vec<_>, Vec<_>) =
             blocks.into_iter().partition(|b| b.needed > SPLIT_FROM && self.lzma2_only(b).is_some());
         if split.len() > pipeline::threads() / 2 {
@@ -221,25 +267,33 @@ impl SevenZ {
             || (File::open(&self.path).map(|f| BufReader::with_capacity(64 << 10, f)), vec![0; BUFFER]),
             |(source, buf), block: &Block| {
                 let source = source.as_mut().map_err(|e| Error::io(&self.path, e.kind().into()))?;
-                let (mut done, mut stopped) = (0, None);
-                let password = Password::empty();
-                let limit = (MAX_DICTIONARY / 1024) as usize + 1024;
-                let decoder =
-                    BlockDecoder::new_with_memory_limit(1, limit, block.index, &self.archive, &password, source);
+                let (mut done, mut stopped, mut mismatch) = (0, None, false);
+                let decoder = self.decoder(block.index, source);
                 // A panic in here is turned into an error by the pipeline and would stop the whole job.
                 let result = decoder.for_each_entries(&mut |entry, mut reader| {
                     if !entry.has_stream {
                         return Ok(true);
                     }
                     let Some(&file) = block.files.get(done) else { return Ok(false) };
-                    if let Err(e) = job.one(file, &mut reader, buf) {
-                        stopped = Some(e);
-                        return Err(LibError::Other("stopped".into()));
+                    match job.one(file, &mut reader, buf) {
+                        Ok(good) => mismatch = !good,
+                        Err(e) => {
+                            stopped = Some(e);
+                            return Err(LibError::Other("stopped".into()));
+                        }
                     }
                     done += 1;
+                    if mismatch {
+                        // Already reported, and the library refuses to go on after a bad checksum.
+                        return Ok(false);
+                    }
                     // The library reads to the end of a block to check it. Only useful if we need all of it.
                     Ok(done < block.files.len() || self.is_last(file, block.index))
                 });
+                if mismatch {
+                    block.files[done..].iter().for_each(|&i| job.fail(i, LOST));
+                    return Ok(());
+                }
                 let error = match (stopped, result) {
                     (Some(e), _) => e,
                     (None, Err(e)) => library_error(e),
@@ -397,13 +451,14 @@ impl Job<'_> {
     }
 
     /// Reads exactly one file from the stream. An error means the stream itself is unusable (or the
-    /// job must stop); anything wrong with only this file is reported here.
-    fn one(&self, index: usize, from: &mut dyn Read, buf: &mut [u8]) -> Result<()> {
+    /// job must stop); anything wrong with only this file is reported here. False if its checksum was wrong.
+    fn one(&self, index: usize, from: &mut dyn Read, buf: &mut [u8]) -> Result<bool> {
         let f = &self.files[index];
         let mut crc = crc32fast::Hasher::new();
-        let matches = |crc: crc32fast::Hasher| match !f.has_crc || u64::from(crc.finalize()) == f.crc {
-            true => Ok(()),
-            false => Err(Error::Corrupt("checksum does not match".into())),
+        let matches = |crc: crc32fast::Hasher| !f.has_crc || u64::from(crc.finalize()) == f.crc;
+        let mismatch = || {
+            self.out.problem(&f.name, Error::Corrupt("checksum does not match".into()));
+            Ok(false)
         };
         let ended = || Error::corrupt("the data ends too early");
         let path = self.paths[index].as_ref();
@@ -413,10 +468,10 @@ impl Job<'_> {
                 return Err(ended());
             }
             crc.update(&data);
-            return match matches(crc) {
-                Ok(()) => self.hand_over(Small { file: index, data }),
-                e => self.out.settle(&f.name, e),
-            };
+            if !matches(crc) {
+                return mismatch();
+            }
+            return self.hand_over(Small { file: index, data }).map(|()| true);
         }
         let mut file = match path.map(|p| self.out.create(p)) {
             None => None,
@@ -445,8 +500,9 @@ impl Job<'_> {
             }
         }
         match file {
-            Some(file) => self.out.settle(&f.name, matches(crc).and_then(|()| file.finish(modified(f)))),
-            None => Ok(()),
+            Some(_) if !matches(crc) => mismatch(),
+            Some(file) => self.out.settle(&f.name, file.finish(modified(f))).map(|()| true),
+            None => Ok(true),
         }
     }
 
@@ -459,7 +515,7 @@ impl Job<'_> {
         let first = done.min(block.files.len() - 1);
         let rest = match &error {
             Error::Unsupported(_) => error.to_string(),
-            _ => "lost, the data before it is damaged".into(),
+            _ => LOST.into(),
         };
         self.out.problem(&self.files[block.files[first]].name, error);
         block.files[first + 1..].iter().for_each(|&i| self.fail(i, &rest));
@@ -600,10 +656,7 @@ fn modified(f: &ArchiveEntry) -> Option<SystemTime> {
 
 pub(crate) fn library_error(e: LibError) -> Error {
     match e {
-        LibError::PasswordRequired => Error::Unsupported("password-protected archive".into()),
-        LibError::UnsupportedCompressionMethod(m) if m.starts_with("AES") => {
-            Error::Unsupported("password-protected archive".into())
-        }
+        LibError::PasswordRequired => Error::Password { wrong: false },
         LibError::UnsupportedCompressionMethod(m) => Error::Unsupported(format!("7z compression method {m}")),
         LibError::MaxMemLimited { actaul_kb, .. } => {
             Error::Limit(format!("needs {} MB of memory to open", actaul_kb / 1024))
@@ -612,7 +665,7 @@ pub(crate) fn library_error(e: LibError) -> Error {
         LibError::ExternalUnsupported => Error::Unsupported("this kind of 7z file list".into()),
         LibError::ChecksumVerificationFailed => Error::Corrupt("checksum does not match".into()),
         LibError::NextHeaderCrcMismatch => Error::Corrupt("the file list is damaged".into()),
-        LibError::Io(e, _) => Error::corrupt(e),
+        LibError::Io(e, _) | LibError::MaybeBadPassword(e) => Error::corrupt(e),
         e => Error::corrupt(e),
     }
 }

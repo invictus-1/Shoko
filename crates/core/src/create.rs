@@ -3,9 +3,11 @@
 use crate::index::{self, Item};
 use crate::output::{create_numbered, printable};
 use crate::platform::read_exact_at;
+use crate::secret::{AES_FIELD, Password, Seal};
 use crate::{Control, Error, Result, pipeline};
 use flate2::{Compress, Compression, FlushCompress, Status};
-use rawzip::{CompressionMethod, DataDescriptorOutput, ZipArchiveWriter, time::UtcDateTime};
+use rawzip::extra_fields::ExtraFieldId;
+use rawzip::{CompressionMethod, DataDescriptorOutput, Header, ZipArchiveWriter, time::UtcDateTime};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,11 +31,13 @@ pub struct CreateOptions {
     pub zstd_level: i32,
     /// For .7z, 1 to 9.
     pub lzma_level: u32,
+    /// AES-256. For .zip and .7z only; .7z also hides the file names.
+    pub password: Option<Password>,
 }
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions { zip_level: 6, zstd_level: 3, lzma_level: 5 }
+        CreateOptions { zip_level: 6, zstd_level: 3, lzma_level: 5, password: None }
     }
 }
 
@@ -253,19 +257,22 @@ struct ZipPiece {
     crc: crc32fast::Hasher,
     size: u64,
     last: bool,
+    /// Encrypts this piece and the ones after it. Entries of one piece are already done.
+    seal: Option<Seal>,
 }
 
 /// Compressors are reused: setting one up costs more than compressing a small file.
-struct ZipWorker {
+struct ZipWorker<'a> {
+    password: Option<&'a Password>,
     buf: Vec<u8>,
     squeeze: Compress,
     store: Compress,
 }
 
-impl ZipWorker {
-    fn new(level: u32) -> ZipWorker {
+impl ZipWorker<'_> {
+    fn new(level: u32, password: Option<&Password>) -> ZipWorker<'_> {
         let compress = |level| Compress::new(Compression::new(level), false);
-        ZipWorker { buf: Vec::new(), squeeze: compress(level), store: compress(0) }
+        ZipWorker { password, buf: Vec::new(), squeeze: compress(level), store: compress(0) }
     }
 
     /// Turns the contents of `buf` into the next piece of an entry.
@@ -273,7 +280,17 @@ impl ZipWorker {
         let mut crc = crc32fast::Hasher::new();
         crc.update(&self.buf);
         let z = if compress { &mut self.squeeze } else { &mut self.store };
-        Ok(ZipPiece { start, data: deflate(z, &self.buf, last)?, crc, size: self.buf.len() as u64, last })
+        let mut data = deflate(z, &self.buf, last)?;
+        let mut seal = match self.password {
+            Some(p) if start.as_ref().is_some_and(|s| !s.is_dir) => Some(Seal::new(p)?),
+            _ => None,
+        };
+        if last && let Some(mut seal) = seal.take() {
+            seal.encrypt(&mut data)?;
+            data.splice(0..0, std::mem::take(&mut seal.head));
+            data.extend(seal.tag());
+        }
+        Ok(ZipPiece { start, data, crc, size: self.buf.len() as u64, last, seal })
     }
 }
 
@@ -335,7 +352,7 @@ pub fn create_zip(
             pipeline::threads() * 8,
             true,
             |send| plan(sources, ZIP_CHUNK, problems, send),
-            || ZipWorker::new(level),
+            || ZipWorker::new(level, options.password.as_ref()),
             |w, job| work(w, job, problems),
             |next| {
                 let mut zip = ZipArchiveWriter::new(&mut *writer);
@@ -360,11 +377,25 @@ pub fn create_zip(
                     // Always deflate, even for data that does not shrink: "stored" entries written
                     // as a stream are refused by some other tools.
                     let entry = zip.new_file(source.name.as_str()).last_modified(time);
-                    let entry = entry.compression_method(CompressionMethod::DEFLATE);
+                    let entry = match options.password {
+                        Some(_) => entry
+                            .compression_method(CompressionMethod::AES)
+                            .encrypted(true)
+                            .extra_field(ExtraFieldId::AES, &AES_FIELD, Header::default())
+                            .map_err(Error::corrupt)?,
+                        None => entry.compression_method(CompressionMethod::DEFLATE),
+                    };
                     let (mut entry, _) = entry.start().map_err(Error::corrupt)?;
+                    let mut seal = piece.seal.take();
+                    if let Some(seal) = &seal {
+                        entry.write_all(&seal.head).map_err(|e| Error::io(output, e))?;
+                    }
                     let mut crc = crc32fast::Hasher::new();
                     let mut size = 0;
                     loop {
+                        if let Some(seal) = &mut seal {
+                            seal.encrypt(&mut piece.data)?;
+                        }
                         entry.write_all(&piece.data).map_err(|e| Error::io(output, e))?;
                         crc.combine(&piece.crc);
                         size += piece.size;
@@ -373,7 +404,12 @@ pub fn create_zip(
                         }
                         piece = pull()?.ok_or(Error::Cancelled)?;
                     }
-                    entry.finish(DataDescriptorOutput::new(crc.finalize(), size)).map_err(Error::corrupt)?;
+                    if let Some(seal) = seal {
+                        entry.write_all(&seal.tag()).map_err(|e| Error::io(output, e))?;
+                    }
+                    // A checksum of the contents would give away what is inside. The signature replaces it.
+                    let crc = if options.password.is_some() { 0 } else { crc.finalize() };
+                    entry.finish(DataDescriptorOutput::new(crc, size)).map_err(Error::corrupt)?;
                     files += 1;
                     total += size;
                     control.files_done.fetch_add(1, Relaxed);
@@ -506,6 +542,10 @@ pub fn create_fast(
     options: &CreateOptions,
     control: &Control,
 ) -> Result<CreateReport> {
+    // Never quietly write something unprotected.
+    if options.password.is_some() {
+        return Err(Error::Unsupported("passwords on .tar.zst, use 7z or zip".into()));
+    }
     let level = options.zstd_level.clamp(1, 19);
     write_output(output, inputs, control, |sources, writer, problems| {
         let (mut frames, mut items) = (Vec::new(), Vec::<Item>::new());

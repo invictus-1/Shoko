@@ -3,7 +3,7 @@
 use crate::jobs::{count, size};
 use crate::model::{Sort, Tree};
 use egui::{Align2, Key, Painter, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use shoko_core::{Control, ExtractOptions, Format, Listing, NameEncoding, Selection};
+use shoko_core::{Control, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
 use shoko_look::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,24 +20,24 @@ const ENCODINGS: [(NameEncoding, &str); 4] = [
 /// Reads an archive's file list beside the window.
 pub struct Loading {
     pub path: PathBuf,
+    pub encoding: NameEncoding,
     pub control: Arc<Control>,
-    pub result: mpsc::Receiver<Result<Browser, String>>,
+    pub result: mpsc::Receiver<shoko_core::Result<Browser>>,
 }
 
 impl Loading {
-    pub fn start(path: PathBuf, encoding: NameEncoding, ctx: &egui::Context) -> Loading {
+    pub fn start(path: PathBuf, encoding: NameEncoding, password: Option<Password>, ctx: &egui::Context) -> Loading {
         let control = Arc::new(Control::default());
         let (send, result) = mpsc::channel();
         let (p, c, ctx) = (path.clone(), control.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let options = ExtractOptions { encoding, ..Default::default() };
-            let read = || shoko_core::list(&p, &options, &c).map(|l| Browser::new(p.clone(), l, encoding));
+            let options = ExtractOptions { encoding, password, ..Default::default() };
+            let read = || shoko_core::list(&p, &options, &c).map(|l| Browser::new(p.clone(), l, options.clone()));
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
-            let read = read.map_err(|_| "This archive is damaged.".to_owned());
-            let _ = send.send(read.and_then(|r| r.map_err(|e| crate::jobs::explain(&e))));
+            let _ = send.send(read.unwrap_or_else(|_| Err(Error::Corrupt("the file list is unreadable".into()))));
             ctx.request_repaint();
         });
-        Loading { path, control, result }
+        Loading { path, encoding, control, result }
     }
 }
 
@@ -59,6 +59,8 @@ pub enum Act {
 pub struct Browser {
     pub path: PathBuf,
     pub encoding: NameEncoding,
+    /// Remembered only while the archive is open.
+    pub password: Option<Password>,
     pub tree: Tree,
     format: Format,
     folder: usize,
@@ -79,7 +81,7 @@ pub struct Browser {
 }
 
 impl Browser {
-    fn new(path: PathBuf, listing: Listing, encoding: NameEncoding) -> Browser {
+    fn new(path: PathBuf, listing: Listing, options: ExtractOptions) -> Browser {
         let tree = Tree::new(&listing.entries);
         // Skip through a lone wrapper folder in the sidebar.
         let expanded = match tree.nodes[0].children[..] {
@@ -88,7 +90,8 @@ impl Browser {
         };
         Browser {
             path,
-            encoding,
+            encoding: options.encoding,
+            password: options.password,
             tree,
             format: listing.format,
             folder: 0,
@@ -525,7 +528,7 @@ impl Browser {
                     let mut room = name_end - x;
                     let tag = if node.blocked {
                         "blocked"
-                    } else if node.encrypted {
+                    } else if node.encrypted && self.password.is_none() {
                         "locked"
                     } else {
                         ""

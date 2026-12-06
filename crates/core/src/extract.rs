@@ -1,6 +1,7 @@
 use crate::names::NameEncoding;
 use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
 use crate::sanitize::sanitize;
+use crate::secret::Password;
 use crate::{Control, Error, Format, Limits, Result, platform, sevenz::SevenZ, tarball, zip::Zip};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,7 @@ pub struct ExtractOptions {
     pub destination: Destination,
     pub conflict: Conflict,
     pub encoding: NameEncoding,
+    pub password: Option<Password>,
     /// `None` unpacks everything.
     pub selection: Option<Selection>,
     pub limits: Limits,
@@ -66,7 +68,7 @@ pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
             let zip = Zip::open(archive, options.encoding, limits)?;
             (true, zip.entries.into_iter().map(|e| e.info).collect())
         }
-        Format::SevenZ => (true, SevenZ::open(archive, limits)?.list()),
+        Format::SevenZ => (true, SevenZ::open(archive, options.password.as_ref(), limits)?.list()),
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((_, index)) => (true, index.items.iter().map(EntryInfo::from).collect()),
             None => {
@@ -122,8 +124,8 @@ fn unpack(
     let mark = into.and_then(|_| platform::read_web_mark(archive));
     let out = Output::new(into, mark, options, control, size_of(archive)?)?;
     match format {
-        Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(&out)?,
-        Format::SevenZ => SevenZ::open(archive, limits)?.extract(&out)?,
+        Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(options.password.as_ref(), &out)?,
+        Format::SevenZ => SevenZ::open(archive, options.password.as_ref(), limits)?.extract(&out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((file, index)) => tarball::extract_indexed(&file, &index, &out)?,
             None => tarball::extract_stream(archive, c, options.encoding, limits, &out)?,

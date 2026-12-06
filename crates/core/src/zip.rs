@@ -3,8 +3,12 @@
 use crate::extract::EntryInfo;
 use crate::names::{self, NameEncoding};
 use crate::output::{BUFFER, Output};
+use crate::secret::{AesInfo, AesReader, Password};
 use crate::{Error, Limits, Result, pipeline};
-use rawzip::{CompressionMethod, FileReader, ZipArchive, ZipArchiveEntryWayfinder, time::ZipDateTimeKind};
+use rawzip::{
+    CompressionMethod, FileReader, ZipArchive, ZipArchiveEntryWayfinder, extra_fields::ExtraFieldId,
+    time::ZipDateTimeKind, zipcrypto::Decryptor,
+};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +25,9 @@ pub(crate) struct Entry {
     crc: u32,
     offset: u64,
     symlink: bool,
+    aes: Option<AesInfo>,
+    /// Old-style encryption: the last byte of its header must decrypt to one of these.
+    check: [u8; 2],
 }
 
 pub(crate) struct Zip {
@@ -52,6 +59,13 @@ impl Zip {
                 unlabelled.push((entries.len(), raw.to_vec()));
                 String::new()
             };
+            let mut method = e.compression_method();
+            let mut aes = None;
+            if method == CompressionMethod::AES {
+                let field = e.extra_fields().find(|(id, _)| *id == ExtraFieldId::AES);
+                aes = field.and_then(|(_, data)| AesInfo::parse(data));
+                method = aes.map_or(method, |a| CompressionMethod::from(a.method));
+            }
             entries.push(Entry {
                 info: EntryInfo {
                     name,
@@ -62,10 +76,12 @@ impl Zip {
                     encrypted: e.flags().is_encrypted(),
                 },
                 way: e.wayfinder(),
-                method: e.compression_method(),
+                method,
                 crc: e.crc32(),
                 offset: e.local_header_offset(),
                 symlink: e.mode().is_symlink(),
+                aes,
+                check: [(e.crc32() >> 24) as u8, (e.last_modified_dos().packed_time() >> 8) as u8],
             });
         }
         if entries.len() as u64 != archive.entries_hint() {
@@ -85,8 +101,9 @@ impl Zip {
         Ok(Zip { path: path.to_owned(), archive, entries })
     }
 
-    pub fn extract(&self, out: &Output) -> Result<()> {
+    pub fn extract(&self, password: Option<&Password>, out: &Output) -> Result<()> {
         self.reject_overlaps()?;
+        self.try_password(password, out)?;
         out.expect(self.entries.iter().map(|e| (e.info.name.as_str(), e.info.size)));
         let mut order: Vec<&Entry> = self.entries.iter().collect();
         order.sort_by_key(|e| std::cmp::Reverse(e.info.size.max(BIG)));
@@ -98,10 +115,24 @@ impl Zip {
             || (File::open(&self.path).ok().and_then(|f| open_archive(f).ok()), vec![0; BUFFER]),
             |(own, buf), e: &Entry| {
                 let archive = own.as_ref().unwrap_or(&self.archive);
-                out.settle(&e.info.name, extract_one(archive, e, out, buf))
+                out.settle(&e.info.name, extract_one(archive, e, password, out, buf))
             },
             pipeline::drain,
         )
+    }
+
+    /// Asks for a password before anything is written. Looks at several entries: the old encryption
+    /// accepts one wrong password in 256, and some archives use more than one password.
+    fn try_password(&self, password: Option<&Password>, out: &Output) -> Result<()> {
+        let locked = self.entries.iter().filter(|e| e.info.encrypted && !e.info.is_dir && out.wants(&e.info.name));
+        let (mut tried, mut wrong) = (0, 0);
+        for e in locked.take(8) {
+            let password = password.ok_or(Error::Password { wrong: false })?;
+            let Ok(data) = self.archive.get_entry(e.way) else { continue };
+            tried += 1;
+            wrong += u32::from(matches!(unlock(data.reader(), e, password), Err(Error::Password { .. })));
+        }
+        if wrong * 2 > tried { Err(Error::Password { wrong: true }) } else { Ok(()) }
     }
 
     /// Entries sharing the same compressed bytes are how the worst zip bombs work. Uses only the
@@ -122,7 +153,31 @@ fn open_archive(file: File) -> Result<ZipArchive<FileReader>> {
     ZipArchive::from_file(file, &mut vec![0; rawzip::RECOMMENDED_BUFFER_SIZE]).map_err(Error::corrupt)
 }
 
-fn extract_one(archive: &ZipArchive<FileReader>, e: &Entry, out: &Output, buf: &mut [u8]) -> Result<()> {
+enum Unlocked<R> {
+    Aes(AesReader<R>),
+    Old(Decryptor<R>),
+}
+
+fn unlock<R: Read + Clone>(data: R, e: &Entry, password: &Password) -> Result<Unlocked<R>> {
+    if let Some(info) = e.aes {
+        return AesReader::new(data, e.info.packed.unwrap_or(0), info, password).map(Unlocked::Aes);
+    }
+    for spelling in password.spellings() {
+        let reader = Decryptor::new(data.clone(), &spelling).map_err(Error::corrupt)?;
+        if e.check.contains(&reader.check_byte()) {
+            return Ok(Unlocked::Old(reader));
+        }
+    }
+    Err(Error::Password { wrong: true })
+}
+
+fn extract_one(
+    archive: &ZipArchive<FileReader>,
+    e: &Entry,
+    password: Option<&Password>,
+    out: &Output,
+    buf: &mut [u8],
+) -> Result<()> {
     let Some(path) = out.accept(&e.info.name, e.info.is_dir) else { return Ok(()) };
     if e.info.is_dir {
         return out.make_dir(&path);
@@ -130,12 +185,19 @@ fn extract_one(archive: &ZipArchive<FileReader>, e: &Entry, out: &Output, buf: &
     if e.symlink {
         return Err(Error::Unsupported("links inside archives are not created".into()));
     }
-    if e.info.encrypted {
-        return Err(Error::Unsupported("password-protected entry".into()));
-    }
     let data = archive.get_entry(e.way).map_err(Error::corrupt)?;
+    let mut plain = data.reader();
+    let mut unlocked = None;
+    let source: &mut dyn Read = if e.info.encrypted {
+        match unlocked.insert(unlock(data.reader(), e, password.ok_or(Error::Password { wrong: false })?)?) {
+            Unlocked::Aes(r) => r,
+            Unlocked::Old(r) => r,
+        }
+    } else {
+        &mut plain
+    };
     let capacity = e.info.packed.unwrap_or(0).clamp(64, BUFFER as u64) as usize;
-    let raw = BufReader::with_capacity(capacity, data.reader());
+    let raw = BufReader::with_capacity(capacity, source);
     let mut reader: Box<dyn Read> = match e.method {
         CompressionMethod::STORE => Box::new(raw),
         CompressionMethod::DEFLATE => Box::new(flate2::bufread::DeflateDecoder::new(raw)),
@@ -145,8 +207,16 @@ fn extract_one(archive: &ZipArchive<FileReader>, e: &Entry, out: &Output, buf: &
     let Some(mut file) = out.create(&path)? else { return Ok(()) };
     let mut crc = crc32fast::Hasher::new();
     file.copy(&mut reader, buf, e.info.size, |d| crc.update(d))?;
-    if file.written != e.info.size || crc.finalize() != e.crc {
-        return Err(Error::Corrupt("checksum does not match".into()));
+    drop(reader);
+    let has_crc = e.aes.is_none_or(|a| a.has_crc);
+    if file.written != e.info.size || (has_crc && crc.finalize() != e.crc) {
+        return Err(match e.info.encrypted && e.aes.is_none() {
+            true => Error::Password { wrong: true },
+            false => Error::Corrupt("checksum does not match".into()),
+        });
+    }
+    if let Some(Unlocked::Aes(r)) = unlocked {
+        r.verify()?;
     }
     file.finish(e.info.modified)
 }

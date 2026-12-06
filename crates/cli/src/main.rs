@@ -19,6 +19,7 @@ Options:
   --on-conflict rename|skip|overwrite
   --names auto|utf8|sjis|cp437    encoding of old filenames
   --level N                       compression level (zip and 7z 1-9, fast 1-19)
+  --password                      ask for a password (or read it from a pipe)
   --quiet                         no progress line";
 
 fn main() -> ExitCode {
@@ -44,6 +45,16 @@ fn run() -> std::result::Result<bool, String> {
         match arg.to_str() {
             Some("--to") => to = value()?.into(),
             Some("--direct") => options.destination = Destination::Direct,
+            Some("--password") => {
+                eprint!("Password: ");
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+                let password = Password::new(line.trim_end_matches(['\r', '\n']));
+                if password.is_none() {
+                    return Err("no password given".into());
+                }
+                (options.password, create.password) = (password.clone(), password);
+            }
             Some("--quiet") => quiet = true,
             Some("--on-conflict") => {
                 options.conflict = match value()?.to_str() {
@@ -64,7 +75,12 @@ fn run() -> std::result::Result<bool, String> {
             }
             Some("--level") => {
                 let level = value()?.to_str().and_then(|v| v.parse::<u8>().ok()).ok_or(USAGE)?;
-                create = CreateOptions { zip_level: level.into(), zstd_level: level.into(), lzma_level: level.into() };
+                create = CreateOptions {
+                    zip_level: level.into(),
+                    zstd_level: level.into(),
+                    lzma_level: level.into(),
+                    ..create
+                };
             }
             Some(o) if o.starts_with("--") => return Err(format!("unknown option {o}\n\n{USAGE}")),
             _ => paths.push(arg.into()),

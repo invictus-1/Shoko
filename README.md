@@ -4,8 +4,8 @@ A fast, modern archiver for Windows. Early development.
 
 | | Open | Create |
 |---|---|---|
-| zip | yes | yes, also splits single big files across all cores |
-| 7z | yes, unpacks on all cores (no passwords yet) | yes |
+| zip | yes, also with a password | yes, also splits single big files across all cores. Optional password (AES-256) |
+| 7z | yes, unpacks on all cores, also with a password | yes. Optional password (AES-256) that hides file names too |
 | tar.zst | yes | yes, with an index for instant listing and all-core unpacking |
 | tar, tar.gz, gz, zst | yes | |
 | rar, xz, bz2, lzh, iso, cab | planned | |

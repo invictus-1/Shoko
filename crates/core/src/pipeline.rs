@@ -3,6 +3,7 @@
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError, mpsc};
 
 pub(crate) fn threads() -> usize {
@@ -27,13 +28,18 @@ pub(crate) fn run<J: Send, R: Send, S>(
     let job_rx = Mutex::new(job_rx);
     let (result_tx, result_rx) = mpsc::channel::<(u64, Result<R>)>();
 
+    let hung_up = AtomicBool::new(false);
+    let gone = || {
+        hung_up.store(true, Relaxed);
+        Error::Cancelled
+    };
     std::thread::scope(|scope| {
         let producer = scope.spawn(move || {
             let mut seq = 0;
             catch_unwind(AssertUnwindSafe(|| {
                 produce(&mut move |job| {
-                    token_rx.recv().map_err(|_| Error::Cancelled)?;
-                    job_tx.send((seq, job)).map_err(|_| Error::Cancelled)?;
+                    token_rx.recv().map_err(|_| gone())?;
+                    job_tx.send((seq, job)).map_err(|_| gone())?;
                     seq += 1;
                     Ok(())
                 })
@@ -79,7 +85,11 @@ pub(crate) fn run<J: Send, R: Send, S>(
         drop(token_tx);
         drop(result_rx);
         let produced = producer.join().unwrap_or_else(|_| Err(decoder_crashed()));
-        consumed.and(produced)
+        match produced {
+            // The consumer had all it needed and stopped early.
+            Err(Error::Cancelled) if hung_up.load(Relaxed) => consumed,
+            produced => consumed.and(produced),
+        }
     })
 }
 
@@ -91,4 +101,15 @@ pub(crate) fn drain(next: &mut dyn FnMut() -> Result<Option<()>>) -> Result<()> 
 
 fn decoder_crashed() -> Error {
     Error::Corrupt("the decoder failed on malformed data".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_early_is_not_an_error() {
+        let endless = |send: &mut (dyn FnMut(u32) -> Result<()> + Send)| (0..).try_for_each(send);
+        run(2, true, endless, || (), |(), n| Ok(n), |next| next().map(drop)).unwrap();
+    }
 }
