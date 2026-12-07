@@ -2,6 +2,10 @@
 
 A fast, modern archiver for Windows. Early development.
 
+**[Download Shoko-Setup.exe](https://github.com/invictus-1/Shoko/releases/latest/download/Shoko-Setup.exe)**. It installs
+for your account only, no admin needed. It isn't code-signed, so Windows may warn the first time: choose *More info*, then
+*Run anyway*.
+
 | | Open | Create |
 |---|---|---|
 | zip | yes, also with a password | yes, also splits single big files across all cores. Optional password (AES-256) |
@@ -9,6 +13,8 @@ A fast, modern archiver for Windows. Early development.
 | tar.zst | yes | yes, with an index for instant listing and all-core unpacking |
 | tar, tar.gz, gz, zst | yes | |
 | rar, xz, bz2, lzh, iso, cab | planned | |
+
+The command-line tool (`cargo build --release -p shoko-cli`):
 
 ```
 shoko zip     photos.zip photos

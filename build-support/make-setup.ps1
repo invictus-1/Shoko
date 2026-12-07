@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
+    # Otherwise the exes contain the name of whoever built them.
+    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
     cargo build --release --locked -p shoko-app
     if ($LASTEXITCODE) { throw 'The app did not build.' }
     $env:SHOKO_PAYLOAD = "$root\target\release\shoko-app.exe"
@@ -13,5 +15,6 @@ try {
     Get-Item dist\Shoko-Setup.exe
 } finally {
     $env:SHOKO_PAYLOAD = $null
+    $env:RUSTFLAGS = $null
     Pop-Location
 }
