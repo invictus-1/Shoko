@@ -6,6 +6,8 @@
 
 Free · No ads · No administrator needed
 
+**Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app, and it keeps them up to date.
+
 </div>
 
 - ⚡ **Uses every core you have.** It packed a 3 GB file as a zip in about 2 seconds, where NanaZip took 109.
@@ -27,8 +29,6 @@ Free · No ads · No administrator needed
 
 Run `Shoko-Setup.exe`. It installs for your account only. It isn't signed with a paid certificate, so Windows may warn the
 first time: choose **More info**, then **Run anyway**.
-
-Part of the [生活 Suite](https://github.com/invictus-1/Seikatsu), where one window installs and updates every app.
 
 <br clear="right">
 
@@ -98,6 +98,12 @@ publish a GitHub release tagged `v1.2.3` with that file attached. Shoko looks fo
 - `crates/cli`: the command-line tool
 - `bench/run.ps1`: benchmark against NanaZip
 - [SECURITY.md](SECURITY.md), [docs/LIBRARIES.md](docs/LIBRARIES.md)
+
+## Part of the 生活 Suite
+
+<a href="https://github.com/invictus-1/Seikatsu/releases/latest"><img src="https://raw.githubusercontent.com/invictus-1/Seikatsu/main/docs/banner.svg" width="100%" alt="Seikatsu: one home for the whole suite"></a>
+
+Shoko is one of the apps in the 生活 Suite. [**Seikatsu**](https://github.com/invictus-1/Seikatsu/releases/latest) is the hub: pick the apps you want, install them together, and update them all from one window. [See the whole suite](https://github.com/invictus-1/Seikatsu).
 
 ## Licence
 
