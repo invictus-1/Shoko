@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Filename decoding. Old Japanese archives store CP932 (Shift-JIS) names with no label.
 //! Always decode before splitting on `\`: the second byte of characters like ソ is 0x5C.
 

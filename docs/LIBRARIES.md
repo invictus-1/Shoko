@@ -26,6 +26,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `egui`, `eframe` 0.38 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Default features are off. |
 | `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
 | `image` 0.25, with `png`, `zune-jpeg`, `gif`, `image-webp` | Quick look at pictures | Rust | The standard choice, and partly there already for copy and paste. Only six common formats are on, and it refuses pictures that need more than 512 MB. |
+| `minisign-verify` 0.2 | Checking that an update is really ours | Rust, a little unsafe, no dependencies | By the maker of minisign. Seikatsu uses it too. |
 | `rfd` 0.18 | Windows' own file pickers | Rust, calls Windows | Same version as Shorui and Ongaku. |
 | `windows` 0.62, `windows-core` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out, the Recycle Bin, opening settings pages, free memory | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
 

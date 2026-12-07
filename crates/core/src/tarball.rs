@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Tar reading, in two ways: any tar as a stream, and our indexed `.tar.zst` on all cores.
 
 use crate::extract::EntryInfo;
@@ -11,7 +14,7 @@ use crate::{Control, Error, Limits, Result, pipeline, stream};
 use lzma_rust2::XzReader;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -28,11 +31,41 @@ pub(crate) fn open_stream(path: &Path, compression: Compression) -> Result<Box<d
     let raw = BufReader::with_capacity(1 << 20, Parts::open(path)?);
     Ok(match compression {
         Compression::None => Box::new(raw),
-        Compression::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(raw)),
+        Compression::Gzip => Box::new(Gzip(Some(flate2::bufread::GzDecoder::new(raw)))),
         Compression::Xz => Box::new(XzReader::new_mem_limit(raw, true, MAX_XZ_KB)),
         Compression::Bzip2 => Box::new(bzip2::bufread::MultiBzDecoder::new(raw)),
         Compression::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(raw).map_err(Error::corrupt)?),
     })
+}
+
+/// One gzip stream after another. Zeros after the last are padding, as tapes and some tools leave it.
+struct Gzip<R>(Option<flate2::bufread::GzDecoder<R>>);
+
+impl<R: BufRead> Read for Gzip<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(now) = &mut self.0 {
+            let n = now.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            let Some(mut raw) = self.0.take().map(|d| d.into_inner()) else { break };
+            let mut padded = false;
+            loop {
+                match raw.fill_buf()? {
+                    [] => return Ok(0),
+                    [0x1F, ..] if !padded => break,
+                    data if data.iter().all(|&b| b == 0) => {
+                        let n = data.len();
+                        raw.consume(n);
+                        padded = true;
+                    }
+                    _ => return Err(io::Error::other("there is something else behind the packed data")),
+                }
+            }
+            self.0 = Some(flate2::bufread::GzDecoder::new(raw));
+        }
+        Ok(0)
+    }
 }
 
 pub(crate) fn open_index(path: &Path, compression: Compression, limits: &Limits) -> Option<(Parts, Index)> {
@@ -77,36 +110,69 @@ impl<R: Read> Read for Guard<R> {
     }
 }
 
-/// Calls `each` for every entry, with a reader for its contents.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Folder,
+    File,
+    /// Newer tar programs store files with big gaps in a way of their own.
+    Sparse,
+    Other,
+}
+
+/// Calls `each` for every entry, with a reader for its contents. It has to read all of it. Returns
+/// what is left of the stream.
 fn walk(
     stream: Box<dyn Read>,
     encoding: NameEncoding,
     limits: &Limits,
-    mut each: impl FnMut(EntryInfo, EntryType, &mut dyn Read) -> Result<()>,
-) -> Result<()> {
+    mut each: impl FnMut(EntryInfo, Kind, &mut dyn Read) -> Result<()>,
+) -> Result<Box<dyn Read>> {
     let allowance = Rc::new(Cell::new(MAX_HEADERS));
     let mut archive = tar::Archive::new(Guard { inner: stream, allowance: allowance.clone() });
     let mut entries = archive.entries().map_err(Error::corrupt)?;
-    let mut count = 0;
+    let (mut count, mut names) = (0, 0u64);
     loop {
         allowance.set(MAX_HEADERS);
-        let Some(entry) = entries.next() else { return Ok(()) };
+        let Some(entry) = entries.next() else { break };
         let mut entry = entry.map_err(Error::corrupt)?;
         count += 1;
         limits.check_entries(count)?;
-        let kind = entry.header().entry_type();
+        let kind = match entry.header().entry_type() {
+            t if t.is_dir() => Kind::Folder,
+            t if t.is_file() && is_sparse(&mut entry) => Kind::Sparse,
+            t if t.is_file() || t == EntryType::Continuous || t == EntryType::GNUSparse => Kind::File,
+            _ => Kind::Other,
+        };
+        let name = names::decode(&entry.path_bytes(), encoding);
+        names += name.len() as u64;
+        limits.check_list(names)?;
         let info = EntryInfo {
-            name: names::decode(&entry.path_bytes(), encoding),
+            name,
             size: entry.size(),
             packed: None,
             modified: entry.header().mtime().ok().and_then(unix_time),
-            is_dir: kind.is_dir(),
+            is_dir: kind == Kind::Folder,
             encrypted: false,
         };
         allowance.set(u64::MAX);
         each(info, kind, &mut entry)?;
-        // Finish reading skipped entries here, while the header allowance is lifted.
-        io::copy(&mut entry, &mut io::sink()).map_err(Error::corrupt)?;
+    }
+    Ok(archive.into_inner().inner)
+}
+
+fn is_sparse(entry: &mut tar::Entry<impl Read>) -> bool {
+    let fields = entry.pax_extensions().ok().flatten();
+    fields.is_some_and(|all| all.flatten().any(|f| f.key_bytes().starts_with(b"GNU.sparse.")))
+}
+
+/// Reads to the end, giving every piece to `seen`.
+fn rest(mut from: impl Read, buf: &mut [u8], mut seen: impl FnMut(usize) -> Result<()>) -> Result<()> {
+    loop {
+        let n = fill(&mut from, buf).map_err(Error::corrupt)?;
+        if n == 0 {
+            return Ok(());
+        }
+        seen(n)?;
     }
 }
 
@@ -115,21 +181,17 @@ pub(crate) fn list_stream(
     encoding: NameEncoding,
     limits: &Limits,
     control: &Control,
-    archive_size: u64,
 ) -> Result<Vec<EntryInfo>> {
     let mut all = Vec::new();
     let mut buf = vec![0; BUFFER];
     let mut total = 0u64;
-    walk(stream, encoding, limits, |info, _, mut data| {
-        loop {
+    walk(stream, encoding, limits, |info, _, data| {
+        control.check()?;
+        rest(data, &mut buf, |n| {
             control.check()?;
-            let n = fill(&mut data, &mut buf).map_err(Error::corrupt)?;
-            if n == 0 {
-                break;
-            }
             total += n as u64;
-            limits.check_bytes(total, archive_size)?;
-        }
+            limits.check_bytes(total)
+        })?;
         all.push(info);
         Ok(())
     })?;
@@ -144,19 +206,38 @@ pub(crate) fn extract_stream(
     out: &Output,
 ) -> Result<()> {
     stream::unpack(out, |taker| {
-        walk(open_stream(path, compression)?, encoding, limits, |info, kind, data| {
-            let plain = kind.is_file() || kind == EntryType::Continuous || kind == EntryType::GNUSparse;
-            if !plain && !info.is_dir {
-                out.problem(&info.name, "links and special files are not created");
-                return Ok(());
+        let mut buf = vec![0; BUFFER];
+        let left = walk(open_stream(path, compression)?, encoding, limits, |info, kind, data| {
+            let why = match kind {
+                Kind::Other => Some("links and special files are not created"),
+                Kind::Sparse => Some("this way of storing a file with gaps is not supported"),
+                Kind::Folder | Kind::File => None,
+            };
+            if let Some(why) = why {
+                if out.wants(&info.name) {
+                    out.problem(&info.name, why);
+                }
+            } else if let Some(path) = out.accept(&info.name, info.is_dir) {
+                match info.is_dir {
+                    true => out.settle(&info.name, out.make_dir(&path))?,
+                    // A damaged stream loses every later entry too, so failures here stop the job.
+                    false => taker.file(path, Some(info.size), info.modified, data)?,
+                }
             }
-            match out.accept(&info.name, info.is_dir) {
-                None => Ok(()),
-                Some(path) if info.is_dir => out.settle(&info.name, out.make_dir(&path)),
-                // A damaged stream loses every later entry too, so failures here stop the job.
-                Some(path) => taker.file(path, Some(info.size), info.modified, data),
+            rest(data, &mut buf, |n| out.skip(n))
+        })?;
+        if compression == Compression::None {
+            return Ok(());
+        }
+        // The checksum comes last, and only says that something is wrong, not which file.
+        match rest(left, &mut buf, |n| out.skip(n)) {
+            Err(Error::Corrupt(why)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                out.problem(&name, format_args!("damaged, so some of the files may be too ({why})"));
+                Ok(())
             }
-        })
+            result => result,
+        }
     })
 }
 
@@ -204,6 +285,7 @@ fn items_in<'i>(items: &'i [Item], f: &Frame) -> impl Iterator<Item = (usize, &'
 
 pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'a>) -> Result<()> {
     out.expect(index.items.iter().map(|i| (i.name.as_str(), i.size)));
+    let wanted: Vec<bool> = index.items.iter().map(|i| out.wants(&i.name)).collect();
     let mut spanning: HashMap<usize, Spanning<'a>> = HashMap::new();
     for f in &index.frames {
         for (n, i) in items_in(&index.items, f).filter(|(_, i)| i.start >= f.start) {
@@ -211,7 +293,7 @@ pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'
             if i.data_start() > f.end() {
                 return Err(Error::Corrupt("the index is malformed".into()));
             }
-            if i.data_start() + i.size > f.end() {
+            if wanted[n] && i.data_start() + i.size > f.end() {
                 spanning.insert(n, Spanning { state: Mutex::new((None, 0)), turn: Condvar::new() });
             }
         }
@@ -254,7 +336,11 @@ pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'
     pipeline::run(
         pipeline::threads() * 2,
         false,
-        |send| index.frames.iter().copied().try_for_each(send),
+        |send| {
+            // To get one file out, only the blocks it is in.
+            let needed = |f: &&Frame| out.takes_all() || items_in(&index.items, f).any(|(n, _)| wanted[n]);
+            index.frames.iter().filter(needed).copied().try_for_each(send)
+        },
         || Worker { zstd: zstd::bulk::Decompressor::new().ok(), packed: Vec::new(), plain: Vec::new() },
         |w, f| {
             let mut flag = FailFlag { flag: &failed, ok: false };

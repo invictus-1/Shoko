@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! A Windows resource (.res) written by hand: icons, a version block and optionally a manifest,
 //! handed to MSVC's link.exe, which takes .res files as they are. No resource compiler needed.
 //! Shared by the app and its setup. From Ongaku.
@@ -38,6 +41,8 @@ pub fn link(icons: &[PathBuf], description: &str, internal: &str, original: &str
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join(format!("{internal}.res"));
     std::fs::write(&out, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", out.display());
+    // Libraries the exe names come from System32, not from whatever lies beside it.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 }
 
 /// One entry of a .res file: a 32-byte header, then the data padded to 4 bytes.
@@ -70,11 +75,11 @@ fn version_info(description: &str, internal: &str, original: &str) -> Vec<u8> {
         fixed.extend_from_slice(&x.to_le_bytes());
     }
     let strings: Vec<Vec<u8>> = [
-        ("CompanyName", "Shoko"),
+        ("CompanyName", "invictus-1"),
         ("FileDescription", description),
         ("FileVersion", version.as_str()),
         ("InternalName", internal),
-        ("LegalCopyright", "MIT licence"),
+        ("LegalCopyright", "© 2026 invictus-1. Free software, GPLv3"),
         ("OriginalFilename", original),
         ("ProductName", "Shoko"),
         ("ProductVersion", version.as_str()),

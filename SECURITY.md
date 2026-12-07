@@ -9,7 +9,11 @@ not in a public issue.
   paths are refused. Device names, stream colons and text-direction tricks are neutralised and reported.
 - Links inside archives are never created, and existing links or junctions are never followed.
 - Existing files are only replaced if you chose that, and only after the new file passed its checks.
-- Zip-bomb limits count bytes actually written, not what the archive claims. Overlapping ZIP entries are refused.
+- Zip-bomb limits count bytes actually written, not what the archive claims. Past 1 GB, anything over 250 times the
+  archive's size stops and asks first. Overlapping ZIP entries are refused, and file lists that would fill the memory too.
+- The archive being unpacked is never replaced by a file inside it.
+- Damage that only shows in a checksum at the very end of a .tar.gz, .xz, .bz2 or .zst is reported. The files are kept,
+  because it doesn't say which one is wrong.
 - If the archive was downloaded, the files it contains get the same Windows "downloaded" marker. If a drive
   cannot store it, Shoko says so.
 - A file's extension picks the reader, and its contents must match. Contents alone never pick a reader.
@@ -20,10 +24,12 @@ Not covered: another program on the same PC swapping folders for links while Sho
 
 - A complete new archive is written beside the old one and only then takes its place. If anything fails, the old one
   is untouched. The window always asks before adding or deleting.
+- Two changes to the same archive wait for each other. If another program changed it meanwhile, Shoko leaves it alone.
 - Converting makes a new archive and never touches the old one. A password is kept. If anything would be lost, Shoko
   refuses.
 - Unchanged zip entries are copied byte for byte. Other types are unpacked and packed again; if anything would be lost
   that way, Shoko refuses. Hidden and read-only marks on files in a 7z are not kept.
+  Converting also drops Linux permissions and comments.
 - A downloaded archive keeps its "downloaded" marker.
 
 ## The Recycle Bin
@@ -36,7 +42,9 @@ if files were skipped. On drives without a Recycle Bin it stays where it is.
 Opening, dragging or copying a file out of an archive puts a normal, unencrypted copy in Windows' temporary folder.
 Opening an archive inside another one does too, until you leave it. Changing a locked 7z, or converting any archive,
 does the same beside the archive while it works. Quick look only uses memory. Copies are deleted when the change is
-done, when a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week).
+done, when a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week). After a crash
+or a power cut, Shoko removes its half-done work the next time it starts. Opened files are read-only copies, since
+changes to them would not reach the archive.
 
 ## Updates
 
@@ -44,7 +52,8 @@ done, when a drag is cancelled, or by Shoko the next time it starts after one da
   Settings. It is the only thing Shoko uses the network for, and nothing is downloaded or installed until you agree.
 - Windows' own `curl.exe` does the talking, over HTTPS only. The address is fixed in the program, and the download runs
   only if it matches the SHA-256 that GitHub lists for it.
-- Updates are not signed separately, so they are as safe as the GitHub account that publishes them.
+- An update also has to carry a signature for exactly that version, made with a key that is not on GitHub. Someone who
+  broke into the GitHub account still could not push a fake Shoko.
 
 ## Passwords
 
@@ -59,10 +68,13 @@ done, when a drag is cancelled, or by Shoko the next time it starts after one da
 
 ## How it is checked
 
-- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with two written exceptions for Windows calls that Rust
+- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with three written exceptions for Windows calls that Rust
   cannot check. `crates/setup/src/win.rs` makes shortcuts and registry entries for the installer and never touches
   archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs or
-  the Recycle Bin, opens Windows' settings and the release page, and asks how much memory is free.
+  the Recycle Bin, opens Windows' settings and the release page, asks how much memory is free, and hides
+  a password typed in the command line.
+  `crates/menu` is the optional Windows 11 menu. It runs in its own process, reads the names of the chosen files and
+  starts Shoko with them. It is not in the setup, see `build-support/menu.ps1`.
 - The only C code is libzstd. RAR files are read by a Rust library inside Shoko, not in a separate process: it has
   limits for memory, and a crash in it only fails that archive.
 - Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for longer: `cargo +nightly fuzz run zip`.

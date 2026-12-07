@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The index that lets a `.tar.zst` be listed instantly and unpacked on every core.
 //!
 //! File layout: independent zstd frames holding an ordinary tar stream, then two skippable

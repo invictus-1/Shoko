@@ -6,6 +6,8 @@ all-features = false
 yanked = "deny"
 
 [licenses]
+# Shoko itself is GPLv3. What it uses has to fit with that.
+private = { ignore = true }
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "ISC", "Unicode-3.0", "MIT-0", "bzip2-1.0.6", "BSL-1.0"]
 
 [bans]

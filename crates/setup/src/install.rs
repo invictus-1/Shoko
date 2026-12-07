@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What the setup changes on the PC, and how it changes it back. Everything is per user. Every
 //! location is in `Places`, so the self-test can point all of them somewhere harmless.
 
+use crate::items::{ARCHIVE_MENU, EXTENSIONS, FILE_MENU};
 use crate::win::{self, Folder, Value};
 use std::fs;
 use std::io;
@@ -11,31 +15,11 @@ pub const EXE: &str = "Shoko.exe";
 pub const UNINSTALLER: &str = "Uninstall Shoko.exe";
 const LINK: &str = "Shoko.lnk";
 const PROGID: &str = "Shoko.Archive";
-const NOTICES: [(&str, &str); 2] = [
+const NOTICES: [(&str, &str); 3] = [
     ("License.txt", include_str!("../../../LICENSE")),
+    ("Additional terms.txt", include_str!("../../../ADDITIONAL-TERMS.md")),
     ("Third-party licenses.txt", include_str!("../../../assets/third-party.txt")),
 ];
-const EXTENSIONS: [&str; 21] = [
-    ".zip", ".7z", ".rar", ".iso", ".tar", ".gz", ".xz", ".bz2", ".zst", ".cab", ".lzh", ".lha", ".cbz", ".cbr",
-    ".cb7", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst", ".001",
-];
-
-/// The last one makes no sense for files that are a 7z already.
-const ARCHIVE_MENU: [(&str, &str); 6] = [
-    ("Open", ""),
-    ("Extract here", "--extract-here"),
-    ("Extract to...", "--extract"),
-    ("Check for damage", "--test"),
-    ("Add to new archive...", "--add"),
-    ("Convert to 7z", "--convert"),
-];
-const FILE_MENU: [(&str, &str); 4] = [
-    ("Compress to zip", "--zip"),
-    ("Compress to 7z", "--7z"),
-    ("Compress (Fast)", "--fast"),
-    ("Add to new archive...", "--add"),
-];
-
 #[derive(Clone)]
 pub struct Places {
     pub dir: PathBuf,
@@ -184,10 +168,20 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
         // A running exe can be renamed but not replaced. Shoko deletes the old one when it next starts.
         let old = dir.join("Shoko.exe.old");
         let _ = fs::remove_file(&old);
-        fs::rename(&exe, &old).map_err(|_| "Shoko is busy. Close it, then try again.".to_owned())?;
+        if rename(&exe, &old).is_err() {
+            let _ = fs::remove_file(&new);
+            return Err("Shoko is busy. Close it, then try again.".into());
+        }
+        if let Err(e) = rename(&new, &exe) {
+            // Better the old one than none.
+            let _ = rename(&old, &exe);
+            let _ = fs::remove_file(&new);
+            return Err(cant(e));
+        }
         let _ = fs::remove_file(&old);
+    } else {
+        rename(&new, &exe).map_err(cant)?;
     }
-    fs::rename(&new, &exe).map_err(cant)?;
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
         let _ = remove_files(&old.dir);
     }
@@ -245,6 +239,19 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
     }
     step(job, 1.0, "Done");
     Ok(())
+}
+
+/// Antivirus likes to look at a new exe for a moment, and nobody can move it meanwhile.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut result = fs::rename(from, to);
+    for _ in 0..30 {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        result = fs::rename(from, to);
+    }
+    result
 }
 
 fn add_menus(places: &Places) -> Result<(), String> {

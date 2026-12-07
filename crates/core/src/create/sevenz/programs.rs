@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! BCJ2, 7-Zip's filter for programs. It moves jump addresses into streams of their own, which makes
 //! the rest compress better. The library reads it but cannot write it, so the block's description
 //! is written here as a tiny 7z archive, which the library then copies from.

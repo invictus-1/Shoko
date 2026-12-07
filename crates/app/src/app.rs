@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The window: home screen, dialogs and the progress card.
 
 use crate::browse::{Act, Browser, Loading, TempDir};
@@ -28,6 +31,7 @@ pub fn job_size(job: &Job) -> egui::Vec2 {
 
 pub enum Start {
     Home,
+    Settings,
     Browse(PathBuf),
     AskExtract(PathBuf),
     AskCreate(Vec<PathBuf>),
@@ -194,11 +198,8 @@ impl Dialog {
 impl CreateDialog {
     fn add(&mut self, files: Vec<PathBuf>) {
         let first = self.files.is_empty();
-        for f in files {
-            if !self.files.contains(&f) {
-                self.files.push(f);
-            }
-        }
+        let mut seen: HashSet<PathBuf> = self.files.iter().cloned().collect();
+        self.files.extend(files.into_iter().filter(|f| seen.insert(f.clone())));
         if first && !self.files.is_empty() {
             let output = jobs::default_output(&self.files, Pack::ALL[self.pack]);
             self.folder = jobs::parent(&output).display().to_string();
@@ -267,6 +268,8 @@ pub struct App {
     /// Windows keeps the end of a drag to itself, so the window has to be told.
     let_go: bool,
     message: Option<(String, Instant)>,
+    /// Nothing was drawn yet.
+    fresh: bool,
     #[cfg(debug_assertions)]
     robot: crate::robot::Robot,
 }
@@ -294,11 +297,13 @@ impl App {
             ready: None,
             let_go: false,
             message: None,
+            fresh: true,
             #[cfg(debug_assertions)]
             robot: Default::default(),
         };
         match start {
             Start::Home => {}
+            Start::Settings => app.page = true,
             Start::Browse(path) => app.load(path, NameEncoding::Auto, None, &cc.egui_ctx),
             Start::AskExtract(path) => {
                 app.dialog = Some(Dialog::extract(&app.settings, path, NameEncoding::Auto, None, None))
@@ -306,9 +311,12 @@ impl App {
             Start::AskCreate(files) => app.dialog = Some(Dialog::create(&app.settings, files)),
             Start::Job(job) => app.job = Some(*job),
         }
-        if !small {
-            std::thread::spawn(tidy);
-        }
+        std::thread::spawn(move || {
+            shoko_core::tidy_up();
+            if !small {
+                tidy();
+            }
+        });
         app
     }
 
@@ -764,8 +772,8 @@ impl App {
     fn home_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let full = ui.max_rect();
         let time = ui.input(|i| i.time) as f32;
-        wall(ui.painter(), full, 0.035 * clamp01(time * 2.0), ease_out(time / 1.6));
-        if time < 1.6 {
+        scene(ui.painter(), full, clamp01(time * 2.0), time);
+        if time < SETTLED {
             ui.ctx().request_repaint();
         }
         let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
@@ -859,9 +867,15 @@ impl App {
         let frame = egui::Frame::new().fill(theme().surface).corner_radius(14.0).inner_margin(24.0);
         let modal =
             egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(egui::Color32::from_black_alpha(150));
+        // Scrolls in a window that is too low for it.
+        let most = (ui.max_rect().height() - 64.0).max(120.0);
+        let scroll = egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most);
         let shown = modal.show(ui.ctx(), |ui| {
-            let rect = ui.allocate_exact_size(size - vec2(48.0, 48.0), Sense::hover()).0;
-            content(ui, rect)
+            let show = |ui: &mut Ui| {
+                let rect = ui.allocate_exact_size(size - vec2(48.0, 48.0), Sense::hover()).0;
+                content(ui, rect)
+            };
+            if size.y - 48.0 > most { scroll.show(ui, show).inner } else { show(ui) }
         });
         shown.inner
     }
@@ -948,21 +962,21 @@ impl App {
             self.job = Some(job);
             return;
         };
+        let lines: Vec<&String> = outcome.problems.iter().chain(&outcome.notes).collect();
         // From the right-click menu, a clean result needs no reading.
         let checking = matches!(job.task, Task::Test { .. } | Task::Convert { .. });
-        if self.small && outcome.problems.is_empty() && !checking {
+        if self.small && lines.is_empty() && !checking {
             ui.ctx().request_repaint();
             if at.elapsed() > Duration::from_millis(700) {
                 return self.close_job(ui);
             }
         }
-        let lines: Vec<&String> = outcome.problems.iter().chain(&outcome.notes).collect();
         let size = vec2(460.0, if lines.is_empty() { 220.0 } else { 360.0 });
         let close = self.card(ui, "job", size, |ui, r| finished(ui, r, &outcome, &lines, at.elapsed().as_secs_f32()));
-        if close {
-            self.close_job(ui);
-        } else {
-            self.job = Some(job);
+        match close {
+            None => self.job = Some(job),
+            Some(Finish::Close) => self.close_job(ui),
+            Some(Finish::Again) => self.start(job.task.clone().trust()),
         }
     }
 
@@ -1052,6 +1066,16 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, if self.small { theme().surface } else { theme().bg });
         self.dropped(ui);
+        if std::mem::take(&mut self.fresh) {
+            let mut text: Vec<String> = self.recent.iter().map(|p| p.display().to_string()).collect();
+            text.extend(self.job.iter().flat_map(|j| j.batch.names.iter().cloned().chain([j.title()])));
+            match &self.dialog {
+                Some(Dialog::Create(d)) => text.extend([d.folder.clone(), d.name.clone()]),
+                Some(Dialog::Extract(d)) => text.extend([d.into.clone(), d.archive.display().to_string()]),
+                _ => {}
+            }
+            letters(ui.ctx(), text.iter().map(String::as_str));
+        }
         if let Some((loading, _)) = &mut self.loading
             && let Ok(result) = loading.result.try_recv()
         {
@@ -1060,6 +1084,7 @@ impl eframe::App for App {
             self.loading = None;
             match result {
                 Ok(mut browser) => {
+                    letters(ui.ctx(), browser.tree.nodes.iter().map(|n| n.name.as_str()));
                     if !browser.on_disk && self.settings.recent && !path.starts_with(peek_dir()) {
                         remember(&path);
                     }
@@ -1156,10 +1181,11 @@ impl App {
     }
 
     fn keep(&mut self, settings: Settings) {
-        if !settings.save() {
+        // Another window may have saved something else since this one opened.
+        self.settings = settings.over(&self.settings, Settings::load());
+        if !self.settings.save() {
             self.say("Your settings couldn't be saved.");
         }
-        self.settings = settings;
     }
 
     /// Follows Windows' theme, looks for updates, and starts one once nothing else is going on.
@@ -1399,7 +1425,13 @@ fn batch_list(ui: &mut Ui, area: Rect, job: &Job) {
 }
 
 /// Returns true when it should close.
-fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32) -> bool {
+enum Finish {
+    Close,
+    /// Even though it unpacks to so much.
+    Again,
+}
+
+fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32) -> Option<Finish> {
     let good = outcome.problems.is_empty();
     let chest = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(56.0, 56.0));
     let open = if good { [0.0; 3] } else { [0.0, 0.0, 1.0] };
@@ -1410,7 +1442,7 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
         let c = chest.right_bottom() - vec2(4.0, 4.0);
         ui.painter().circle_filled(c, 11.0 * (1.6 - 0.6 * k), alpha(theme().paper, k));
         let mark = vec![c + vec2(-4.5, 0.5), c + vec2(-1.2, 3.8), c + vec2(4.8, -3.2)];
-        ui.painter().line(mark, egui::Stroke::new(2.2, alpha(theme().accent, k)));
+        ui.painter().line(mark, egui::Stroke::new(2.2, alpha(theme().chest, k)));
     }
     let x = chest.right() + 22.0;
     line(ui.painter(), pos2(x, r.top() + 18.0), &outcome.title, bold(16.0), theme().ink, r.right() - x);
@@ -1446,7 +1478,13 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
             close = true;
         }
     }
-    close
+    if outcome.swollen {
+        let left = Rect::from_min_size(pos2(right.left() - 150.0, right.top()), vec2(142.0, 38.0));
+        if button_at(ui, left, "Go on anyway", Kind::Plain, true, 1.0) {
+            return Some(Finish::Again);
+        }
+    }
+    close.then_some(Finish::Close)
 }
 
 /// Cut, Copy and Paste on right-click. Hidden text can only be pasted over.

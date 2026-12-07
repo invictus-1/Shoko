@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Archive engine: formats, parallel pipeline and extraction safety. No UI code lives here.
 #![forbid(unsafe_code)]
 
@@ -23,6 +26,7 @@ mod secret;
 mod sevenz;
 mod stream;
 mod tarball;
+mod tidy;
 mod udf;
 mod zip;
 
@@ -37,3 +41,4 @@ pub use names::NameEncoding;
 pub use output::{Conflict, Report, Selection};
 pub use secret::Password;
 pub use sevenz::set_free_memory;
+pub use tidy::tidy_up;

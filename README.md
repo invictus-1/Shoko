@@ -19,7 +19,7 @@ Free · No ads · No administrator needed
 
 **Six themes:** Kura, Washi, Sumi, Ai, Matcha and Sakura.
 
-<img src="docs/screenshots/themes.png" alt="The same archive in all six themes">
+<img src="docs/screenshots/themes.png" alt="Shoko in all six themes, each with its own drawn background">
 
 <img src="docs/screenshots/new-archive.png" width="390" align="right" alt="The New archive window: name, format, speed or size, parts and a password">
 
@@ -99,4 +99,9 @@ publish a GitHub release tagged `v1.2.3` with that file attached. Shoko looks fo
 - `bench/run.ps1`: benchmark against NanaZip
 - [SECURITY.md](SECURITY.md), [docs/LIBRARIES.md](docs/LIBRARIES.md)
 
-MIT licence.
+## Licence
+
+Shoko is free software under the [GPLv3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md). Use it, change it and share
+it. If you share it, include the source code, keep the credits, and don't pass it off as your own.
+
+**Shoko is free, and this page is its only home.** If you paid someone for it, the money didn't go to the people who made it.

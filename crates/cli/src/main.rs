@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 #![forbid(unsafe_code)]
 
 use shoko_core::*;
@@ -25,6 +28,7 @@ Options:
   --names auto|utf8|sjis|cp437    encoding of old filenames
   --level N                       compression level (zip and 7z 1-9, fast 1-19)
   --password                      ask for a password (or read it from a pipe)
+  --big                           allow archives that unpack to far more than their size
   --split MB                      cut a new archive into parts
   --quiet                         no progress line";
 
@@ -54,7 +58,12 @@ fn run() -> std::result::Result<bool, String> {
             Some("--password") => {
                 eprint!("Password: ");
                 let mut line = String::new();
-                std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+                #[cfg(windows)]
+                let read = shoko_shell::unseen(|| std::io::stdin().read_line(&mut line));
+                #[cfg(not(windows))]
+                let read = std::io::stdin().read_line(&mut line);
+                read.map_err(|e| e.to_string())?;
+                eprintln!();
                 let password = Password::new(line.trim_end_matches(['\r', '\n']));
                 if password.is_none() {
                     return Err("no password given".into());
@@ -62,6 +71,7 @@ fn run() -> std::result::Result<bool, String> {
                 (options.password, create.password) = (password.clone(), password);
             }
             Some("--quiet") => quiet = true,
+            Some("--big") => options.limits.any_ratio(),
             Some("--split") => {
                 let mb = value()?.to_str().and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 0).ok_or(USAGE)?;
                 create.split = Some(u64::from(mb) * 1_000_000);
@@ -101,7 +111,11 @@ fn run() -> std::result::Result<bool, String> {
     let started = Instant::now();
     #[cfg(windows)]
     shoko_core::set_free_memory(shoko_shell::free_memory());
-    let say = |e: Error| e.to_string();
+    tidy_up();
+    let say = |e: Error| match e {
+        Error::Bomb(_) => format!("{e}. Add --big if you know where it comes from"),
+        e => e.to_string(),
+    };
     match command.as_str() {
         "list" => {
             let listing = list(first, &options, &control).map_err(say)?;

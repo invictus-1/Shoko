@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 use std::{fmt, io, path::Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -15,8 +18,11 @@ pub enum Error {
     },
     /// This piece of a split archive is not there.
     Missing(String),
-    /// A zip-bomb limit was hit.
+    /// More than any real archive holds.
     Limit(String),
+    /// It unpacks to far more than its own size. Usually harmless, but zip bombs work that way too.
+    /// `Limits::any_ratio` allows it.
+    Bomb(u64),
     Io {
         context: String,
         source: io::Error,
@@ -38,7 +44,7 @@ impl Error {
     /// Errors that must stop the whole job rather than only the current entry.
     pub(crate) fn is_fatal(&self) -> bool {
         match self {
-            Error::Cancelled | Error::Limit(_) | Error::Missing(_) => true,
+            Error::Cancelled | Error::Limit(_) | Error::Bomb(_) | Error::Missing(_) => true,
             Error::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
             _ => false,
         }
@@ -55,6 +61,7 @@ impl fmt::Display for Error {
             Error::Password { wrong: true } => write!(f, "wrong password, or the archive is damaged"),
             Error::Missing(m) => write!(f, "{m} is missing"),
             Error::Limit(m) => write!(f, "stopped by safety limit: {m}"),
+            Error::Bomb(n) => write!(f, "this unpacks to over {n} times its size, which could be a zip bomb"),
             Error::Io { context, source } => write!(f, "{context}: {source}"),
         }
     }

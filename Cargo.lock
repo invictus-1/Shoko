@@ -1434,6 +1434,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "minisign-verify"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2333,11 +2339,12 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shoko-app"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui",
  "image",
+ "minisign-verify",
  "rfd",
  "shoko-core",
  "shoko-look",
@@ -2346,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "shoko-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "shoko-core",
  "shoko-shell",
@@ -2354,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "shoko-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "aes",
  "bzip2",
@@ -2380,14 +2387,22 @@ dependencies = [
 
 [[package]]
 name = "shoko-look"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "egui",
 ]
 
 [[package]]
+name = "shoko-menu"
+version = "0.6.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "shoko-setup"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2401,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "shoko-shell"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "windows",
  "windows-core",

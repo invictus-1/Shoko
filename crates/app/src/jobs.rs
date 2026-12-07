@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Work that runs beside the window.
 
 use shoko_core::*;
@@ -108,17 +111,31 @@ impl Task {
         if let Some(archives) = self.archives() {
             *archives = locked.iter().map(|(path, _)| path.clone()).collect();
         }
-        match &mut self {
+        if let Some(options) = self.options() {
+            options.password = password;
+        }
+        self
+    }
+
+    /// The same work again, however much comes out.
+    pub fn trust(mut self) -> Task {
+        if let Some(options) = self.options() {
+            options.limits.any_ratio();
+        }
+        self
+    }
+
+    fn options(&mut self) -> Option<&mut ExtractOptions> {
+        match self {
             Task::ExtractHere { options, .. }
             | Task::Test { options, .. }
             | Task::Convert { options, .. }
             | Task::Extract { options, .. }
             | Task::Peek { options, .. }
             | Task::Take { options, .. }
-            | Task::Edit { options, .. } => options.password = password,
-            Task::Create { .. } => {}
+            | Task::Edit { options, .. } => Some(options),
+            Task::Create { .. } => None,
         }
-        self
     }
 }
 
@@ -136,6 +153,8 @@ pub struct Outcome {
     /// Archives that need a password, or a different one, and how to say so.
     pub locked: Vec<(PathBuf, String)>,
     pub wrong_password: bool,
+    /// It stopped because too much came out. The user may know better.
+    pub swollen: bool,
     verb: &'static str,
     /// More than one means they get counted instead of the files.
     archives: u64,
@@ -331,6 +350,16 @@ impl Job {
         outcome.as_ref().is_some_and(|o| o.problems.is_empty() && o.locked.is_empty())
     }
 
+    /// Waits for the end, however long that takes. For when there is no window.
+    pub fn ending(&self) -> impl FnOnce() -> Outcome + use<> {
+        let done = self.done.clone();
+        move || {
+            let guard = done.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = done.signal.wait_while(guard, |o| o.is_none()).unwrap_or_else(PoisonError::into_inner);
+            guard.clone().unwrap_or_default()
+        }
+    }
+
     /// Cancels, then gives the workers a moment to remove half-written files.
     pub fn stop(&self) {
         self.control.cancel();
@@ -459,6 +488,11 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             let mut outcome =
                 many(&[archive], "Opened", started, batch, control, |a| extract(a, &into, &options, control));
             if !nest && outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
+                // Changes to this copy would not reach the archive. Programs then offer to save elsewhere.
+                if let Ok(mut rights) = std::fs::metadata(&file).map(|m| m.permissions()) {
+                    rights.set_readonly(true);
+                    let _ = std::fs::set_permissions(&file, rights);
+                }
                 open(&file);
             }
             outcome.result = None;
@@ -565,7 +599,10 @@ fn failed(e: Error, title: &str) -> Outcome {
     if matches!(e, Error::Cancelled) {
         return Outcome { title: "Cancelled".into(), cancelled: true, ..Default::default() };
     }
-    Outcome { title: title.into(), problems: vec![explain(&e)], ..Default::default() }
+    let swollen = matches!(e, Error::Bomb(_));
+    let advice = swollen.then(|| "If you know where the archive comes from, you can go on anyway.".into());
+    let problems = std::iter::once(explain(&e)).chain(advice).collect();
+    Outcome { title: title.into(), problems, swollen, ..Default::default() }
 }
 
 pub fn explain(e: &Error) -> String {
@@ -622,7 +659,10 @@ pub fn reveal(path: &Path) {
 fn explorer(prefix: &str, path: &Path) {
     use std::os::windows::process::CommandExt;
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("{prefix}\"{}\"", path.display())).spawn();
+    let windows = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+    let _ = std::process::Command::new(windows.join("explorer.exe"))
+        .raw_arg(format!("{prefix}\"{}\"", path.display()))
+        .spawn();
 }
 
 #[cfg(not(windows))]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The single gate every archive path passes through before it can touch the disk.
 //!
 //! Paths that try to escape (`..`, absolute, drive, UNC) are rejected. Names that are merely

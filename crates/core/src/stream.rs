@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! For formats that are read front to back: entries come one at a time, and a pool writes the small
 //! ones, because creating files is the slowest part on Windows.
 

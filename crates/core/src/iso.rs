@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! ISO disc images. The container is simple enough to read here; nothing in it is compressed.
 //! Modern discs also carry a UDF file system, which then is the complete one.
 
@@ -15,6 +18,8 @@ pub(crate) const SECTOR: u64 = 2048;
 /// No real folder has a file list this long.
 pub(crate) const MAX_FOLDER: u64 = 64 << 20;
 pub(crate) const MAX_DEPTH: usize = 128;
+/// Linux allows 255 bytes.
+const MAX_NAME: usize = 1024;
 
 /// A piece of a file: its length, and where it is in the image. `None` is a gap full of zeros.
 pub(crate) type Extent = (u64, Option<u64>);
@@ -172,10 +177,13 @@ fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits) -> Result<Ve
     let mut folders = vec![Folder { path: String::new(), at, len, depth: 0 }];
     let mut seen = HashSet::from([at]);
     let mut entries: Vec<Entry> = Vec::new();
+    let mut used = 0u64;
     while let Some(folder) = folders.pop() {
         if folder.len > MAX_FOLDER || folder.depth > MAX_DEPTH {
             return Err(Error::corrupt("a folder is too big or too deep"));
         }
+        used += folder.len;
+        limits.check_list(used)?;
         let list = read(image, folder.at, folder.len).ok_or_else(damaged)?;
         let mut more = false;
         for mut rest in list.chunks(SECTOR as usize) {
@@ -194,6 +202,8 @@ fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits) -> Result<Ve
                 }
                 limits.check_entries(entries.len() as u64 + 1)?;
                 let path = format!("{}{name}", folder.path);
+                used += path.len() as u64;
+                limits.check_list(used)?;
                 if record.is_dir {
                     // A folder that contains itself would never end.
                     if !seen.insert(record.at) {
@@ -266,7 +276,7 @@ impl Record {
                 let Some((field, after)) = rest.split_at_checked(len) else { break };
                 rest = after;
                 match &field[..2] {
-                    b"NM" if len > 5 => name.extend(&field[5..]),
+                    b"NM" if len > 5 && name.len() < MAX_NAME => name.extend(&field[5..]),
                     b"SL" => self.link = true,
                     b"RE" => {
                         self.name = None;

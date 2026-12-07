@@ -1,5 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! How Shoko looks: colours, fonts, the drawer chest, and the controls shared by the app and
 //! its installer. The first theme is the storehouse at night: warm charcoal, paper, and one seal-ink red.
+
+mod scene;
+
+pub use scene::{Motif, SETTLED, scene, scene_as, scene_below, shade};
 
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Painter, Pos2, Rect, Response, Sense,
@@ -20,18 +27,21 @@ pub struct Theme {
     pub ink: Color32,
     pub muted: Color32,
     pub faint: Color32,
-    /// Fill only, always with white on top.
+    /// Fill only, with `on_accent` on top.
     pub accent: Color32,
+    pub on_accent: Color32,
     /// Accent for text, icons and thin lines.
     pub accent_ink: Color32,
     /// Behind selected things, with `ink` on top.
     pub accent_soft: Color32,
-    /// The chest's drawers, and what is behind and on them.
+    /// The chest, its drawers, and what is behind and on them.
+    pub chest: Color32,
     pub paper: Color32,
     pub iron: Color32,
+    pub motif: Motif,
 }
 
-const fn theme_of(name: &'static str, about: &'static str, dark: bool, c: [u32; 13]) -> Theme {
+const fn theme_of(name: &'static str, about: &'static str, dark: bool, motif: Motif, c: [u32; 13]) -> Theme {
     const fn rgb(c: u32) -> Color32 {
         Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
     }
@@ -48,37 +58,41 @@ const fn theme_of(name: &'static str, about: &'static str, dark: bool, c: [u32; 
         muted: rgb(c[6]),
         faint: rgb(c[7]),
         accent: rgb(c[8]),
+        on_accent: Color32::WHITE,
+        chest: rgb(c[8]),
         accent_ink: rgb(c[9]),
         accent_soft: rgb(c[10]),
         paper: rgb(c[11]),
         iron: rgb(c[12]),
+        motif,
     }
 }
 
 /// The first dark and the first light one are used when following Windows.
 #[rustfmt::skip]
 pub static THEMES: [Theme; 6] = [
-    theme_of("Kura", "Warm dark", true, [
+    theme_of("Kura", "Warm dark", true, Motif::Tiles, [
         0x131110, 0x1B1816, 0x272320, 0x312C28, 0x38322D, 0xF5EEE5, 0xB5A99C, 0x93877A,
         0xC43D1F, 0xFF8F6B, 0x472319, 0xF3E2CB, 0x3A1B12,
     ]),
-    theme_of("Washi", "Paper light", false, [
+    theme_of("Washi", "Paper light", false, Motif::Paper, [
         0xF6F0E6, 0xFFFBF4, 0xEDE4D6, 0xE2D7C6, 0xD0C2AE, 0x2A211B, 0x5F5145, 0x716355,
         0xB93618, 0xA32F13, 0xF3CFC0, 0xF8E9D5, 0x3A1B12,
     ]),
-    theme_of("Sumi", "Pure black", true, [
+    // White buttons, because grey ones look switched off.
+    Theme { on_accent: Color32::from_gray(16), chest: Color32::from_gray(94), ..theme_of("Sumi", "Pure black", true, Motif::Ink, [
         0x000000, 0x101010, 0x1C1C1C, 0x292929, 0x363636, 0xF2F2F2, 0xABABAB, 0x8C8C8C,
-        0x5E5E5E, 0xD8D8D8, 0x333333, 0xEDEDED, 0x1C1C1C,
-    ]),
-    theme_of("Ai", "Indigo dark", true, [
+        0xE6E6E6, 0xD8D8D8, 0x333333, 0xEDEDED, 0x1C1C1C,
+    ]) },
+    theme_of("Ai", "Indigo dark", true, Motif::Stitch, [
         0x0E1220, 0x151A2B, 0x1F263B, 0x2A324B, 0x343E5A, 0xECF0FA, 0xA5B0CB, 0x8390AF,
         0x3D5BD0, 0x8FAAFF, 0x22305F, 0xE3E8F6, 0x131C44,
     ]),
-    theme_of("Matcha", "Green dark", true, [
+    theme_of("Matcha", "Green dark", true, Motif::Bamboo, [
         0x101410, 0x171D17, 0x212921, 0x2C362C, 0x374337, 0xEDF3E8, 0xA9B6A3, 0x88967F,
         0x47752F, 0xA3D483, 0x26401C, 0xEEEFD6, 0x1B2E12,
     ]),
-    theme_of("Sakura", "Pink light", false, [
+    theme_of("Sakura", "Pink light", false, Motif::Blossom, [
         0xFBF1F3, 0xFFFAFB, 0xF5E3E7, 0xECD3D9, 0xDCBDC5, 0x33202A, 0x684F5B, 0x79606C,
         0xB83A66, 0xA52E58, 0xF6CBD8, 0xFFE9EE, 0x4A1428,
     ]),
@@ -152,6 +166,36 @@ fn fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Monospace, body);
     fonts.families.insert(FontFamily::Name("bold".into()), strong);
     ctx.set_fonts(fonts);
+}
+
+/// Loads Windows' font for letters the usual ones lack, the first time such a name shows up.
+pub fn letters<'a>(ctx: &egui::Context, text: impl Iterator<Item = &'a str>) {
+    static HAVE: AtomicUsize = AtomicUsize::new(0);
+    // Everything below comes with Segoe UI.
+    let odd: std::collections::HashSet<char> = text.flat_map(str::chars).filter(|&c| c >= '\u{900}').collect();
+    let mut need = 0;
+    for c in odd.into_iter().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font(14.0), *c))) {
+        need |= match c {
+            '\u{900}'..='\u{DFF}' => 1,
+            '\u{E00}'..='\u{EFF}' | '\u{1780}'..='\u{17FF}' => 2,
+            '\u{2E80}'..='\u{9FFF}' | '\u{F900}'..='\u{FFEF}' | '\u{20000}'.. => 4,
+            _ => 0,
+        };
+    }
+    let new = need & !HAVE.fetch_or(need, Relaxed);
+    let dir = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from).join("Fonts");
+    let files = [
+        ("indian", ["Nirmala.ttc", "Nirmala.ttf"]),
+        ("thai", ["LeelawUI.ttf", "leelawad.ttf"]),
+        ("chinese", ["msyh.ttc", "simsun.ttc"]),
+    ];
+    for (_, (name, files)) in files.into_iter().enumerate().filter(|(i, _)| new >> i & 1 == 1) {
+        let Some(bytes) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) else { continue };
+        let priority = egui::epaint::text::FontPriority::Lowest;
+        let family = |family| egui::epaint::text::InsertFontFamily { family, priority };
+        let all = [FontFamily::Proportional, FontFamily::Monospace, FontFamily::Name("bold".into())];
+        ctx.add_font(egui::epaint::text::FontInsert::new(name, FontData::from_owned(bytes), all.map(family).into()));
+    }
 }
 
 /// Switches to a theme from `THEMES`.
@@ -251,10 +295,10 @@ impl Chest {
         let radius = |r: f32| CornerRadius::same((r * s).round().clamp(0.0, 250.0) as u8);
         // Feet, body, and a lighter top edge.
         for x in [14.0, 74.0] {
-            p.rect_filled(at(x, 92.0, 12.0, 8.0), radius(2.0), alpha(mix(theme.accent, theme.iron, 0.55), a));
+            p.rect_filled(at(x, 92.0, 12.0, 8.0), radius(2.0), alpha(mix(theme.chest, theme.iron, 0.55), a));
         }
-        p.rect_filled(at(2.0, 2.0, 96.0, 93.0), radius(12.0), alpha(theme.accent, a));
-        p.rect_filled(at(10.0, 5.0, 80.0, 2.0), radius(1.0), alpha(mix(theme.accent, theme.paper, 0.35), a));
+        p.rect_filled(at(2.0, 2.0, 96.0, 93.0), radius(12.0), alpha(theme.chest, a));
+        p.rect_filled(at(10.0, 5.0, 80.0, 2.0), radius(1.0), alpha(mix(theme.chest, theme.paper, 0.35), a));
         for i in 0..3 {
             let slot = at(11.0, 12.0 + i as f32 * 26.5, 78.0, 22.5);
             p.rect_filled(slot, radius(4.0), alpha(theme.iron, a));
@@ -275,7 +319,46 @@ impl Chest {
                 );
             }
             p.rect_filled(front, radius(4.0), alpha(mix(theme.paper, Color32::WHITE, 0.25 * out), seen));
-            p.circle_filled(front.center(), 4.2 * s, alpha(theme.iron, seen));
+            knob(p, front.center(), s, theme, seen);
+        }
+    }
+}
+
+/// What a drawer is pulled by. Too small to tell apart in a list, where it is a dot.
+fn knob(p: &Painter, c: Pos2, s: f32, theme: &Theme, seen: f32) {
+    let iron = alpha(theme.iron, seen);
+    let line = Stroke::new(2.6 * s, iron);
+    let across = |half: f32, y: f32| [c + vec2(-half * s, y * s), c + vec2(half * s, y * s)];
+    match theme.motif {
+        _ if s < 0.25 => drop(p.circle_filled(c, 4.2 * s, iron)),
+        Motif::Tiles => drop(p.circle_filled(c, 4.2 * s, iron)),
+        // A paper label, tied on.
+        Motif::Paper => {
+            p.rect_stroke(Rect::from_center_size(c, vec2(26.0, 11.0) * s), 1.5 * s, line, StrokeKind::Middle);
+            p.circle_filled(c, 1.8 * s, alpha(theme.chest, seen));
+        }
+        // One short stroke of the brush.
+        Motif::Ink => drop(p.line_segment(across(11.0, 0.0), Stroke::new(5.0 * s, iron))),
+        Motif::Stitch => {
+            for x in [-12.0, -4.0, 4.0] {
+                p.line_segment([c + vec2(x * s, 0.0), c + vec2((x + 5.5) * s, 0.0)], line);
+            }
+            p.line_segment([c - vec2(0.0, 6.0 * s), c - vec2(0.0, 2.5 * s)], line);
+            p.line_segment([c + vec2(0.0, 2.5 * s), c + vec2(0.0, 6.0 * s)], line);
+        }
+        // A piece of bamboo.
+        Motif::Bamboo => {
+            p.rect_filled(Rect::from_center_size(c, vec2(30.0, 6.5) * s), 2.0 * s, alpha(theme.chest, seen));
+            for x in [-9.0, 9.0] {
+                p.line_segment([c + vec2(x, -3.2) * s, c + vec2(x, 3.2) * s], Stroke::new(1.8 * s, iron));
+            }
+        }
+        Motif::Blossom => {
+            for i in 0..5 {
+                let way = egui::Vec2::angled((i as f32 - 1.25) * std::f32::consts::TAU / 5.0);
+                p.circle_filled(c + way * 4.3 * s, 3.3 * s, alpha(theme.chest, seen));
+            }
+            p.circle_filled(c, 1.9 * s, alpha(theme.paper, seen));
         }
     }
 }
@@ -341,7 +424,7 @@ pub fn button_at(ui: &mut Ui, rect: Rect, label: &str, kind: Kind, enabled: bool
     let p = ui.painter();
     let (fill, ink) = match kind {
         _ if !enabled => (theme().surface, theme().faint),
-        Kind::Primary => (mix(theme().accent, Color32::WHITE, 0.08 * hover), Color32::WHITE),
+        Kind::Primary => (mix(theme().accent, Color32::WHITE, 0.08 * hover), theme().on_accent),
         Kind::Plain => (mix(theme().raised, theme().hover, hover), theme().ink),
         Kind::Quiet => (alpha(theme().raised, hover), mix(theme().muted, theme().ink, hover)),
     };
@@ -390,7 +473,7 @@ pub fn toggle_at(ui: &mut Ui, row: Rect, label: &str, on: &mut bool, appear: f32
     p.circle_filled(
         pos2(track.left() + 11.0 + 18.0 * k, track.center().y),
         7.5,
-        alpha(mix(theme().muted, Color32::WHITE, k), a),
+        alpha(mix(theme().muted, theme().on_accent, k), a),
     );
     focus_ring(ui, &r, track, 11.0);
     if r.hovered() {
@@ -514,10 +597,32 @@ mod tests {
                 (t.faint, t.surface),
                 (t.accent_ink, t.bg),
                 (t.accent_ink, t.surface),
-                (Color32::WHITE, t.accent),
+                (t.on_accent, t.accent),
             ];
             for (i, (a, b)) in pairs.into_iter().enumerate() {
                 assert!(contrast(a, b) >= 4.5, "{} pair {i}: {}", t.name, contrast(a, b));
+            }
+        }
+    }
+
+    /// What each picture costs per frame: cargo test --release -p shoko-look cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn cost() {
+        for (w, h) in [(1040.0, 680.0), (2560.0, 1440.0)] {
+            for t in &THEMES {
+                let ctx = egui::Context::default();
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+                let start = std::time::Instant::now();
+                let mut size = 0;
+                for _ in 0..50 {
+                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| scene_as(ui.painter(), screen, t, 1.0, 9.0, 1.0));
+                    out.textures_delta.clear();
+                    let shapes = ctx.tessellate(out.shapes, 1.0);
+                    size = shapes.len();
+                }
+                println!("{w} {:7} {:?} ({size})", t.name, start.elapsed() / 50);
             }
         }
     }

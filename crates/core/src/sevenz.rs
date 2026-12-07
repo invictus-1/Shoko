@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! 7z reading. Blocks are unpacked side by side, long LZMA2 streams are split over all cores, and
 //! small files are written by a pool because creating files is the slowest part on Windows.
 
@@ -35,21 +38,28 @@ pub(crate) fn memory_budget() -> u64 {
 
 static ROOM: AtomicU64 = AtomicU64::new(0);
 
-/// Tells Shoko how much memory is free right now. Making a 7z may use half of it, which keeps more
-/// cores busy.
+/// Tells Shoko how much memory is free right now. A 7z may use half of it. More keeps more cores busy
+/// while packing, and less keeps the computer usable.
 pub fn set_free_memory(bytes: u64) {
-    ROOM.store(bytes / 2, Relaxed);
+    ROOM.store((bytes / 2).max(1), Relaxed);
 }
 
 /// Like `workers_for`, for packing.
 pub(crate) fn packers_for(each: u64) -> usize {
-    let budget = memory_budget().max(ROOM.load(Relaxed));
+    let budget = match ROOM.load(Relaxed) {
+        0 => memory_budget(),
+        room => room,
+    };
     ((budget / each.max(1)) as usize).clamp(1, pipeline::threads())
 }
 
 /// How many jobs of `each` bytes may run at once.
 pub(crate) fn workers_for(each: u64) -> usize {
-    ((memory_budget() / each.max(1)) as usize).clamp(1, pipeline::threads())
+    let budget = match ROOM.load(Relaxed) {
+        0 => memory_budget(),
+        room => memory_budget().min(room),
+    };
+    ((budget / each.max(1)) as usize).clamp(1, pipeline::threads())
 }
 
 pub(crate) struct SevenZ {
@@ -84,8 +94,9 @@ impl SevenZ {
     pub fn open(path: &Path, password: Option<&Password>, limits: &Limits) -> Result<SevenZ> {
         let file = Parts::open(path)?;
         let size = file.len();
-        // A tiny file must not be able to claim a gigantic file list.
-        let limit = size.saturating_mul(16).saturating_add(20 * MB).min(512 * MB);
+        // A tiny file must not be able to claim a gigantic file list. The same number limits the dictionary
+        // the list was packed with, which is 8 MB in ours.
+        let limit = size.saturating_mul(16).saturating_add(10 * MB).min(256 * MB);
         let mut reader = BufReader::new(file);
         let mut read = |p: &LibPassword| Archive::read_with_memory_limit(&mut reader, p, (limit / 1024) as usize);
         let password = password.map_or_else(LibPassword::empty, |p| LibPassword::from(p.text()));

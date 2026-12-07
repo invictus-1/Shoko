@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! LZH (LHA) reading, the old Japanese standard.
 
 use crate::extract::{EntryInfo, dos_time};

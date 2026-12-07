@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! UDF, the file system on DVDs, Blu-rays and Windows installation images.
 
 use crate::iso::{Data, Entry, Extent, MAX_DEPTH, MAX_FOLDER, SECTOR, moment, read, utf16};
@@ -74,11 +77,14 @@ pub(crate) fn read_all(image: &Parts, limits: &Limits) -> Result<Option<Vec<Entr
     let mut seen = HashSet::from([root]);
     let Some(root) = disc.file(root).filter(|f| f.kind == FOLDER) else { return Ok(None) };
     let mut entries = Vec::new();
+    let mut used = 0u64;
     let mut folders = vec![(String::new(), root, 0)];
     while let Some((path, folder, depth)) = folders.pop() {
         if depth > MAX_DEPTH || folder.size > MAX_FOLDER {
             return Err(Error::corrupt("a folder is too big or too deep"));
         }
+        used += folder.size;
+        limits.check_list(used)?;
         let mut list = Vec::new();
         let read = folder.data.reader(image).take(folder.size).read_to_end(&mut list);
         if !read.is_ok_and(|n| n as u64 == folder.size) {
@@ -107,6 +113,9 @@ pub(crate) fn read_all(image: &Parts, limits: &Limits) -> Result<Option<Vec<Entr
             };
             let mut file = disc.file(place).ok_or_else(damaged)?;
             let (is_dir, path) = (file.kind == FOLDER, format!("{path}{name}"));
+            // Many names can lead to the same file, and each gets its own copy of where that is.
+            used += (path.len() + file.data.inline.len() + size_of_val(&file.data.extents[..])) as u64;
+            limits.check_list(used)?;
             let mut entry = Entry::new(path, file.size, file.modified, is_dir, file.kind == LINK);
             if !is_dir {
                 entry.data = std::mem::take(&mut file.data);

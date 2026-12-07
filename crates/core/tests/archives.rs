@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! End-to-end tests: round trips, hostile archives, and random corruption.
 
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, encoder_options::Lzma2Options};
@@ -239,7 +242,13 @@ fn bombs_are_stopped() {
         [("b.zip", create_zip as fn(&_, &_, &_, &_) -> Result<_>), ("b.7z", create_7z), ("b.tar.zst", create_fast)]
     {
         make(&t.join(name), &[t.join("zeros")], &CreateOptions::default(), &Control::default()).unwrap();
-        assert!(matches!(x(&t.join(name), &t.join("o"), &options), Err(Error::Limit(_))), "{name}");
+        assert!(matches!(x(&t.join(name), &t.join("o"), &options), Err(Error::Bomb(_))), "{name}");
+        // Looking and checking fill nothing, and whoever knows the archive can go on.
+        list(&t.join(name), &options, &Control::default()).unwrap();
+        assert_eq!(test(&t.join(name), &options, &Control::default()).unwrap().files, 1);
+        let mut sure = options.clone();
+        sure.limits.any_ratio();
+        assert_eq!(x(&t.join(name), &t.join("sure"), &sure).unwrap().files, 1);
         assert_eq!(fs::read_dir(t.join("o")).unwrap().count(), 0, "nothing left behind");
     }
 }
@@ -743,5 +752,196 @@ fn converts_and_peeks() {
         let look = |most| peek(&t.join(name), most, &one, &Control::default()).unwrap();
         assert_eq!(look(100), (b"0123456789".to_vec(), true), "{name}");
         assert_eq!(look(4), (b"0123".to_vec(), false), "{name}");
+    }
+}
+
+fn plain_tar(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    for (name, data) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        b.append_data(&mut h, name, *data).unwrap();
+    }
+    b.into_inner().unwrap()
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    gz.write_all(data).unwrap();
+    gz.finish().unwrap()
+}
+
+#[test]
+fn the_checksum_behind_a_tar_counts() {
+    let t = Temp::new();
+    let plain = plain_tar(&[("photo.raw", &noise(300_000, 3)), ("b.txt", b"b")]);
+    let good = gzip(&plain);
+    // Nothing is compressed here, so a flipped bit only shows in the checksum.
+    let mut bad = good.clone();
+    let middle = bad.len() / 2;
+    bad[middle] ^= 0x10;
+    let cut = good.len() - 4;
+    let padded = [&good[..], &[0; 70_000]].concat();
+    let junk = [&good[..], b"junk"].concat();
+    let (one, two) = plain.split_at(1000);
+    let pieces = [gzip(one), gzip(two)].concat();
+    let cases: [(&str, &[u8], bool); 6] = [
+        ("good", &good, true),
+        ("pieces", &pieces, true),
+        ("padded", &padded, true),
+        ("bad", &bad, false),
+        ("cut", &good[..cut], false),
+        ("junk", &junk, false),
+    ];
+    for (name, data, fine) in cases {
+        let archive = t.join(&format!("{name}.tar.gz"));
+        fs::write(&archive, data).unwrap();
+        let report = test(&archive, &direct(), &Control::default()).unwrap();
+        assert_eq!((report.files, report.problems.is_empty()), (2, fine), "{name}: {:?}", report.problems);
+        // The files are kept: most of them are usually good.
+        assert_eq!(x(&archive, &t.join(name), &direct()).unwrap().files, 2);
+    }
+}
+
+#[test]
+fn sparse_files_of_new_tars_are_not_mangled() {
+    let t = Temp::new();
+    let mut b = tar::Builder::new(Vec::new());
+    b.append_pax_extensions([("GNU.sparse.major", &b"1"[..]), ("GNU.sparse.minor", b"0")]).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(3);
+    b.append_data(&mut h, "GNUSparseFile.0/disk.img", &b"1\n0"[..]).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(2);
+    b.append_data(&mut h, "ok.txt", &b"ok"[..]).unwrap();
+    fs::write(t.join("s.tar"), b.into_inner().unwrap()).unwrap();
+    let report = x(&t.join("s.tar"), &t.join("o"), &direct()).unwrap();
+    assert_eq!((report.files, report.problems.len()), (1, 1), "{:?}", report.problems);
+    assert_eq!(tree(&t.join("o")), [("ok.txt".to_owned(), Some(b"ok".to_vec()))]);
+}
+
+#[test]
+fn endless_names_are_refused() {
+    let t = Temp::new();
+    let name = "a".repeat(3_900_000);
+    let mut h = tar::Header::new_gnu();
+    h.set_size(0);
+    let mut b = tar::Builder::new(Vec::new());
+    b.append_data(&mut h, &name, &b""[..]).unwrap();
+    let one = b.into_inner().unwrap();
+    let one = zstd::bulk::compress(&one[..one.len() - 1024], 1).unwrap();
+    fs::write(t.join("n.tar.zst"), one.repeat(300)).unwrap();
+    assert!(matches!(list(&t.join("n.tar.zst"), &direct(), &Control::default()), Err(Error::Limit(_))));
+}
+
+#[test]
+fn one_file_of_many_blocks_comes_out() {
+    let t = Temp::new();
+    let files = t.join("files");
+    fs::create_dir(&files).unwrap();
+    // Big ones share their last block with the start of the next.
+    for (i, name) in ["a.bin", "b.txt", "c.bin", "d.txt", "e.bin"].into_iter().enumerate() {
+        fs::write(files.join(name), noise(if i % 2 == 0 { 9_500_000 } else { 100 }, i as u64 + 1)).unwrap();
+    }
+    create_fast(&t.join("a.tar.zst"), std::slice::from_ref(&files), &Default::default(), &Control::default()).unwrap();
+    for name in ["a.bin", "b.txt", "c.bin", "d.txt", "e.bin"] {
+        let selection = Some(Selection { names: [format!("files/{name}")].into(), skip: 1 });
+        let report =
+            x(&t.join("a.tar.zst"), &t.join(name), &ExtractOptions { selection, ..direct() }).expect("finishes");
+        assert_eq!((report.files, report.problems.len()), (1, 0));
+        assert_eq!(fs::read(t.join(name).join(name)).unwrap(), fs::read(files.join(name)).unwrap());
+    }
+}
+
+#[test]
+fn changes_at_once_all_count() {
+    let t = Temp::new();
+    fs::write(t.join("first.txt"), "first").unwrap();
+    let makers: [(&str, Make); 3] = [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast)];
+    for (name, make) in makers {
+        let archive = t.join(name);
+        make(&archive, &[t.join("first.txt")], &Default::default(), &Control::default()).unwrap();
+        std::thread::scope(|s| {
+            for i in 0..6 {
+                let file = t.join(&format!("{i}.txt"));
+                fs::write(&file, "more").unwrap();
+                let archive = &archive;
+                s.spawn(move || {
+                    let add = Change { add: vec![file], ..Default::default() };
+                    edit(archive, &add, &direct(), &Control::default()).unwrap()
+                });
+            }
+        });
+        assert_eq!(list(&archive, &direct(), &Control::default()).unwrap().entries.len(), 7, "{name}");
+    }
+}
+
+#[test]
+fn locked_archives_without_contents_stay_locked() {
+    let t = Temp::new();
+    fs::create_dir_all(t.join("folder/inside")).unwrap();
+    fs::write(t.join("folder/empty.txt"), "").unwrap();
+    let options = ExtractOptions { password: Password::new("pw"), ..direct() };
+    let create = CreateOptions { password: options.password.clone(), ..Default::default() };
+    create_7z(&t.join("a.7z"), &[t.join("folder")], &create, &Control::default()).unwrap();
+    let locked = |p: &str| matches!(list(&t.join(p), &direct(), &Control::default()), Err(Error::Password { .. }));
+    assert!(locked("a.7z"));
+    let change = Change { new_folder: Some("new".into()), ..Default::default() };
+    edit(&t.join("a.7z"), &change, &options, &Control::default()).unwrap();
+    assert!(locked("a.7z"));
+    convert(&t.join("a.7z"), &t.join("b.7z"), create_7z, Default::default(), &options, &Control::default()).unwrap();
+    assert!(locked("b.7z"));
+}
+
+#[test]
+fn converts_to_parts_and_misses_nothing() {
+    let t = Temp::new();
+    fs::write(t.join("noise.bin"), noise(350_000, 4)).unwrap();
+    create_zip(&t.join("a.zip"), &[t.join("noise.bin")], &Default::default(), &Control::default()).unwrap();
+    let create = CreateOptions { split: Some(100_000), ..Default::default() };
+    let go = || convert(&t.join("a.zip"), &t.join("b.7z"), create_7z, create.clone(), &direct(), &Control::default());
+    let made = go().unwrap();
+    assert_eq!((&made.output, made.parts), (&t.join("b.7z.001"), 4));
+    x(&made.output, &t.join("out"), &direct()).unwrap();
+    assert_eq!(fs::read(t.join("out/noise.bin")).unwrap(), fs::read(t.join("noise.bin")).unwrap());
+    assert!(go().is_err(), "must not replace a part");
+
+    // A name that is not there is a mistake, not a change.
+    let remove = Change { remove: ["nose.bin".to_owned()].into(), ..Default::default() };
+    assert!(edit(&t.join("a.zip"), &remove, &direct(), &Control::default()).is_err());
+    let rename = Change { rename: Some(("nose.bin".into(), "x.bin".into())), ..Default::default() };
+    assert!(edit(&t.join("a.zip"), &rename, &direct(), &Control::default()).is_err());
+}
+
+#[test]
+fn own_folders_follow_the_conflict_rule() {
+    let t = Temp::new();
+    fs::create_dir_all(t.join("in/docs/deep")).unwrap();
+    for name in ["in/docs/a.txt", "in/docs/deep/b.txt", "in/docs/new.txt", "in/docs/a.zip"] {
+        fs::write(t.join(name), "new").unwrap();
+    }
+    for (rule, kept) in [(Conflict::Skip, "old"), (Conflict::Overwrite, "new")] {
+        let out = t.join(&format!("{rule:?}"));
+        fs::create_dir_all(out.join("docs/deep")).unwrap();
+        for name in ["docs/a.txt", "docs/deep/b.txt", "docs/mine.txt"] {
+            fs::write(out.join(name), "old").unwrap();
+        }
+        // The archive itself is in the way of one of its files.
+        let archive = out.join("docs/a.zip");
+        create_zip(&archive, &[t.join("in/docs")], &Default::default(), &Control::default()).unwrap();
+        let before = fs::read(&archive).unwrap();
+        let report = x(&archive, &out, &ExtractOptions { conflict: rule, ..Default::default() }).unwrap();
+        assert_eq!((report.output, report.problems.len()), (out.join("docs"), 0));
+        assert_eq!(fs::read(&archive).unwrap(), before, "never replaces itself");
+        let read = |name: &str| fs::read_to_string(out.join("docs").join(name)).unwrap();
+        assert_eq!([read("a.txt"), read("deep/b.txt")], [kept, kept]);
+        assert_eq!([read("mine.txt"), read("new.txt")], ["old", "new"]);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "no leftovers");
+
+        // The same without a folder of its own.
+        let direct = ExtractOptions { conflict: rule, ..direct() };
+        x(&archive, &out, &direct).unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), before, "never replaces itself");
     }
 }

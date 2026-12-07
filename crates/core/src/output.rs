@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The only code that creates files during extraction.
 
 use crate::platform::write_web_mark;
@@ -82,6 +85,8 @@ pub(crate) struct Output<'a> {
     claimed: Mutex<HashMap<String, u32>>,
     /// Where each file went, for formats that store equal files only once.
     places: Mutex<Option<HashMap<String, PathBuf>>>,
+    /// The archive itself, in lowercase.
+    protected: HashSet<String>,
     problems: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
 }
@@ -118,9 +123,15 @@ impl<'a> Output<'a> {
             dirs: Mutex::default(),
             claimed: Mutex::default(),
             places: Mutex::default(),
+            protected: HashSet::new(),
             problems: Mutex::default(),
             notes: Mutex::default(),
         })
+    }
+
+    /// Files that are never replaced.
+    pub fn protect(&mut self, files: HashSet<String>) {
+        self.protected = files;
     }
 
     /// Keeps up to `most` bytes of what is selected, then stops the job.
@@ -261,6 +272,10 @@ impl<'a> Output<'a> {
         }
     }
 
+    fn is_protected(&self, target: &Path) -> bool {
+        !self.protected.is_empty() && self.protected.contains(&target.to_string_lossy().to_lowercase())
+    }
+
     /// Opens a new file for an entry. `Ok(None)` means the user's conflict rule skipped it.
     pub fn create(&self, path: &SafePath) -> Result<Option<OutFile<'_>>> {
         self.control.check()?;
@@ -283,7 +298,7 @@ impl<'a> Output<'a> {
                         self.note(format!("{} already exists, skipped", printable(name)));
                         return Ok(None);
                     }
-                    Conflict::Overwrite if !target.is_dir() => {
+                    Conflict::Overwrite if !target.is_dir() && !self.is_protected(&target) => {
                         // Write beside it and swap at the end, so a bad archive cannot destroy the original.
                         let (temp, file) = self.create_temp(&dir, name)?;
                         break wrap(Some(file), temp, Some(target));
@@ -341,14 +356,21 @@ impl<'a> Output<'a> {
         self.control.check()?;
         self.control.bytes_done.fetch_add(n as u64, Relaxed);
         let total = self.produced.fetch_add(n as u64, Relaxed) + n as u64;
-        self.limits.check_bytes(total + self.skipped.load(Relaxed), self.archive_size)
+        self.check_total(total + self.skipped.load(Relaxed))
+    }
+
+    fn check_total(&self, total: u64) -> Result<()> {
+        match self.root {
+            Some(_) => self.limits.check_ratio(total, self.archive_size),
+            None => self.limits.check_bytes(total),
+        }
     }
 
     /// Counts data that had to be unpacked only to reach what comes after it.
     pub fn skip(&self, n: usize) -> Result<()> {
         self.control.check()?;
         let total = self.skipped.fetch_add(n as u64, Relaxed) + n as u64;
-        self.limits.check_bytes(total + self.produced.load(Relaxed), self.archive_size)
+        self.check_total(total + self.produced.load(Relaxed))
     }
 
     pub fn into_report(self) -> Report {

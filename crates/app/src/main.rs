@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Shoko's window.
 //!
 //!     Shoko [archive]              browse
+//!     Shoko --settings             the settings page
 //!     Shoko --extract-here A...    unpack beside the archive
 //!     Shoko --extract A            ask where
 //!     Shoko --convert A...         pack again as 7z, beside the archive
@@ -56,6 +60,7 @@ fn main() -> eframe::Result {
         }
         Some("test") => job(Task::Test { archives: args, options: Default::default() }),
         Some("add") => app::Start::AskCreate(args),
+        Some("settings") => app::Start::Settings,
         Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
         verb => match verb.and_then(Pack::from_verb) {
             Some(pack) => {
@@ -69,6 +74,7 @@ fn main() -> eframe::Result {
     if let app::Start::Job(job) = &start
         && !matches!(job.task, Task::Test { .. } | Task::Convert { .. })
         && job.finishes_cleanly_within(PATIENCE)
+        && job.outcome().is_some_and(|o| o.notes.is_empty())
     {
         app::reveal(&settings, &job.task, &job.outcome().unwrap_or_default());
         return Ok(());
@@ -91,5 +97,20 @@ fn main() -> eframe::Result {
         .with_drag_and_drop(true)
         .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    eframe::run_native("Shoko", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start, settings, small)))))
+    let ending = match &start {
+        app::Start::Job(job) => Some(job.ending()),
+        _ => None,
+    };
+    let app = move |cc: &eframe::CreationContext| app::App::new(cc, start, settings, small);
+    let result = eframe::run_native("Shoko", options, Box::new(|cc| Ok(Box::new(app(cc)))));
+    if let Err(e) = &result {
+        // Work that was already going on gets finished.
+        let done = ending.map(|wait| wait());
+        let done = done.map(|o| [vec![o.title], o.problems, o.notes].concat().join("\n")).unwrap_or_default();
+        let why = "Shoko can't open its window, because this PC's graphics driver has no OpenGL 2. Installing the \
+                   driver from the maker of the graphics card usually helps.";
+        let text = format!("{done}\n\n{why}\n\n({e})");
+        rfd::MessageDialog::new().set_title("Shoko").set_description(text.trim()).show();
+    }
+    result
 }

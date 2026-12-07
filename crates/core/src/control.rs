@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 use crate::{Error, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
@@ -43,12 +46,15 @@ impl Control {
     }
 }
 
+/// Most memory a file list may take. Two million ordinary files stay below it.
+const MAX_LIST: u64 = 1 << 30;
+
 /// Zip-bomb protection. Enforced on bytes actually produced, never on sizes the archive claims.
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub max_entries: u64,
     pub max_total_bytes: u64,
-    /// Largest allowed unpacked:packed ratio, only applied past `ratio_floor` bytes of output.
+    /// Largest allowed unpacked:packed ratio, only applied past `ratio_floor` bytes written to disk.
     pub max_ratio: u64,
     pub ratio_floor: u64,
 }
@@ -60,19 +66,31 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// For someone who knows the archive.
+    pub fn any_ratio(&mut self) {
+        self.max_ratio = u64::MAX;
+    }
+    /// `bytes` is what the file list takes so far. Names can repeat their folders' names endlessly.
+    pub(crate) fn check_list(&self, bytes: u64) -> Result<()> {
+        if bytes > MAX_LIST { Err(Error::Limit("the file list is too big".into())) } else { Ok(()) }
+    }
     pub(crate) fn check_entries(&self, count: u64) -> Result<()> {
         if count > self.max_entries {
             return Err(Error::Limit(format!("more than {} entries", self.max_entries)));
         }
         Ok(())
     }
-    pub(crate) fn check_bytes(&self, produced: u64, archive_size: u64) -> Result<()> {
+    pub(crate) fn check_bytes(&self, produced: u64) -> Result<()> {
         if produced > self.max_total_bytes {
             return Err(Error::Limit(format!("unpacks to more than {} bytes", self.max_total_bytes)));
         }
-        if produced > self.ratio_floor && produced / self.max_ratio > archive_size {
-            return Err(Error::Limit(format!("unpacks to over {}x its size (possible zip bomb)", self.max_ratio)));
-        }
         Ok(())
+    }
+    /// Only for what ends up on a disk. Looking at an archive or checking it fills nothing.
+    pub(crate) fn check_ratio(&self, produced: u64, archive_size: u64) -> Result<()> {
+        if produced > self.ratio_floor && produced / self.max_ratio > archive_size {
+            return Err(Error::Bomb(self.max_ratio));
+        }
+        self.check_bytes(produced)
     }
 }

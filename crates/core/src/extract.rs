@@ -1,9 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 use crate::names::NameEncoding;
 use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
 use crate::sanitize::sanitize;
 use crate::secret::Password;
+use crate::tidy::Unfinished;
 use crate::{Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, rar::Rar, sevenz::SevenZ, zip::Zip};
 use crate::{platform, tarball};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -92,7 +97,7 @@ pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
             Some((_, index)) => (true, index.items.iter().map(EntryInfo::from).collect()),
             None => {
                 let stream = tarball::open_stream(archive, c)?;
-                (false, tarball::list_stream(stream, options.encoding, limits, control, size_of(archive)?)?)
+                (false, tarball::list_stream(stream, options.encoding, limits, control)?)
             }
         },
         Format::Single(_) => {
@@ -129,9 +134,11 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     // Unpack into a private folder first, then look at what came out. This works for every
     // format without reading the archive twice, and a cancelled job leaves nothing behind.
     let work = make_dir(into, &format!(".unpacking-{}", std::process::id()))?;
+    let _note = Unfinished::new(&work);
     match unpack(archive, format, Some(&work), options, control) {
         Ok(mut report) => {
-            report.output = settle(&work, into, &Format::stem(archive))?;
+            let keep = (options.conflict != Conflict::Rename).then(|| own_files(archive));
+            report.output = settle(&work, into, &Format::stem(archive), options.conflict, keep, &mut report)?;
             Ok(report)
         }
         Err(e) => {
@@ -141,6 +148,11 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     }
 }
 
+/// The "downloaded" marker. One part that has it is enough.
+pub(crate) fn web_mark(archive: &Path) -> Option<Vec<u8>> {
+    Format::all_parts(archive).iter().find_map(|p| platform::read_web_mark(p))
+}
+
 fn unpack(
     archive: &Path,
     format: Format,
@@ -148,8 +160,9 @@ fn unpack(
     options: &ExtractOptions,
     control: &Control,
 ) -> Result<Report> {
-    let mark = into.and_then(|_| platform::read_web_mark(archive));
-    let out = Output::new(into, mark, options, control, size_of(archive)?)?;
+    let mark = into.and_then(|_| web_mark(archive));
+    let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
+    out.protect(own_files(archive));
     read_into(&out, archive, format, options)?;
     Ok(out.into_report())
 }
@@ -211,19 +224,93 @@ pub(crate) fn make_dir(parent: &Path, name: &str) -> Result<PathBuf> {
     Err(Error::Unsupported(format!("too many folders named {name}")))
 }
 
-/// Moves the unpacked result to its final place and returns that place.
-fn settle(work: &Path, into: &Path, stem: &str) -> Result<PathBuf> {
+/// The archive's own files, as Windows would compare them. Unpacking never replaces those.
+fn own_files(archive: &Path) -> HashSet<String> {
+    let parts = Format::all_parts(archive);
+    parts.iter().filter_map(|p| fs::canonicalize(p).ok()).map(|p| p.to_string_lossy().to_lowercase()).collect()
+}
+
+/// Moves the unpacked result to its final place and returns that place. With `keep`, it joins a folder
+/// that is already there.
+fn settle(
+    work: &Path,
+    into: &Path,
+    stem: &str,
+    conflict: Conflict,
+    keep: Option<HashSet<String>>,
+    report: &mut Report,
+) -> Result<PathBuf> {
     let found: Vec<_> = fs::read_dir(work).map_err(|e| Error::io(work, e))?.take(2).collect();
     if let [Ok(only)] = found.as_slice()
         && only.file_type().is_ok_and(|t| t.is_dir())
         && let Some(name) = only.file_name().to_str()
     {
-        let moved = move_dir(&only.path(), into, name)?;
+        let moved = place(&only.path(), into, name, conflict, keep, report);
         let _ = fs::remove_dir(work);
-        return Ok(moved);
+        return moved;
     }
     let name = sanitize(stem).map_or_else(|_| "archive".into(), |p| p.to_string());
-    move_dir(work, into, &name)
+    place(work, into, &name, conflict, keep, report)
+}
+
+fn place(
+    from: &Path,
+    into: &Path,
+    name: &str,
+    conflict: Conflict,
+    keep: Option<HashSet<String>>,
+    report: &mut Report,
+) -> Result<PathBuf> {
+    let target = into.join(name);
+    let is_dir = fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir());
+    let (Some(keep), true) = (keep, is_dir) else { return move_dir(from, into, name) };
+    // Full paths have no length limit on Windows.
+    let full = |p: &Path| fs::canonicalize(p).map_err(|e| Error::io(p, e));
+    merge(&full(from)?, &full(&target)?, conflict, &keep, report)?;
+    let _ = fs::remove_dir_all(from);
+    Ok(target)
+}
+
+/// Moves everything into a folder that exists, skipping or replacing files that are there.
+fn merge(from: &Path, to: &Path, conflict: Conflict, keep: &HashSet<String>, report: &mut Report) -> Result<()> {
+    for item in fs::read_dir(from).map_err(|e| Error::io(from, e))?.flatten() {
+        let (item, mut target) = (item.path(), to.join(item.file_name()));
+        let name = item.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if let Ok(there) = fs::symlink_metadata(&target) {
+            let (folder, file) = (item.is_dir(), there.is_file());
+            if folder && there.is_dir() {
+                merge(&item, &target, conflict, keep, report)?;
+                continue;
+            }
+            if conflict == Conflict::Skip {
+                report.notes.push(format!("{name} already exists, skipped"));
+                report.files = report.files.saturating_sub(u64::from(!folder));
+                continue;
+            }
+            // A link, the archive itself, or a folder in the place of a file: nothing to replace.
+            if folder || !file || keep.contains(&target.to_string_lossy().to_lowercase()) {
+                let free = (2..100_000).map(|n| to.join(numbered(&name, n)));
+                let free = free.into_iter().find(|p| fs::symlink_metadata(p).is_err());
+                target = free.ok_or_else(|| Error::Unsupported(format!("too many files named {name}")))?;
+                let saved = target.file_name().unwrap_or_default().to_string_lossy();
+                report.notes.push(format!("{name} already exists, saved as {saved}"));
+            }
+        }
+        // Antivirus or Explorer may still be looking at the new files for a moment.
+        let mut moved = fs::rename(&item, &target);
+        for _ in 0..20 {
+            if moved.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            moved = fs::rename(&item, &target);
+        }
+        if let Err(e) = moved {
+            report.problems.push(format!("{name}: {e}"));
+            report.files = report.files.saturating_sub(1);
+        }
+    }
+    Ok(())
 }
 
 fn move_dir(from: &Path, into: &Path, name: &str) -> Result<PathBuf> {

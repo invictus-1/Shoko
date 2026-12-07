@@ -1,12 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Changing an archive. A complete new one is written beside it and only then takes its place, so
 //! a failure at any point leaves the original as it was.
 
-use crate::extract::make_dir;
+use crate::extract::{make_dir, web_mark};
 use crate::parts::Parts;
 use crate::sanitize::sanitize;
+use crate::tidy::{Unfinished, turn};
 use crate::zip::{Entry, Zip};
 use crate::{Control, CreateOptions, CreateReport, Destination, Error, ExtractOptions, Format, Password, Result};
-use crate::{create_7z, create_fast, create_zip, extract, list, names, platform, tarball};
+use crate::{create_7z, create_fast, create_zip, extract, list, names, parts, platform, tarball};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -82,7 +86,26 @@ impl Change {
 }
 
 /// Deleted with everything in it when the work ends, however it ends.
-struct Workplace(PathBuf);
+struct Workplace(PathBuf, #[allow(dead_code)] Unfinished);
+
+impl Workplace {
+    fn new(dir: &Path, what: &str) -> Result<Workplace> {
+        let path = make_dir(dir, &format!(".{what}-{}", std::process::id()))?;
+        let note = Unfinished::new(&path);
+        Ok(Workplace(path, note))
+    }
+}
+
+/// Changes when somebody else writes to the file.
+fn stamp(path: &Path) -> Result<(u64, Option<std::time::SystemTime>)> {
+    fs::metadata(path).map(|m| (m.len(), m.modified().ok())).map_err(|e| Error::io(path, e))
+}
+
+/// Windows may keep new data in memory for a while. A power cut must not find the old archive gone
+/// and the new one not yet written.
+fn flush(path: &Path) -> Result<()> {
+    File::options().write(true).open(path).and_then(|f| f.sync_all()).map_err(|e| Error::io(path, e))
+}
 
 impl Drop for Workplace {
     fn drop(&mut self) {
@@ -106,8 +129,11 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         "" => String::new(),
         f => sanitize(f).map_err(|_| Error::Unsupported("that folder name".into()))?.components().join("/"),
     };
+    // Two changes at once would both start from the same archive, and the first would be lost.
+    let _turn = turn(&real, control)?;
+    let before = stamp(&real)?;
     let dir = real.parent().ok_or_else(|| Error::Unsupported("invalid archive name".into()))?;
-    let work = Workplace(make_dir(dir, &format!(".changing-{}", std::process::id()))?);
+    let work = Workplace::new(dir, "changing")?;
     let output = work.0.join(real.file_name().unwrap_or_default());
     let mut change = change.clone();
     if let Some(name) = &change.new_folder {
@@ -130,7 +156,12 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
     if let Some(mark) = platform::read_web_mark(&real) {
         platform::write_web_mark(&output, &mark).map_err(|e| Error::io(archive, e))?;
     }
+    flush(&output)?;
     control.check()?;
+    if stamp(&real)? != before {
+        let why = "another program changed it in the meantime, so Shoko left it alone";
+        return Err(Error::io(archive, std::io::Error::other(why)));
+    }
     fs::rename(&output, &real).map_err(|e| Error::io(archive, e))?;
     Ok(CreateReport { output: archive.to_owned(), ..report })
 }
@@ -198,7 +229,10 @@ fn unpack_for(
     control: &Control,
 ) -> Result<(CreateOptions, Vec<String>)> {
     let entries = list(archive, options, control)?.entries;
-    if entries.iter().any(|e| e.encrypted) {
+    // A 7z with only folders or empty files has nothing to encrypt but its list.
+    let open = ExtractOptions { password: None, ..options.clone() };
+    let locked = |e| matches!(e, Error::Password { .. });
+    if entries.iter().any(|e| e.encrypted) || list(archive, &open, control).is_err_and(locked) {
         create.password = Some(options.password.clone().ok_or(Error::Password { wrong: false })?);
     }
     let base = make_dir(work, "contents")?;
@@ -227,17 +261,31 @@ pub fn convert(
 ) -> Result<CreateReport> {
     let archive = &Format::first_part(archive);
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let work = Workplace(make_dir(dir, &format!(".converting-{}", std::process::id()))?);
+    let work = Workplace::new(dir, "converting")?;
     let (create, notes) = unpack_for(archive, &work.0, create, options, control)?;
     let made = make(&work.0.join(output.file_name().unwrap_or_default()), &[], &create, control)?;
-    if let Some(mark) = platform::read_web_mark(archive) {
-        platform::write_web_mark(&made.output, &mark).map_err(|e| Error::io(output, e))?;
+    // One file, or all the parts of it.
+    let parts = parts::pieces(&made.output)?;
+    let place = |p: &PathBuf| dir.join(p.file_name().unwrap_or_default());
+    let name = output.file_name().unwrap_or_default().to_string_lossy();
+    let taken = parts.iter().map(place).find(|p| fs::symlink_metadata(p).is_ok());
+    if let Some(taken) = taken.or_else(|| (parts.len() > 1 && parts::taken(dir, &name)).then(|| output.to_owned())) {
+        return Err(Error::io(&taken, std::io::ErrorKind::AlreadyExists.into()));
     }
-    if fs::symlink_metadata(output).is_ok() {
-        return Err(Error::io(output, std::io::ErrorKind::AlreadyExists.into()));
+    let mark = web_mark(archive);
+    for part in &parts {
+        if let Some(mark) = &mark {
+            platform::write_web_mark(part, mark).map_err(|e| Error::io(output, e))?;
+        }
+        flush(part)?;
     }
-    fs::rename(&made.output, output).map_err(|e| Error::io(output, e))?;
-    Ok(CreateReport { output: output.to_owned(), notes, ..made })
+    for (done, part) in parts.iter().enumerate() {
+        if let Err(e) = fs::rename(part, place(part)) {
+            parts[..done].iter().for_each(|p| drop(fs::remove_file(place(p))));
+            return Err(Error::io(&place(part), e));
+        }
+    }
+    Ok(CreateReport { output: place(&made.output), notes, ..made })
 }
 
 /// Copies the packed data of every entry that stays as it is, so nothing is unpacked or recompressed.
@@ -273,6 +321,14 @@ fn edit_zip(
     // A name the list shows twice does not say which one is meant.
     let from = change.rename.as_ref().map(|r| &r.0);
     let gone: HashSet<String> = change.remove.iter().chain(from).map(|n| n.to_lowercase()).collect();
+    let mut there = HashSet::new();
+    for name in old.entries.iter().filter_map(|e| key(&e.info.name)) {
+        there.extend(name.match_indices('/').map(|(i, _)| name[..i].to_owned()));
+        there.insert(name);
+    }
+    if let Some(name) = gone.iter().find(|n| !there.contains(*n)) {
+        return Err(Error::Unsupported(format!("changing {name}, it is not in the archive")));
+    }
     let mut seen = HashSet::new();
     if let Some(name) = files(&old).into_iter().find(|n| gone.contains(n) && !seen.insert(n.clone())) {
         return Err(Error::Unsupported(format!("changing {name}, the archive has it twice")));

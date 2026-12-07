@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Archive creation. Big files are cut into pieces and small ones grouped, so both use all cores.
 
 use crate::index::{self, Item};
@@ -5,6 +8,7 @@ use crate::output::{create_numbered, printable};
 use crate::parts;
 use crate::platform::read_exact_at;
 use crate::secret::{AES_FIELD, Password, Seal};
+use crate::tidy::Unfinished;
 use crate::{Control, Error, Result, pipeline};
 use flate2::{Compress, Compression, FlushCompress, Status};
 use rawzip::extra_fields::ExtraFieldId;
@@ -248,9 +252,16 @@ fn looks_compressible(file: &File, size: u64) -> bool {
 }
 
 fn read_small(source: &Source, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    /// Small files can grow after they were counted, but this one goes into memory.
+    const MOST: u64 = 64 << 20;
     buf.clear();
     if !source.is_dir {
-        File::open(&source.path)?.read_to_end(buf)?;
+        let most = source.size.max(MOST);
+        File::open(&source.path)?.take(most + 1).read_to_end(buf)?;
+        if buf.len() as u64 > most {
+            buf.clear();
+            return Err(io::Error::other("it grew too much while it was being packed"));
+        }
     }
     Ok(())
 }
@@ -262,6 +273,7 @@ struct Sink<'a> {
     name: &'a str,
     part: u64,
     files: Vec<(PathBuf, File)>,
+    notes: Vec<Unfinished>,
     at: u64,
     len: u64,
 }
@@ -269,7 +281,16 @@ struct Sink<'a> {
 impl<'a> Sink<'a> {
     fn new(dir: &'a Path, name: &'a str, split: Option<u64>) -> Result<Sink<'a>> {
         let part = split.map_or(u64::MAX, |s| s.max(64 << 10));
-        Ok(Sink { dir, name, part, files: vec![create_numbered(dir, &format!("{name}.partial"))?], at: 0, len: 0 })
+        let mut sink = Sink { dir, name, part, files: Vec::new(), notes: Vec::new(), at: 0, len: 0 };
+        sink.add_part()?;
+        Ok(sink)
+    }
+
+    fn add_part(&mut self) -> Result<()> {
+        let made = create_numbered(self.dir, &format!("{}.partial", self.name))?;
+        self.notes.push(Unfinished::new(&made.0));
+        self.files.push(made);
+        Ok(())
     }
 
     /// Gives every part its real name and returns the first.
@@ -303,7 +324,7 @@ impl Write for Sink<'_> {
             if self.files.len() >= parts::MOST as usize {
                 return Err(io::Error::other("too many parts, choose a bigger size"));
             }
-            self.files.push(create_numbered(self.dir, &format!("{}.partial", self.name)).map_err(io::Error::other)?);
+            self.add_part().map_err(io::Error::other)?;
         }
         let room = (self.part - offset).min(data.len() as u64) as usize;
         let file = &mut self.files[i as usize].1;

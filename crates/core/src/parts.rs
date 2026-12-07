@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Archives cut into pieces. `photos.7z.001`, `photos.7z.002` and so on read as if they were one file.
 
 use crate::platform::read_at;

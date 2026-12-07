@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Looks for a newer Shoko on GitHub and fetches its setup. Windows' own curl does the talking, so
-//! there is no network code in Shoko. A download only runs if it matches the SHA-256 GitHub gives.
+//! there is no network code in Shoko. A download only runs if it matches the SHA-256 GitHub gives and
+//! carries the suite's signature for exactly that version.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,6 +13,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "invictus-1/Shoko";
 const SETUP: &str = "Shoko-Setup.exe";
+pub const HOME: &str = "https://github.com/invictus-1/Shoko";
+/// The suite's signing key, the public half. Seikatsu checks with the same one.
+const KEY: &str = "RWTvWn+I0H+4jU0AK8kQllyIqMUQRXg/QL2jwxh4LCdH7JDIxERoRXyL";
 /// Twice a day.
 const EVERY: u64 = 12 * 3600;
 /// How often an open window sees whether a check is due. Also the wait after a failed one.
@@ -235,7 +242,41 @@ fn fetch_into(release: &Release, file: &Path) -> Result<(), String> {
     if sums.sha256 != release.sha256 {
         return Err("The download was damaged, so Shoko threw it away.".into());
     }
-    Ok(())
+    let mut command = curl(&format!("{}.sig", release.url(REPO)), 30);
+    let out = command.args(["--fail", "--max-filesize", "4000"]).output();
+    let sig =
+        out.ok().filter(|o| o.status.success()).ok_or("The update's signature couldn't be fetched. Try again.")?;
+    let setup = std::fs::read(file).map_err(|e| format!("The update couldn't be read ({e})."))?;
+    match genuine(&setup, &sig.stdout, &release.version) {
+        true => Ok(()),
+        false => Err("The update isn't signed by Shoko's maker, so Shoko threw it away.".into()),
+    }
+}
+
+/// Signed with the suite's key, and for this version: an old setup can't pose as a new one.
+fn genuine(setup: &[u8], sig: &[u8], version: &str) -> bool {
+    let check = || {
+        let sig = String::from_utf8(base64(sig)?).ok()?;
+        let sig = minisign_verify::Signature::decode(&sig).ok()?;
+        minisign_verify::PublicKey::from_base64(KEY).ok()?.verify(setup, &sig, false).ok()?;
+        let name = format!("Shoko-Setup-{version}.exe");
+        sig.trusted_comment().split('\t').any(|p| p.trim().strip_prefix("file:") == Some(&name)).then_some(())
+    };
+    check().is_some()
+}
+
+fn base64(text: &[u8]) -> Option<Vec<u8>> {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut bits, mut have) = (Vec::new(), 0u32, 0);
+    for c in text.trim_ascii().iter().filter(|&&c| c != b'=') {
+        bits = bits << 6 | LETTERS.iter().position(|l| l == c)? as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -252,6 +293,25 @@ mod tests {
         };
         let (other, setup) = (asset("Other.exe", 7, 'b'), asset(SETUP, 9, 'A'));
         format!(r#"{{"url":"x","tag_name": "{tag}","assets":[{other},{setup}],"body":"{notes}"}}"#)
+    }
+
+    /// The setup build-support/make-setup.ps1 just made is one Shoko would accept. The build runs this.
+    #[test]
+    #[ignore]
+    fn own_setup() {
+        let setup = std::fs::read("../../dist/Shoko-Setup.exe").unwrap();
+        let sig = std::fs::read("../../dist/Shoko-Setup.exe.sig").unwrap();
+        assert!(genuine(&setup, &sig, VERSION));
+        assert!(!genuine(&setup, &sig, "99.0.0"), "another version");
+        assert!(!genuine(&setup[1..], &sig, VERSION), "another file");
+    }
+
+    #[test]
+    fn unsigned_updates_are_refused() {
+        assert!(!genuine(b"setup", b"", VERSION) && !genuine(b"setup", b"bm90IGEgc2lnbmF0dXJl", VERSION));
+        assert_eq!(base64(b"U2hva28=\n").unwrap(), b"Shoko");
+        assert_eq!(base64(b"no!"), None);
+        assert!(minisign_verify::PublicKey::from_base64(KEY).is_ok());
     }
 
     #[test]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The setup window: paper flies into the chest, the drawers close, and it gets its seal.
 
 use crate::install::{self, EXE, Installed, Options, Places, Shared};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! What the user chose, kept as plain text in settings.txt, and the page to change it.
 
 use crate::jobs;
@@ -65,6 +68,25 @@ impl Settings {
     pub fn save(&self) -> bool {
         let Some(file) = file() else { return false };
         std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(&file, self.text())).is_ok()
+    }
+
+    /// What changed since `before`, and for the rest what `now` says.
+    pub fn over(self, before: &Settings, now: Settings) -> Settings {
+        fn pick<T: PartialEq>(new: T, before: &T, now: T) -> T {
+            if new == *before { now } else { new }
+        }
+        Settings {
+            theme: pick(self.theme, &before.theme, now.theme),
+            tidy: pick(self.tidy, &before.tidy, now.tidy),
+            reveal: pick(self.reveal, &before.reveal, now.reveal),
+            bin: pick(self.bin, &before.bin, now.bin),
+            pack: pick(self.pack, &before.pack, now.pack),
+            level: pick(self.level, &before.level, now.level),
+            recent: pick(self.recent, &before.recent, now.recent),
+            updates: pick(self.updates, &before.updates, now.updates),
+            checked: pick(self.checked, &before.checked, now.checked),
+            skip: pick(self.skip, &before.skip, now.skip),
+        }
     }
 
     /// Anything missing or unreadable keeps its default.
@@ -196,6 +218,10 @@ impl Page<'_> {
         }
         let p = self.ui.painter();
         p.rect_filled(r, 10.0, t.bg);
+        if which.is_some() {
+            // Above the words.
+            scene_as(p, r.shrink(2.0).with_max_y(r.bottom() - 46.0), t, 1.0, SETTLED, 0.26);
+        }
         if which.is_none()
             && let Some(light) = THEMES.iter().find(|t| !t.dark)
         {
@@ -266,6 +292,13 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
             {
                 let _ = std::process::Command::new(setup).arg("--change").spawn();
             }
+
+            p.title("About");
+            if p.button("Shoko is free, made by invictus-1", "Official page", Kind::Plain, true) {
+                shoko_shell::open(updates::HOME);
+            }
+            p.about("If you paid someone for it, the money didn't go to the people who made it.");
+            p.about("Free software under the GPLv3 with additional terms. It comes without any warranty.");
             p.row(32.0);
         });
     });
@@ -303,6 +336,14 @@ fn update_rows(p: &mut Page, updates: &mut Updates) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_windows_keep_each_others_choices() {
+        let before = Settings::default();
+        let other = Settings { bin: true, ..before.clone() };
+        let mine = Settings { level: 2, ..before.clone() }.over(&before, other);
+        assert_eq!(mine, Settings { bin: true, level: 2, ..before });
+    }
 
     #[test]
     fn settings_survive_saving_and_nonsense() {

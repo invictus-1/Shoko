@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! RAR reading, single files and sets of volumes. The library unpacks; everything it produces goes
 //! through `Output` like any other format, and the library itself never gets to write a file.
 

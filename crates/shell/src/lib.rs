@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Hands files to other programs by dragging or copying, sends them to the Recycle Bin, and opens web
 //! and settings pages. Also asks Windows how much memory is free. Like `setup/src/win.rs`, this file may make Windows calls that Rust cannot
 //! check. It only ever passes on names of files that already exist.
@@ -12,6 +15,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject,
+};
+use windows::Win32::System::Console::{
+    ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
 };
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropSource, IDropSource_Impl, OleFlushClipboard,
@@ -47,6 +53,19 @@ pub fn free_memory() -> u64 {
     // SAFETY: Windows fills in `status`, whose size is set as it asks.
     let asked = unsafe { GlobalMemoryStatusEx(&mut status) };
     asked.map_or(0, |()| status.ullAvailPhys)
+}
+
+/// Runs `ask` while the console does not show what is typed. Does nothing for a pipe.
+pub fn unseen<T>(ask: impl FnOnce() -> T) -> T {
+    let mut mode = Default::default();
+    // SAFETY: the handle belongs to this process, and Windows fills in `mode`.
+    let input = unsafe { GetStdHandle(STD_INPUT_HANDLE).ok().filter(|h| GetConsoleMode(*h, &mut mode).is_ok()) };
+    // SAFETY: the same handle, with a mode Windows just gave.
+    let set = |mode| input.map(|h| unsafe { SetConsoleMode(h, mode) });
+    set(mode & !ENABLE_ECHO_INPUT);
+    let answer = ask();
+    set(mode);
+    answer
 }
 
 /// Windows' own name for a file. Freed once, when dropped.

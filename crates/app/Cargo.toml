@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["clipboard", "glow"] }
 egui = "0.38.0"
+minisign-verify = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 rfd = { version = "0.18.0", default-features = false }
 shoko-core = { path = "../core" }

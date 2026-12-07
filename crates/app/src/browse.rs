@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The inside of an archive, or a folder on disk: folder tree, file list, search and selection.
 
 use crate::jobs::{count, size};
@@ -538,6 +541,7 @@ impl Browser {
         }
 
         let top = Rect::from_min_size(full.min, vec2(full.width(), 64.0));
+        shade(ui.painter(), top.with_max_y(top.max.y + 44.0), theme().raised, theme().bg);
         self.top_bar(ui, top, &mut act);
         let bar = Rect::from_min_size(top.left_bottom(), vec2(full.width(), 44.0));
         self.path_bar(ui, bar, search, &mut act);
@@ -550,9 +554,9 @@ impl Browser {
         if has_folders && full.width() > 780.0 {
             let side = Rect::from_min_max(list.min, pos2(list.left() + 230.0, list.bottom()));
             list.min.x = side.right();
-            self.sidebar(ui, side);
+            self.sidebar(ui, full, side);
         }
-        self.list(ui, list.shrink2(vec2(8.0, 0.0)), &mut act);
+        self.list(ui, full, list.shrink2(vec2(8.0, 0.0)), &mut act);
         act
     }
 
@@ -776,7 +780,7 @@ impl Browser {
         );
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
+    fn sidebar(&mut self, ui: &mut Ui, full: Rect, r: Rect) {
         if self.side_stale {
             self.side_stale = false;
             self.side.clear();
@@ -792,6 +796,8 @@ impl Browser {
                 }
             }
         }
+        let end = (r.top() + 4.0 + self.side.len() as f32 * 30.0).min(r.bottom());
+        scene_below(ui.painter(), full, r.with_min_y(end));
         ui.painter().vline(r.right() - 1.0, r.y_range(), Stroke::new(1.0, theme().line));
         let (mut go, mut flip) = (None, None);
         ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(8.0, 4.0))).id_salt("side"), |ui| {
@@ -835,7 +841,7 @@ impl Browser {
         }
     }
 
-    fn list(&mut self, ui: &mut Ui, r: Rect, act: &mut Option<Act>) {
+    fn list(&mut self, ui: &mut Ui, full: Rect, r: Rect, act: &mut Option<Act>) {
         // Columns from the right edge: size, then date when there is room.
         let dates = r.width() > 520.0;
         let size_right = if dates { r.right() - 170.0 } else { r.right() - 20.0 };
@@ -880,6 +886,8 @@ impl Browser {
             }
         }
         let body = Rect::from_min_max(head.left_bottom(), r.max);
+        let end = (body.top() + self.rows.len() as f32 * ROW).min(body.bottom());
+        scene_below(ui.painter(), full, body.with_min_y(end).expand2(vec2(8.0, 0.0)));
         if self.rows.is_empty() {
             let text = if self.search.is_empty() { "This folder is empty" } else { "Nothing matches" };
             centered(ui.painter(), body.center(), text, font(14.0), theme().muted, body.width());
@@ -1040,7 +1048,7 @@ fn chevron(p: &Painter, c: egui::Pos2, open: bool) {
 }
 
 fn folder_icon(p: &Painter, c: egui::Pos2, s: f32) {
-    let color = mix(theme().paper, theme().accent, if theme().dark { 0.28 } else { 0.6 });
+    let color = mix(theme().paper, theme().chest, if theme().dark { 0.28 } else { 0.6 });
     p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -6.5) * s, vec2(7.5, 4.0) * s), 1.5, mix(color, theme().bg, 0.25));
     p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -4.5) * s, vec2(16.0, 11.0) * s), 2.0, color);
 }

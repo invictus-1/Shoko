@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup", "crates/shell"]
+members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup", "crates/shell", "crates/menu"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 publish = false
 
 [workspace.lints.rust]
