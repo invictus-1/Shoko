@@ -1,4 +1,5 @@
-//! Every Windows call that Rust cannot check, and the only file in Shoko allowed to make them.
+//! Every Windows call the installer makes that Rust cannot check. The only other file in Shoko allowed
+//! to make such calls is `shell/src/lib.rs`.
 //! Plain inputs go in, plain values come out, and no pointer outlives the call it was made for.
 #![allow(unsafe_code)]
 

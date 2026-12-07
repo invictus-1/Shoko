@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup"]
+members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup", "crates/shell"]
 exclude = ["fuzz"]
 
 [workspace.package]

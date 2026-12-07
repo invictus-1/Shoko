@@ -574,6 +574,7 @@ dependencies = [
  "rawzip",
  "sevenz-rust2",
  "sha1",
+ "sha2",
  "tar",
  "zstd",
 ]

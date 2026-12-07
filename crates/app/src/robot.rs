@@ -1,6 +1,6 @@
 //! Debug builds only: plays keys and clicks, then saves a picture of the window and quits.
 //!
-//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,text:abc,wait"
+//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,drop:file,text:abc,wait"
 
 use egui::{Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2};
 
@@ -43,6 +43,8 @@ impl Robot {
             self.next = time + 1.0;
         } else if let Some(text) = step.strip_prefix("text:") {
             input.events.push(Event::Text(text.into()));
+        } else if let Some(path) = step.strip_prefix("drop:") {
+            input.dropped_files.push(std::sync::Arc::new(Dropped(std::path::absolute(path).expect("a path"))));
         } else if let Some((kind @ ("click" | "rclick"), at)) = step.split_once(':') {
             let at: Vec<f32> = at.split(':').filter_map(|n| n.parse().ok()).collect();
             let pos = pos2(at[0], at[1]);
@@ -62,5 +64,17 @@ impl Robot {
             let key = Key::from_name(name).expect("a key name");
             input.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
         }
+    }
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("not needed".into())
     }
 }

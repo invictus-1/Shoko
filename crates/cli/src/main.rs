@@ -13,6 +13,8 @@ shoko extract <archive> [--to DIR]        unpack (makes a folder unless the arch
 shoko zip     <output.zip> <files...>     compress for sharing
 shoko 7z      <output.7z> <files...>      compress as small as possible, slow
 shoko fast    <output.tar.zst> <files...> compress for yourself, fast
+shoko add     <archive> <files...>        put files in, replacing ones with the same name
+shoko delete  <archive> <names...>        take files out
 
 Options:
   --direct                        unpack straight into the folder
@@ -114,6 +116,17 @@ fn run() -> std::result::Result<bool, String> {
                 _ => format!("unpacked to {}", report.output.display()),
             };
             summary(&verb, report.files, report.bytes, started);
+            Ok(problems(&report.problems))
+        }
+        "add" | "delete" if !rest.is_empty() => {
+            let mut change = Change::default();
+            if command == "add" {
+                change.add = rest.to_vec();
+            } else {
+                change.remove = rest.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            }
+            let report = watch(&control, quiet, || edit(first, &change, &options, &control)).map_err(say)?;
+            println!("changed {}", report.output.display());
             Ok(problems(&report.problems))
         }
         "zip" | "7z" | "fast" if !rest.is_empty() => {

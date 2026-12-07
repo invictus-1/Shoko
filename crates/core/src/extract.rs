@@ -144,7 +144,7 @@ fn unpack(
     Ok(out.into_report())
 }
 
-fn make_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn make_dir(parent: &Path, name: &str) -> Result<PathBuf> {
     for n in 1..100_000 {
         let path = parent.join(numbered(name, n));
         match fs::create_dir(&path) {

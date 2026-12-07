@@ -64,6 +64,20 @@ pub enum Task {
         archives: Vec<PathBuf>,
         options: ExtractOptions,
     },
+    /// Unpack to a temporary folder for dragging or copying to another program.
+    Take {
+        archive: PathBuf,
+        into: PathBuf,
+        drag: bool,
+        options: ExtractOptions,
+    },
+    Edit {
+        archive: PathBuf,
+        change: Change,
+        options: ExtractOptions,
+        /// What to say when it worked.
+        done: String,
+    },
 }
 
 impl Task {
@@ -74,7 +88,10 @@ impl Task {
                 *archives = locked.iter().map(|(path, _)| path.clone()).collect();
                 options.password = password;
             }
-            Task::Extract { options, .. } | Task::Peek { options, .. } => options.password = password,
+            Task::Extract { options, .. }
+            | Task::Peek { options, .. }
+            | Task::Take { options, .. }
+            | Task::Edit { options, .. } => options.password = password,
             Task::Create { .. } => {}
         }
         self
@@ -108,6 +125,10 @@ impl Outcome {
             verb => format!("{verb} {}", count(self.files, "file")),
         };
         self.detail = format!("{} in {}", size(self.bytes), duration(self.seconds));
+        if self.verb == "Checked" && self.problems.is_empty() {
+            let healthy = if self.files == 1 { "is healthy" } else { "are healthy" };
+            self.detail = format!("{} {healthy}  ·  {}", count(self.files, "file"), self.detail);
+        }
     }
 
     /// Whether anything happened besides finding locked archives.
@@ -210,6 +231,8 @@ impl Job {
             Task::Create { output, .. } => format!("Creating {}", name(output)),
             Task::Test { archives, .. } if archives.len() > 1 => format!("Checking {} archives", archives.len()),
             Task::Test { archives, .. } => format!("Checking {}", name(&archives[0])),
+            Task::Take { archive, .. } => format!("Unpacking from {}", name(archive)),
+            Task::Edit { archive, .. } => format!("Changing {}", name(archive)),
         }
     }
 
@@ -263,6 +286,16 @@ fn run(task: Task, control: &Control) -> Outcome {
             outcome.result = None;
             outcome
         }
+        Task::Take { archive, into, options, .. } => {
+            many(&[archive], "Unpacked", started, control, |a| extract(a, &into, &options, control))
+        }
+        Task::Edit { archive, change, options, done } => match edit(&archive, &change, &options, control) {
+            Ok(r) => Outcome { title: done, problems: r.problems, result: Some(archive), ..Default::default() },
+            Err(e @ Error::Password { wrong }) => {
+                Outcome { locked: vec![(archive, explain(&e))], wrong_password: wrong, ..Default::default() }
+            }
+            Err(e) => failed(e, "The archive was not changed"),
+        },
         Task::Test { archives, options } => {
             let mut outcome = many(&archives, "Checked", started, control, |a| test(a, &options, control));
             outcome.result = None;

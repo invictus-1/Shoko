@@ -16,6 +16,18 @@ not in a public issue.
 
 Not covered: another program on the same PC swapping folders for links while Shoko is unpacking.
 
+## What Shoko guarantees when changing an archive
+
+- A complete new archive is written beside the old one and only then takes its place. If anything fails, the old one
+  is untouched. The window always asks before adding or deleting.
+- Unchanged zip entries are copied byte for byte. Other types are unpacked and packed again; if anything would be lost
+  that way, Shoko refuses. Hidden and read-only marks on files in a 7z are not kept.
+- A downloaded archive keeps its "downloaded" marker.
+
+Opening, dragging or copying a file out of an archive puts a normal, unencrypted copy in Windows' temporary folder.
+Changing a locked 7z does the same beside the archive while it works. Copies are deleted when the change is done, when
+a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week).
+
 ## Passwords
 
 - New zip and 7z archives use AES-256, with fresh random values for every archive. The old, breakable zip
@@ -29,9 +41,9 @@ Not covered: another program on the same PC swapping folders for links while Sho
 
 ## How it is checked
 
-- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with one written exception: `crates/setup/src/win.rs`.
-  The installer needs Windows calls for shortcuts and the registry that Rust cannot check. They are all in that one
-  file, each with its reason, and it never touches archives.
+- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with two written exceptions for Windows calls that Rust
+  cannot check. `crates/setup/src/win.rs` makes shortcuts and registry entries for the installer and never touches
+  archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs.
 - The only C code is libzstd. Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for
   longer: `cargo +nightly fuzz run zip`.
 - `cargo audit` and `cargo deny` run on every change and weekly.

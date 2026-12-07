@@ -8,6 +8,7 @@ use crate::{Control, Error, Result, pipeline};
 use flate2::{Compress, Compression, FlushCompress, Status};
 use rawzip::extra_fields::ExtraFieldId;
 use rawzip::{CompressionMethod, DataDescriptorOutput, Header, ZipArchiveWriter, time::UtcDateTime};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -33,11 +34,16 @@ pub struct CreateOptions {
     pub lzma_level: u32,
     /// AES-256. For .zip and .7z only; .7z also hides the file names.
     pub password: Option<Password>,
+    /// Puts everything inside this folder of the archive. Forward slashes, empty for none.
+    pub folder: String,
+    /// The contents of this folder go in too. Where names clash, the inputs win and the file here is deleted.
+    /// The second part gives folders their dates back, in seconds since 1970.
+    pub base: Option<(PathBuf, HashMap<String, u64>)>,
 }
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions { zip_level: 6, zstd_level: 3, lzma_level: 5, password: None }
+        CreateOptions { zip_level: 6, zstd_level: 3, lzma_level: 5, password: None, folder: String::new(), base: None }
     }
 }
 
@@ -68,13 +74,14 @@ fn unix_secs(meta: &fs::Metadata) -> u64 {
     since.map_or(0, |d| d.as_secs())
 }
 
-fn scan(inputs: &[PathBuf], control: &Control, problems: &mut Vec<String>) -> Result<Vec<Source>> {
+fn scan(inputs: &[PathBuf], folder: &str, control: &Control, problems: &mut Vec<String>) -> Result<Vec<Source>> {
     let mut found = Vec::new();
     let mut stack = Vec::new();
     for input in inputs.iter().rev() {
         let full = fs::canonicalize(input).map_err(|e| Error::io(input, e))?;
         let name = full.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         let name = name.ok_or_else(|| Error::Unsupported(format!("{} cannot be archived", input.display())))?;
+        let name = if folder.is_empty() { name } else { format!("{folder}/{name}") };
         let meta = fs::metadata(&full).map_err(|e| Error::io(input, e))?;
         stack.push((full, name, meta));
     }
@@ -108,6 +115,35 @@ fn scan(inputs: &[PathBuf], control: &Control, problems: &mut Vec<String>) -> Re
         found.push(Source { size, mtime: unix_secs(&meta), path, name, is_dir });
     }
     Ok(found)
+}
+
+/// Adds the contents of `base`, dropping what the new sources replace.
+fn join_base(
+    base: &Path,
+    mut sources: Vec<Source>,
+    control: &Control,
+    problems: &mut Vec<String>,
+) -> Result<Vec<Source>> {
+    let mut clash = None;
+    sources.retain(|s| {
+        let old = base.join(&s.name);
+        match (s.is_dir, fs::symlink_metadata(&old)) {
+            (_, Err(_)) => true,
+            (true, Ok(m)) if m.is_dir() => false,
+            (false, Ok(m)) if m.is_file() && fs::remove_file(&old).is_ok() => true,
+            _ => {
+                clash = Some(s.name.clone());
+                true
+            }
+        }
+    });
+    if let Some(name) = clash {
+        return Err(Error::Unsupported(format!("replacing a folder with a file, or the other way round ({name})")));
+    }
+    let contents = fs::read_dir(base).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>());
+    let mut all = scan(&contents.map_err(|e| Error::io(base, e))?, "", control, problems)?;
+    all.append(&mut sources);
+    Ok(all)
 }
 
 /// One slice of a big file.
@@ -207,12 +243,20 @@ fn read_small(source: &Source, buf: &mut Vec<u8>) -> std::io::Result<()> {
 fn write_output(
     output: &Path,
     inputs: &[PathBuf],
+    options: &CreateOptions,
     control: &Control,
     body: impl FnOnce(Vec<Source>, &mut BufWriter<&File>, &Problems) -> Result<(u64, u64)>,
 ) -> Result<CreateReport> {
     let mut problems = Vec::new();
     // Scanned before the output exists, so an archive never tries to contain itself.
-    let sources = scan(inputs, control, &mut problems)?;
+    let mut sources = scan(inputs, &options.folder, control, &mut problems)?;
+    if let Some((base, dates)) = &options.base {
+        sources = join_base(base, sources, control, &mut problems)?;
+        for s in sources.iter_mut().filter(|s| s.is_dir) {
+            s.mtime = dates.get(&s.name).copied().unwrap_or(s.mtime);
+        }
+    }
+    let skipped = problems.len();
     control.bytes_total.store(sources.iter().map(|s| s.size).sum(), Relaxed);
     let dir = match output.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -228,6 +272,11 @@ fn write_output(
     let result = (|| {
         let mut writer = BufWriter::with_capacity(1 << 20, &file);
         let totals = body(sources, &mut writer, &problems)?;
+        // Leaving out a file that replaced an older one would lose both.
+        let problems = problems.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(_), Some(why)) = (&options.base, problems.get(skipped)) {
+            return Err(Error::Unsupported(format!("leaving out a file that cannot be read ({why})")));
+        }
         writer.flush().map_err(|e| Error::io(output, e))?;
         Ok((totals, file.metadata().map_err(|e| Error::io(output, e))?.len()))
     })();
@@ -346,7 +395,7 @@ pub fn create_zip(
         }
         Ok(pieces)
     };
-    write_output(output, inputs, control, |sources, writer, problems| {
+    write_output(output, inputs, options, control, |sources, writer, problems| {
         let (mut files, mut total) = (0, 0);
         pipeline::run(
             pipeline::threads() * 8,
@@ -547,7 +596,7 @@ pub fn create_fast(
         return Err(Error::Unsupported("passwords on .tar.zst, use 7z or zip".into()));
     }
     let level = options.zstd_level.clamp(1, 19);
-    write_output(output, inputs, control, |sources, writer, problems| {
+    write_output(output, inputs, options, control, |sources, writer, problems| {
         let (mut frames, mut items) = (Vec::new(), Vec::<Item>::new());
         let mut position = 0u64;
         pipeline::run(

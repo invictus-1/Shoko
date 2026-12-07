@@ -17,7 +17,12 @@ shoko fast    photos.tar.zst photos
 shoko extract photos.zip
 shoko list    photos.zip
 shoko test    photos.zip
+shoko add     photos.zip more.jpg
+shoko delete  photos.zip photos/old.jpg
 ```
+
+Zip, 7z and indexed `.tar.zst` archives can be changed: drop files on an open archive, or delete them. Drag files out
+of the window, or copy and paste them.
 
 The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 
@@ -25,6 +30,7 @@ The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 
 - `crates/core`: the engine, no UI code
 - `crates/app`: the window and the right-click actions
+- `crates/shell`: dragging and copying files to other programs
 - `crates/setup`: the installer and uninstaller
 - `crates/look`: colours, fonts and controls shared by both
 - `crates/cli`: the command-line tool

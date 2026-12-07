@@ -5,10 +5,13 @@ use crate::jobs::{self, Job, Outcome, Pack, Task, count};
 use crate::spool::data_dir;
 use egui::{Align2, Key, Rect, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use shoko_core::{
-    Conflict, CreateOptions, Destination, Error, ExtractOptions, Format, NameEncoding, Password, Selection,
+    Change, Checksums, Conflict, Control, CreateOptions, Destination, Error, ExtractOptions, Format, NameEncoding,
+    Password, Selection,
 };
 use shoko_look::*;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::Ordering::Relaxed, mpsc};
 use std::time::{Duration, Instant};
 
 pub enum Start {
@@ -58,7 +61,49 @@ enum Then {
     Retry(Box<Job>, Box<Outcome>),
 }
 
+/// A yes-or-no question before an archive is changed.
+struct AskDialog {
+    title: String,
+    text: String,
+    go: &'static str,
+    task: Task,
+    /// A dropped archive could also be meant to be opened.
+    open: Option<PathBuf>,
+}
+
+struct InfoDialog {
+    title: String,
+    rows: Vec<(&'static str, String)>,
+    sums: Option<Sums>,
+    compare: String,
+}
+
+/// Checksums, worked out beside the window.
+struct Sums {
+    control: Arc<Control>,
+    result: mpsc::Receiver<shoko_core::Result<Checksums>>,
+    done: Option<shoko_core::Result<Checksums>>,
+}
+
+impl Sums {
+    fn start(path: PathBuf) -> Sums {
+        let control = Arc::new(Control::default());
+        let (send, result) = mpsc::channel();
+        let c = control.clone();
+        std::thread::spawn(move || send.send(shoko_core::checksums(&path, &c)));
+        Sums { control, result, done: None }
+    }
+}
+
+impl Drop for Sums {
+    fn drop(&mut self) {
+        self.control.cancel();
+    }
+}
+
 enum Dialog {
+    Ask(Box<AskDialog>),
+    Info(InfoDialog),
     Extract(ExtractDialog),
     Create(CreateDialog),
     Password(PasswordDialog),
@@ -133,8 +178,9 @@ impl CreateDialog {
 
 enum Answer {
     Cancel,
-    Go(Task),
+    Go(Box<Task>),
     Unlock(Option<Password>),
+    Open(PathBuf),
 }
 
 pub struct App {
@@ -149,6 +195,10 @@ pub struct App {
     outcome: Option<(Outcome, Instant)>,
     /// How the other archives went, while the locked ones get another try.
     earlier: Option<Outcome>,
+    /// Files unpacked for a drag that ended too early: archive, names, folder.
+    ready: Option<(PathBuf, HashSet<String>, PathBuf)>,
+    /// Windows keeps the end of a drag to itself, so the window has to be told.
+    let_go: bool,
     message: Option<(String, Instant)>,
     #[cfg(debug_assertions)]
     robot: crate::robot::Robot,
@@ -166,6 +216,8 @@ impl App {
             job: None,
             outcome: None,
             earlier: None,
+            ready: None,
+            let_go: false,
             message: None,
             #[cfg(debug_assertions)]
             robot: Default::default(),
@@ -184,9 +236,20 @@ impl App {
     }
 
     fn load(&mut self, path: PathBuf, encoding: NameEncoding, password: Option<Password>, ctx: &egui::Context) {
-        let path = std::path::absolute(&path).unwrap_or(path);
+        // An empty path is the list of drives.
+        let path = if path.as_os_str().is_empty() { path } else { std::path::absolute(&path).unwrap_or(path) };
         self.message = None;
+        self.ready = None;
         self.loading = Some((Loading::start(path, encoding, password, ctx), Instant::now()));
+    }
+
+    /// Like `load`, then goes to a folder in the archive or selects a file in the folder.
+    fn load_at(&mut self, path: PathBuf, back: String, password: Option<Password>, ctx: &egui::Context) {
+        let encoding = self.browser.as_ref().filter(|b| b.path == path).map_or(NameEncoding::Auto, |b| b.encoding);
+        self.load(path, encoding, password, ctx);
+        if let Some((loading, _)) = &mut self.loading {
+            loading.back = back;
+        }
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -211,12 +274,14 @@ impl App {
 
     fn dropped(&mut self, ui: &Ui) {
         let files: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if files.is_empty() || self.job.is_some() {
+        // Dragged out of this window and dropped back on it.
+        if files.is_empty() || self.job.is_some() || files.iter().any(|f| f.starts_with(peek_dir())) {
             return;
         }
         match (&mut self.dialog, &files[..]) {
             (Some(Dialog::Create(d)), _) => d.add(files),
             (Some(_), _) => {}
+            (None, _) if self.browser.as_ref().is_some_and(|b| b.editable) => self.ask_add(files),
             (None, [one]) if Format::is_known(one) && one.is_file() => {
                 self.load(one.clone(), NameEncoding::Auto, None, ui.ctx())
             }
@@ -224,10 +289,191 @@ impl App {
         }
     }
 
-    fn act(&mut self, act: Act, ui: &Ui) {
+    /// Asks before putting files in the open archive.
+    fn ask_add(&mut self, files: Vec<PathBuf>) {
+        let Some(b) = &self.browser else { return };
+        let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let taken: HashSet<String> =
+            b.tree.nodes[b.folder].children.iter().map(|&i| b.tree.nodes[i].name.to_lowercase()).collect();
+        let replaced = files.iter().filter(|f| taken.contains(&name(f).to_lowercase())).count() as u64;
+        let what = match &files[..] {
+            [one] => name(one),
+            _ => count(files.len() as u64, "item"),
+        };
+        let folder = b.tree.path(b.folder);
+        let mut text = match folder.as_str() {
+            "" => format!("{what} will be added."),
+            f => format!("{what} will be added to the folder {f}."),
+        };
+        if replaced > 0 {
+            text += " Files with the same name will be replaced.";
+        }
+        if b.format != Format::Zip {
+            text += " Big archives of this type take a while, because everything is packed again.";
+        }
+        let open = match &files[..] {
+            [one] if Format::is_known(one) && one.is_file() => Some(one.clone()),
+            _ => None,
+        };
+        let change = Change { add: files, folder, ..Default::default() };
+        let title = format!("Add to {}", b.title());
+        let task = edit_task(b, change, format!("Added {what}"));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Add", task, open })));
+    }
+
+    fn ask_delete(&mut self) {
+        let Some(b) = &self.browser else { return };
+        let remove = b.take().names;
+        let what = match remove.iter().next() {
+            Some(one) if remove.len() == 1 => one.rsplit('/').next().unwrap_or(one).to_owned(),
+            _ => count(remove.len() as u64, "item"),
+        };
+        let title = format!("Delete {what}?");
+        let mut text = format!("It will be gone from {} for good. There is no Recycle Bin for this.", b.title());
+        if b.format != Format::Zip {
+            text += " Big archives of this type take a while, because everything is packed again.";
+        }
+        let task = edit_task(b, Change { remove, ..Default::default() }, format!("Deleted {what}"));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task, open: None })));
+    }
+
+    fn info(&mut self) {
+        let Some(b) = &self.browser else { return };
+        let one = b.selected.iter().next().filter(|_| b.selected.len() == 1).copied();
+        let mut rows = Vec::new();
+        let (title, file) = match one {
+            Some(id) if b.on_disk => {
+                let node = &b.tree.nodes[id];
+                if !node.is_dir {
+                    rows.push(("Size", exact(node.size)));
+                }
+                rows.push(("Changed", node.modified.clone()));
+                rows.push(("Folder", b.path.display().to_string()));
+                (node.name.clone(), (!node.is_dir).then(|| b.path.join(&node.name)))
+            }
+            Some(id) => {
+                let node = &b.tree.nodes[id];
+                if node.is_dir {
+                    rows.push(("Contains", count(node.files, "file")));
+                }
+                rows.push(("Size", exact(node.size)));
+                rows.push(("Changed", node.modified.clone()));
+                rows.push(("Folder", format!("{}/{}", b.title(), b.tree.path(node.parent))));
+                (node.name.clone(), None)
+            }
+            None => {
+                let root = &b.tree.nodes[0];
+                let packed = std::fs::metadata(&b.path).map_or(0, |m| m.len());
+                let locked = b.tree.nodes.iter().any(|n| n.encrypted);
+                rows.push(("Type", format!("{}{}", b.format, if locked { ", with a password" } else { "" })));
+                rows.push(("Contains", count(root.files, "file")));
+                let ratio = match root.size {
+                    0 => String::new(),
+                    size => format!(", {:.0}% of the original", packed as f64 * 100.0 / size as f64),
+                };
+                rows.push(("Unpacked", exact(root.size)));
+                rows.push(("Archive", format!("{}{ratio}", exact(packed))));
+                rows.push(("Folder", jobs::parent(&b.path).display().to_string()));
+                (b.title(), Some(b.path.clone()))
+            }
+        };
+        rows.retain(|r| !r.1.is_empty());
+        self.dialog =
+            Some(Dialog::Info(InfoDialog { title, rows, sums: file.map(Sums::start), compare: String::new() }));
+    }
+
+    /// The files are ready in `into`: starts the drag, or copies them.
+    fn hand_over(&mut self, archive: PathBuf, names: HashSet<String>, into: PathBuf, drag: bool, ui: &Ui) {
+        let files: Vec<PathBuf> = std::fs::read_dir(&into).into_iter().flatten().flatten().map(|f| f.path()).collect();
+        if files.is_empty() {
+            return self.say("There was nothing to unpack.");
+        }
+        if !drag {
+            return self.copied(&files);
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.ready = Some((archive, names, into));
+            return self.say("Unpacked and ready. Drag again to drop them.");
+        }
+        self.let_go = true;
+        if !shoko_shell::drag(&files, true) {
+            let _ = std::fs::remove_dir_all(into);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    fn copied(&mut self, files: &[PathBuf]) {
+        match shoko_shell::copy(files) {
+            true => self.say(format!("Copied {}. Paste in any folder.", count(files.len() as u64, "item"))),
+            false => self.say("Windows did not accept the copy. Try again."),
+        }
+    }
+
+    fn take(&mut self, drag: bool, ui: &Ui) {
+        let Some(b) = &self.browser else { return };
+        if b.on_disk {
+            let files = b.chosen();
+            if !drag {
+                return self.copied(&files);
+            }
+            // Only ever a copy, so a slip of the mouse cannot move anyone's files.
+            self.let_go = true;
+            shoko_shell::drag(&files, false);
+            return ui.ctx().request_repaint();
+        }
+        let (archive, selection) = (b.path.clone(), b.take());
+        if let Some((a, names, into)) = self.ready.take()
+            && (&a, &names) == (&archive, &selection.names)
+        {
+            return self.hand_over(archive, names, into, drag, ui);
+        }
+        let options = ExtractOptions {
+            destination: Destination::Direct,
+            encoding: b.encoding,
+            password: b.password.clone(),
+            selection: Some(selection),
+            ..Default::default()
+        };
+        self.start(Task::Take { archive, into: peek_dir().join(format!("take-{}", stamp())), drag, options });
+    }
+
+    fn act(&mut self, act: Act, ui: &Ui, frame: &eframe::Frame) {
         let Some(browser) = &self.browser else { return };
         let (archive, encoding, password) = (browser.path.clone(), browser.encoding, browser.password.clone());
         match act {
+            Act::Out => {
+                let (to, back) = match (browser.on_disk, archive.parent()) {
+                    (_, Some(p)) => (p.to_owned(), browser.title()),
+                    _ => (PathBuf::new(), archive.display().to_string()),
+                };
+                self.load_at(to, back, None, ui.ctx());
+            }
+            Act::Visit(path) => {
+                if path.as_os_str().is_empty() || path.is_dir() || Format::is_known(&path) {
+                    self.load(path, NameEncoding::Auto, None, ui.ctx());
+                } else {
+                    jobs::open(&path);
+                }
+            }
+            Act::Take { drag } => self.take(drag, ui),
+            Act::Add => {
+                let files = rfd::FileDialog::new().set_parent(frame).set_title("Add to the archive").pick_files();
+                if let Some(files) = files {
+                    self.ask_add(files);
+                }
+            }
+            Act::Delete => self.ask_delete(),
+            Act::Info => self.info(),
+            Act::Compress => self.dialog = Some(Dialog::create(browser.chosen())),
+            Act::Extract(_) if browser.on_disk => match &browser.chosen()[..] {
+                [one] => self.dialog = Some(Dialog::extract(one.clone(), encoding, None, None)),
+                archives => {
+                    self.start(Task::ExtractHere { archives: archives.to_vec(), options: Default::default() });
+                }
+            },
+            Act::Test if browser.on_disk => {
+                self.start(Task::Test { archives: browser.chosen(), options: Default::default() });
+            }
             Act::Home => {
                 self.browser = None;
                 self.recent = read_recent();
@@ -240,8 +486,7 @@ impl App {
             Act::Encoding(encoding) => self.load(archive, encoding, password, ui.ctx()),
             Act::Blocked => self.say("Blocked: this file tries to unpack outside the folder you choose."),
             Act::Open(id) => {
-                let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
-                let into = peek_dir().join(format!("{stamp:x}"));
+                let into = peek_dir().join(stamp());
                 let (file, selection) = browser.peek(id, &into);
                 let (destination, selection) = (Destination::Direct, Some(selection));
                 let options = ExtractOptions { destination, encoding, password, selection, ..Default::default() };
@@ -273,10 +518,15 @@ impl App {
         let about = "Archives open. Anything else gets packed into one.";
         centered(ui.painter(), pos2(x, top + 180.0), about, font(14.5), MUTED, full.width() - 40.0);
         let button = |dx: f32| Rect::from_min_size(pos2(x + dx, top + 214.0), vec2(148.0, 42.0));
-        if button_at(ui, button(-154.0), "Open archive", Kind::Primary, true, 1.0) {
+        if button_at(ui, button(82.0), "Browse folders", Kind::Plain, true, 1.0) {
+            let downloads = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"));
+            let start = downloads.filter(|d| d.is_dir()).unwrap_or_default();
+            self.load(start, NameEncoding::Auto, None, ui.ctx());
+        }
+        if button_at(ui, button(-230.0), "Open archive", Kind::Primary, true, 1.0) {
             self.pick_archive(ui, frame);
         }
-        if button_at(ui, button(6.0), "New archive", Kind::Plain, true, 1.0) {
+        if button_at(ui, button(-74.0), "New archive", Kind::Plain, true, 1.0) {
             self.dialog = Some(Dialog::create(vec![]));
         }
         if recent == 0 {
@@ -352,6 +602,28 @@ impl App {
                 self.dialog = Some(Dialog::password(title, wrong, then));
                 return ui.ctx().request_repaint();
             }
+            match &job.task {
+                // An archive that changed is read again, in the folder that was open.
+                Task::Edit { archive, options, .. } if outcome.result.is_some() => {
+                    let back = self.browser.as_ref().map_or(String::new(), |b| b.tree.path(b.folder));
+                    self.load_at(archive.clone(), back, options.password.clone(), ui.ctx());
+                    if outcome.problems.is_empty() {
+                        self.say(outcome.title);
+                        return self.close_job(ui);
+                    }
+                }
+                Task::Take { archive, into, drag, options } if outcome.problems.is_empty() && !outcome.cancelled => {
+                    let names = options.selection.clone().unwrap_or_default().names;
+                    let (archive, into, drag) = (archive.clone(), into.clone(), *drag);
+                    self.close_job(ui);
+                    return self.hand_over(archive, names, into, drag, ui);
+                }
+                Task::Take { into, .. } => {
+                    let _ = std::fs::remove_dir_all(into);
+                    outcome.result = None;
+                }
+                _ => {}
+            }
             let peek = matches!(job.task, Task::Peek { .. });
             if outcome.cancelled || (peek && outcome.problems.is_empty()) {
                 return self.close_job(ui);
@@ -403,11 +675,17 @@ impl App {
     fn dialog_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let Some(mut dialog) = self.dialog.take() else { return };
         let size = match &dialog {
+            Dialog::Ask(_) => vec2(480.0, 240.0),
+            Dialog::Info(d) => {
+                vec2(600.0, 144.0 + 26.0 * d.rows.len() as f32 + if d.sums.is_some() { 110.0 } else { 0.0 })
+            }
             Dialog::Extract(_) => vec2(520.0, 290.0),
             Dialog::Create(_) => vec2(520.0, 446.0),
             Dialog::Password(_) => vec2(460.0, 250.0),
         };
         let answer = self.card(ui, "dialog", size, |ui, r| match &mut dialog {
+            Dialog::Ask(d) => ask_ui(ui, r, d),
+            Dialog::Info(d) => info_ui(ui, r, d),
             Dialog::Extract(d) => extract_ui(ui, r, d, frame),
             Dialog::Create(d) => create_ui(ui, r, d, frame),
             Dialog::Password(d) => password_ui(ui, r, d),
@@ -419,8 +697,9 @@ impl App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(460.0, 250.0)));
                     ui.ctx().send_viewport_cmd(ViewportCommand::InnerSize(vec2(460.0, 250.0)));
                 }
-                self.start(task);
+                self.start(*task);
             }
+            Some(Answer::Open(path)) => self.load(path, NameEncoding::Auto, None, ui.ctx()),
             Some(Answer::Unlock(password)) => match dialog {
                 Dialog::Password(PasswordDialog { then: Then::Load(path, encoding), .. }) => {
                     self.load(path, encoding, password, ui.ctx());
@@ -462,15 +741,17 @@ impl eframe::App for App {
         if let Some((loading, _)) = &self.loading
             && let Ok(result) = loading.result.try_recv()
         {
-            let (path, encoding) = (loading.path.clone(), loading.encoding);
+            let (path, encoding, back) = (loading.path.clone(), loading.encoding, loading.back.clone());
             self.loading = None;
             match result {
-                Ok(browser) => {
-                    remember(&path);
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Title(format!(
-                        "{} - Shoko",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    )));
+                Ok(mut browser) => {
+                    if !browser.on_disk {
+                        remember(&path);
+                    }
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Title(format!("{} - Shoko", browser.title())));
+                    if !back.is_empty() {
+                        browser.back(&back);
+                    }
                     self.browser = Some(browser);
                 }
                 Err(Error::Password { wrong }) => {
@@ -490,7 +771,7 @@ impl eframe::App for App {
                 self.loading_ui(ui);
             } else if let Some(browser) = &mut self.browser {
                 if let Some(act) = browser.ui(ui, !busy) {
-                    self.act(act, ui);
+                    self.act(act, ui, frame);
                 }
             } else if self.loading.is_none() {
                 self.home_ui(ui, frame);
@@ -499,14 +780,21 @@ impl eframe::App for App {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             }
         }
+        self.drop_hint(ui);
         self.dialog_ui(ui, frame);
         self.job_ui(ui);
         self.message_ui(ui);
     }
 
-    #[cfg(debug_assertions)]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.robot.drive(ctx, input);
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        if std::mem::take(&mut self.let_go) {
+            let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+            // Far outside, so nothing in the window counts as clicked.
+            input.events.push(egui::Event::PointerButton { pos: pos2(-9e3, -9e3), button, pressed: false, modifiers });
+            input.events.push(egui::Event::PointerGone);
+        }
+        #[cfg(debug_assertions)]
+        self.robot.drive(_ctx, input);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -532,6 +820,20 @@ impl App {
         if button_at(ui, rect, "Cancel", Kind::Plain, true, 1.0) {
             self.loading = None;
         }
+    }
+
+    fn drop_hint(&self, ui: &Ui) {
+        let Some(b) = self.browser.as_ref().filter(|b| b.editable && !self.small && self.dialog.is_none()) else {
+            return;
+        };
+        if ui.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let r = ui.max_rect();
+        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint")));
+        p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(170));
+        p.rect_stroke(r.shrink(12.0), 14.0, egui::Stroke::new(2.0, ACCENT_INK), egui::StrokeKind::Inside);
+        centered(&p, r.center(), &format!("Drop to add to {}", b.title()), bold(22.0), INK, r.width() - 80.0);
     }
 
     fn message_ui(&mut self, ui: &mut Ui) {
@@ -717,6 +1019,81 @@ fn answers(ui: &mut Ui, r: Rect, go: &str, enabled: bool) -> Option<bool> {
     pressed.then_some(true)
 }
 
+fn edit_task(b: &Browser, change: Change, done: String) -> Task {
+    let options = ExtractOptions { encoding: b.encoding, password: b.password.clone(), ..Default::default() };
+    Task::Edit { archive: b.path.clone(), change, options, done }
+}
+
+/// "1.4 MB (1,468,006 bytes)"
+fn exact(bytes: u64) -> String {
+    match bytes {
+        0..1000 => jobs::size(bytes),
+        _ => format!("{} ({})", jobs::size(bytes), count(bytes, "byte")),
+    }
+}
+
+fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), INK, r.width());
+    let text = ui.painter().layout(d.text.clone(), font(14.0), MUTED, r.width());
+    ui.painter().galley(pos2(r.left(), r.top() + 36.0), text, MUTED);
+    if let Some(path) = &d.open {
+        let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(142.0, 40.0));
+        if button_at(ui, rect, "Open it instead", Kind::Plain, true, 1.0) {
+            return Some(Answer::Open(path.clone()));
+        }
+    }
+    Some(if answers(ui, r, d.go, true)? { Answer::Go(Box::new(d.task.clone())) } else { Answer::Cancel })
+}
+
+fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), INK, r.width());
+    let (x, w) = (r.left() + 92.0, r.width() - 92.0);
+    let mut y = r.top() + 48.0;
+    for (name, value) in &d.rows {
+        label(ui, r, y, name);
+        line(ui.painter(), pos2(x, y), value, font(14.0), INK, w);
+        y += 26.0;
+    }
+    if let Some(sums) = &mut d.sums {
+        if sums.done.is_none() {
+            sums.done = sums.result.try_recv().ok();
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+        let (sha, crc) = match &sums.done {
+            Some(Ok(s)) => (s.sha256.clone(), s.crc32.clone()),
+            Some(Err(e)) => (jobs::explain(e), String::new()),
+            None => {
+                let (done, all) = (sums.control.bytes_done.load(Relaxed), sums.control.bytes_total.load(Relaxed));
+                (format!("Working it out, {}%", (done * 100).checked_div(all).unwrap_or(0)), String::new())
+            }
+        };
+        let ready = matches!(sums.done, Some(Ok(_)));
+        label(ui, r, y, "SHA-256");
+        line(ui.painter(), pos2(x, y), &sha, font(if ready { 11.5 } else { 14.0 }), INK, w);
+        label(ui, r, y + 26.0, "CRC-32");
+        line(ui.painter(), pos2(x, y + 26.0), &crc, font(13.0), INK, w);
+        y += 46.0;
+        label(ui, r, y + 18.0, "Compare");
+        field(ui, Rect::from_min_size(pos2(x, y), vec2(w - 150.0, 36.0)), "Compare", &mut d.compare);
+        let typed: String = d.compare.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let (text, color) = match typed.as_str() {
+            "" => ("Paste a checksum", FAINT),
+            _ if !ready => ("", FAINT),
+            t if t == sha || t == crc => ("It matches", INK),
+            t if t.len() == 64 || t.len() == 8 => ("Does not match", ACCENT_INK),
+            _ => ("Not a full checksum", ACCENT_INK),
+        };
+        line(ui.painter(), pos2(x + w - 138.0, y + 18.0), text, font(13.5), color, 138.0);
+        let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(136.0, 40.0));
+        if button_at(ui, rect, "Copy SHA-256", Kind::Plain, ready, 1.0) {
+            ui.ctx().copy_text(sha);
+        }
+    }
+    let rect = Rect::from_min_size(pos2(r.right() - 120.0, r.bottom() - 40.0), vec2(120.0, 40.0));
+    let close = button_at(ui, rect, "Close", Kind::Primary, true, 1.0);
+    (close || enter(ui) || ui.input(|i| i.key_pressed(Key::Escape))).then_some(Answer::Cancel)
+}
+
 fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame) -> Option<Answer> {
     let name = d.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let title = match &d.selection {
@@ -749,7 +1126,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
         selection: d.selection.clone(),
         ..Default::default()
     };
-    Some(Answer::Go(Task::Extract { archive: d.archive.clone(), into, options }))
+    Some(Answer::Go(Box::new(Task::Extract { archive: d.archive.clone(), into, options })))
 }
 
 fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) -> Option<Answer> {
@@ -823,8 +1200,9 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
         zstd_level: [1, 3, 15][d.level],
         lzma_level: [3, 5, 9][d.level],
         password: if pack == Pack::Fast { None } else { Password::new(&d.password) },
+        ..Default::default()
     };
-    Some(Answer::Go(Task::Create { files: d.files.clone(), output: d.output(), pack, options }))
+    Some(Answer::Go(Box::new(Task::Create { files: d.files.clone(), output: d.output(), pack, options })))
 }
 
 // ---------------------------------------------------------------- files Shoko keeps
@@ -851,19 +1229,26 @@ fn remember(path: &Path) {
     write_recent(&list);
 }
 
+/// A folder name nothing else has used.
+fn stamp() -> String {
+    format!("{:x}", std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos()))
+}
+
 fn peek_dir() -> PathBuf {
     std::env::temp_dir().join("Shoko")
 }
 
-/// Files opened from inside an archive are temporary copies; week-old ones go.
+/// Files opened from inside an archive are temporary copies. Those go after a week, and ones that
+/// were dragged or copied elsewhere after a day.
 fn tidy() {
     // An update leaves the previous exe behind if it was running.
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_file_name("Shoko.exe.old"));
     }
-    let week = Duration::from_secs(7 * 24 * 3600);
     for entry in std::fs::read_dir(peek_dir()).into_iter().flatten().flatten() {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > week));
+        let days = if entry.file_name().to_string_lossy().starts_with("take-") { 1 } else { 7 };
+        let limit = Duration::from_secs(days * 24 * 3600);
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > limit));
         if old && entry.file_type().is_ok_and(|t| t.is_dir()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }

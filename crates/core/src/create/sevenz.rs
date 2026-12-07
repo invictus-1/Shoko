@@ -208,7 +208,7 @@ pub fn create_7z(
         Ok((best, empty))
     };
 
-    write_output(output, inputs, control, |sources, writer, problems| {
+    write_output(output, inputs, options, control, |sources, writer, problems| {
         let (big, small): (Vec<_>, Vec<_>) = sources.into_iter().partition(|s| s.size > block);
         let most = big.iter().chain(&small).map(|s| s.size).sum::<u64>().min(block);
         let workers = workers_for(u64::from(fitting(most, dictionary)) * 12 + most);

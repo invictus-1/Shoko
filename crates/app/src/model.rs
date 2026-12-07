@@ -87,6 +87,29 @@ impl Tree {
         Tree { nodes }
     }
 
+    /// One folder on disk, without what is further down.
+    pub fn flat(items: Vec<EntryInfo>) -> Tree {
+        let mut tree = Tree::new(&[]);
+        for e in items {
+            let id = tree.nodes.len();
+            tree.nodes[0].children.push(id);
+            tree.nodes[0].size = tree.nodes[0].size.saturating_add(e.size);
+            tree.nodes[0].files += u64::from(!e.is_dir);
+            tree.nodes.push(Node {
+                modified: e.modified_text(),
+                name: e.name,
+                parent: 0,
+                children: Vec::new(),
+                is_dir: e.is_dir,
+                size: e.size,
+                files: u64::from(!e.is_dir),
+                blocked: false,
+                encrypted: false,
+            });
+        }
+        tree
+    }
+
     /// From the top folder down to `id`, without the root.
     pub fn trail(&self, mut id: usize) -> Vec<usize> {
         let mut trail = Vec::new();

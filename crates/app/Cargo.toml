@@ -11,6 +11,7 @@ egui = "0.37.0"
 rfd = { version = "0.18.0", default-features = false }
 shoko-core = { path = "../core" }
 shoko-look = { path = "../look" }
+shoko-shell = { path = "../shell" }
 
 [lints]
 workspace = true

@@ -1,9 +1,9 @@
-//! The inside of an archive: folder tree, file list, search and selection.
+//! The inside of an archive, or a folder on disk: folder tree, file list, search and selection.
 
 use crate::jobs::{count, size};
 use crate::model::{Sort, Tree};
 use egui::{Align2, Key, Painter, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
-use shoko_core::{Control, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
+use shoko_core::{Control, EntryInfo, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
 use shoko_look::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -17,10 +17,12 @@ const ENCODINGS: [(NameEncoding, &str); 4] = [
     (NameEncoding::Cp437, "Western (CP437)"),
 ];
 
-/// Reads an archive's file list beside the window.
+/// Reads an archive's file list, or a folder, beside the window.
 pub struct Loading {
     pub path: PathBuf,
     pub encoding: NameEncoding,
+    /// Where to go once it is open: a folder in the archive, or a file in the folder.
+    pub back: String,
     pub control: Arc<Control>,
     pub result: mpsc::Receiver<shoko_core::Result<Browser>>,
 }
@@ -32,13 +34,48 @@ impl Loading {
         let (p, c, ctx) = (path.clone(), control.clone(), ctx.clone());
         std::thread::spawn(move || {
             let options = ExtractOptions { encoding, password, ..Default::default() };
+            if p.as_os_str().is_empty() || p.is_dir() {
+                let _ = send.send(read_folder(&p).map(|tree| Browser::folder(p, tree)));
+                return ctx.request_repaint();
+            }
             let read = || shoko_core::list(&p, &options, &c).map(|l| Browser::new(p.clone(), l, options.clone()));
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
             let _ = send.send(read.unwrap_or_else(|_| Err(Error::Corrupt("the file list is unreadable".into()))));
             ctx.request_repaint();
         });
-        Loading { path, encoding, control, result }
+        Loading { path, encoding, back: String::new(), control, result }
     }
+}
+
+/// Lists a folder on disk, or the drives for an empty path. Hidden files stay hidden.
+fn read_folder(path: &Path) -> shoko_core::Result<Tree> {
+    let item = |name: String, is_dir, size, modified| EntryInfo {
+        name,
+        size,
+        packed: None,
+        modified,
+        is_dir,
+        encrypted: false,
+    };
+    if path.as_os_str().is_empty() {
+        let drives = ('A'..='Z').map(|c| format!("{c}:\\")).filter(|d| std::fs::metadata(d).is_ok());
+        return Ok(Tree::flat(drives.map(|d| item(d, true, 0, None)).collect()));
+    }
+    let fail = |source| Error::Io { context: path.display().to_string(), source };
+    let mut items = Vec::new();
+    for entry in std::fs::read_dir(path).map_err(fail)?.flatten() {
+        let Ok(own) = entry.metadata() else { continue };
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&own) & 0x6 != 0 {
+            continue;
+        }
+        // What a link leads to decides how it opens.
+        let meta = if own.is_symlink() { std::fs::metadata(entry.path()).unwrap_or(own) } else { own };
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let size = if meta.is_dir() { 0 } else { meta.len() };
+        items.push(item(name, meta.is_dir(), size, meta.modified().ok()));
+    }
+    Ok(Tree::flat(items))
 }
 
 impl Drop for Loading {
@@ -54,6 +91,29 @@ pub enum Act {
     Test,
     Encoding(NameEncoding),
     Blocked,
+    /// Up from the top of an archive or folder on disk.
+    Out,
+    /// Open something on disk.
+    Visit(PathBuf),
+    /// Hand the selected files to another program.
+    Take {
+        drag: bool,
+    },
+    Add,
+    Delete,
+    Info,
+    Compress,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Open,
+    Extract,
+    Copy,
+    Compress,
+    Test,
+    Delete,
+    Info,
 }
 
 pub struct Browser {
@@ -62,14 +122,18 @@ pub struct Browser {
     /// Remembered only while the archive is open.
     pub password: Option<Password>,
     pub tree: Tree,
-    format: Format,
-    folder: usize,
+    /// Shows `path` as a folder on disk. Empty means the list of drives.
+    pub on_disk: bool,
+    /// Shoko can add and delete files here.
+    pub editable: bool,
+    pub format: Format,
+    pub folder: usize,
     search: String,
     sort: Sort,
     reverse: bool,
     rows: Vec<usize>,
     stale: bool,
-    selected: HashSet<usize>,
+    pub selected: HashSet<usize>,
     /// Row numbers: where a Shift selection starts, and where the keyboard is.
     anchor: usize,
     cursor: usize,
@@ -93,6 +157,13 @@ impl Browser {
             encoding: options.encoding,
             password: options.password,
             tree,
+            on_disk: false,
+            editable: match listing.format {
+                Format::Zip | Format::SevenZ => true,
+                // Only the kind Shoko makes: it has an index.
+                Format::Tar(_) => listing.instant,
+                Format::Single(_) => false,
+            },
             format: listing.format,
             folder: 0,
             search: String::new(),
@@ -107,6 +178,103 @@ impl Browser {
             expanded,
             side: Vec::new(),
             side_stale: true,
+        }
+    }
+
+    fn folder(path: PathBuf, tree: Tree) -> Browser {
+        let nothing = Listing { format: Format::Zip, instant: true, entries: Vec::new() };
+        Browser { tree, on_disk: true, editable: false, ..Browser::new(path, nothing, ExtractOptions::default()) }
+    }
+
+    pub fn title(&self) -> String {
+        match self.path.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None if self.path.as_os_str().is_empty() => "This PC".into(),
+            None => self.path.display().to_string(),
+        }
+    }
+
+    /// Returns to a folder of the archive, or selects a file in the folder.
+    pub fn back(&mut self, to: &str) {
+        let Some(id) = (1..self.tree.nodes.len()).find(|&i| self.tree.path(i) == to) else { return };
+        if !self.on_disk {
+            return self.go(id);
+        }
+        self.rows = self.tree.rows(0, "", self.sort, self.reverse);
+        self.stale = false;
+        self.select(self.rows.iter().position(|&r| r == id).unwrap_or(0), false, false);
+        self.reveal = true;
+    }
+
+    /// The selected files on disk.
+    pub fn chosen(&self) -> Vec<PathBuf> {
+        let mut names: Vec<_> = self.selected.iter().map(|&i| self.path.join(&self.tree.nodes[i].name)).collect();
+        names.sort();
+        names
+    }
+
+    fn all_archives(&self) -> bool {
+        let archive = |&i: &usize| !self.tree.nodes[i].is_dir && Format::is_known(Path::new(&self.tree.nodes[i].name));
+        !self.selected.is_empty() && self.selected.iter().all(archive)
+    }
+
+    /// The selected files without the folders around them.
+    pub fn take(&self) -> Selection {
+        let parents: HashSet<usize> = self.selected.iter().map(|&i| self.tree.nodes[i].parent).collect();
+        let skip = match parents.iter().next() {
+            Some(&one) if parents.len() == 1 => self.tree.trail(one).len(),
+            _ => 0,
+        };
+        Selection { names: self.selected.iter().map(|&i| self.tree.path(i)).collect(), skip }
+    }
+
+    /// What can be done with the selected files.
+    fn picks(&self) -> Vec<(&'static str, Pick)> {
+        let mut picks = Vec::new();
+        if self.selected.len() == 1 {
+            picks.push(("Open", Pick::Open));
+        }
+        if !self.on_disk || self.all_archives() {
+            picks.push(("Extract", Pick::Extract));
+        }
+        if self.on_disk && self.all_archives() {
+            picks.push(("Test", Pick::Test));
+        }
+        if self.on_disk && !self.path.as_os_str().is_empty() {
+            picks.push(("Compress", Pick::Compress));
+        }
+        picks.push(("Copy", Pick::Copy));
+        if self.editable {
+            picks.push(("Delete", Pick::Delete));
+        }
+        if self.selected.len() == 1 {
+            picks.push(("Info", Pick::Info));
+        }
+        picks
+    }
+
+    fn run(&mut self, pick: Pick, act: &mut Option<Act>) {
+        *act = Some(match pick {
+            Pick::Open => {
+                if let Some(&id) = self.selected.iter().next() {
+                    self.activate(id, act);
+                }
+                return;
+            }
+            Pick::Extract => Act::Extract(self.selection()),
+            Pick::Copy => Act::Take { drag: false },
+            Pick::Compress => Act::Compress,
+            Pick::Test => Act::Test,
+            Pick::Delete => Act::Delete,
+            Pick::Info => Act::Info,
+        });
+    }
+
+    fn up(&mut self, act: &mut Option<Act>) {
+        if self.folder != 0 {
+            self.go(self.tree.nodes[self.folder].parent);
+        } else if !(self.on_disk && self.path.as_os_str().is_empty()) {
+            *act = Some(Act::Out);
         }
     }
 
@@ -137,6 +305,10 @@ impl Browser {
 
     fn activate(&mut self, id: usize, act: &mut Option<Act>) {
         let node = &self.tree.nodes[id];
+        if self.on_disk {
+            *act = Some(Act::Visit(self.path.join(&node.name)));
+            return;
+        }
         match (node.is_dir, node.blocked) {
             (true, _) => self.go(id),
             (_, true) => *act = Some(Act::Blocked),
@@ -166,6 +338,7 @@ impl Browser {
 
     fn keyboard(&mut self, ui: &mut Ui, search: egui::Id, page: usize, act: &mut Option<Act>) {
         let typing = ui.memory(|m| m.has_focus(search));
+        let (alt, copy) = ui.input(|i| (i.modifiers.alt, i.events.iter().any(|e| matches!(e, egui::Event::Copy))));
         let (ctrl, shift, pressed, typed) = ui.input(|i| {
             let keys = [
                 Key::ArrowUp,
@@ -180,6 +353,7 @@ impl Browser {
                 Key::A,
                 Key::F,
                 Key::E,
+                Key::Delete,
             ];
             let pressed: Vec<Key> = keys.into_iter().filter(|&k| i.key_pressed(k)).collect();
             let text =
@@ -198,9 +372,14 @@ impl Browser {
             egui::TextEdit::store_state(ui.ctx(), search, state);
             return;
         }
+        if copy && !typing && !self.selected.is_empty() {
+            *act = Some(Act::Take { drag: false });
+            return;
+        }
         let last = self.rows.len().saturating_sub(1);
         for key in pressed {
             let to = match key {
+                Key::ArrowUp if alt => return self.up(act),
                 Key::ArrowUp => self.cursor.saturating_sub(1),
                 Key::ArrowDown if self.selected.is_empty() => self.cursor,
                 Key::ArrowDown => (self.cursor + 1).min(last),
@@ -214,9 +393,10 @@ impl Browser {
                     }
                     return;
                 }
-                Key::Backspace if !typing => {
-                    let up = self.tree.nodes[self.folder].parent;
-                    return self.go(up);
+                Key::Backspace if !typing => return self.up(act),
+                Key::Delete if !typing && self.editable && !self.selected.is_empty() => {
+                    *act = Some(Act::Delete);
+                    return;
                 }
                 Key::Escape => {
                     self.selected.clear();
@@ -230,7 +410,7 @@ impl Browser {
                     return;
                 }
                 Key::F if ctrl => return ui.memory_mut(|m| m.request_focus(search)),
-                Key::E if ctrl => {
+                Key::E if ctrl && (!self.on_disk || self.all_archives()) => {
                     *act = Some(Act::Extract(self.selection()));
                     return;
                 }
@@ -259,12 +439,13 @@ impl Browser {
         let top = Rect::from_min_size(full.min, vec2(full.width(), 64.0));
         self.top_bar(ui, top, &mut act);
         let bar = Rect::from_min_size(top.left_bottom(), vec2(full.width(), 44.0));
-        self.path_bar(ui, bar, search);
+        self.path_bar(ui, bar, search, &mut act);
         let status = Rect::from_min_max(pos2(full.left(), full.bottom() - 32.0), full.max);
         self.status_bar(ui, status, &mut act);
 
         let mut list = Rect::from_min_max(bar.left_bottom(), status.right_top());
-        let has_folders = self.tree.nodes.iter().any(|n| n.is_dir && n.parent == 0 && !n.name.is_empty());
+        let has_folders =
+            !self.on_disk && self.tree.nodes.iter().any(|n| n.is_dir && n.parent == 0 && !n.name.is_empty());
         if has_folders && full.width() > 780.0 {
             let side = Rect::from_min_max(list.min, pos2(list.left() + 230.0, list.bottom()));
             list.min.x = side.right();
@@ -276,38 +457,79 @@ impl Browser {
 
     fn top_bar(&mut self, ui: &mut Ui, r: Rect, act: &mut Option<Act>) {
         let logo = Rect::from_center_size(pos2(r.left() + 34.0, r.center().y), vec2(28.0, 28.0));
-        let home =
-            ui.interact(logo.expand(8.0), ui.scope_id().with("home"), Sense::click()).on_hover_text("Close archive");
-        home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close archive"));
+        let home = ui.interact(logo.expand(8.0), ui.scope_id().with("home"), Sense::click()).on_hover_text("Home");
+        home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Home"));
         let k = ui.ctx().animate_bool_with_time(home.id, home.hovered() || home.has_focus(), 0.15);
         Chest { open: [k, k * 0.6, k * 0.3], ..Default::default() }.paint(ui.painter(), logo);
         if home.clicked() {
             *act = Some(Act::Home);
         }
+        let x = logo.right() + 16.0;
         let mut right = r.right() - 16.0;
+        // Whatever does not fit is still in the right-click menu.
         let mut button = |ui: &mut Ui, label: &str, width: f32, kind| {
+            if right - width < x + 130.0 {
+                return false;
+            }
             let rect = Rect::from_min_size(pos2(right - width, r.center().y - 18.0), vec2(width, 36.0));
-            right -= width + 8.0;
+            right -= width + 4.0;
             button_at(ui, rect, label, kind, true, 1.0)
         };
-        if button(ui, "Extract all", 112.0, if self.selected.is_empty() { Kind::Primary } else { Kind::Plain }) {
-            *act = Some(Act::Extract(None));
+        let some = !self.selected.is_empty();
+        let picks = self.picks();
+        let mut pick = None;
+        if !self.on_disk {
+            if button(ui, "Extract all", 112.0, if some { Kind::Plain } else { Kind::Primary }) {
+                *act = Some(Act::Extract(None));
+            }
+            if some && button(ui, "Extract selected", 148.0, Kind::Primary) {
+                pick = Some(Pick::Extract);
+            }
+            if button(ui, "Test", 60.0, Kind::Quiet) {
+                *act = Some(Act::Test);
+            }
+            if button(ui, "Info", 58.0, Kind::Quiet) {
+                *act = Some(Act::Info);
+            }
+            if self.editable && button(ui, "Add", 56.0, Kind::Quiet) {
+                *act = Some(Act::Add);
+            }
+            for (label, width, p) in [("Delete", 72.0, Pick::Delete), ("Copy", 62.0, Pick::Copy)] {
+                if some && picks.iter().any(|q| q.1 == p) && button(ui, label, width, Kind::Quiet) {
+                    pick = Some(p);
+                }
+            }
+        } else if some {
+            let mut kind = Kind::Primary;
+            for (label, width, p) in [
+                ("Extract", 92.0, Pick::Extract),
+                ("Compress", 106.0, Pick::Compress),
+                ("Test", 60.0, Pick::Test),
+                ("Info", 58.0, Pick::Info),
+                ("Copy", 62.0, Pick::Copy),
+            ] {
+                if !picks.iter().any(|q| q.1 == p) {
+                    continue;
+                }
+                if button(ui, label, width, kind) {
+                    pick = Some(p);
+                }
+                kind = Kind::Quiet;
+            }
         }
-        if !self.selected.is_empty() && button(ui, "Extract selected", 148.0, Kind::Primary) {
-            *act = Some(Act::Extract(self.selection()));
+        if let Some(pick) = pick {
+            self.run(pick, act);
         }
-        if button(ui, "Check", 72.0, Kind::Quiet) {
-            *act = Some(Act::Test);
-        }
-        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        let x = logo.right() + 16.0;
-        line(ui.painter(), pos2(x, r.center().y - 9.0), &name, bold(16.0), INK, right - x - 12.0);
+        line(ui.painter(), pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), INK, right - x - 12.0);
         let root = &self.tree.nodes[0];
-        let about = format!("{}  ·  {}  ·  {}", self.format, count(root.files, "file"), size(root.size));
+        let about = match self.on_disk {
+            true => self.path.display().to_string(),
+            false => format!("{}  ·  {}  ·  {}", self.format, count(root.files, "file"), size(root.size)),
+        };
         line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), MUTED, right - x - 12.0);
     }
 
-    fn path_bar(&mut self, ui: &mut Ui, r: Rect, search: egui::Id) {
+    fn path_bar(&mut self, ui: &mut Ui, r: Rect, search: egui::Id, act: &mut Option<Act>) {
         let field = Rect::from_min_max(
             pos2((r.right() - 256.0).max(r.center().x), r.top() + 4.0),
             pos2(r.right() - 16.0, r.bottom() - 8.0),
@@ -321,44 +543,79 @@ impl Browser {
             self.selected.clear();
             (self.cursor, self.anchor, self.reveal) = (0, 0, true);
         }
-        let mut x = r.left() + 14.0;
+        let up = Rect::from_center_size(pos2(r.left() + 34.0, r.center().y - 2.0), vec2(32.0, 30.0));
+        let at_top = self.on_disk && self.path.as_os_str().is_empty();
+        let hit = ui.interact(up, ui.scope_id().with("up"), if at_top { Sense::hover() } else { Sense::click() });
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !at_top, "Up"));
+        if !at_top && (hit.hovered() || hit.has_focus()) {
+            ui.painter().rect_filled(up, 8.0, HOVER);
+        }
+        let (c, stroke) = (up.center(), Stroke::new(1.6, if at_top { LINE } else { INK }));
+        ui.painter().line_segment([c + vec2(0.0, 6.0), c - vec2(0.0, 6.0)], stroke);
+        ui.painter().line(vec![c + vec2(-5.0, -1.0), c - vec2(0.0, 6.0), c + vec2(5.0, -1.0)], stroke);
+        if hit.on_hover_text("Up one folder (Backspace)").clicked() {
+            return self.up(act);
+        }
+        let mut x = up.right() + 6.0;
         if !self.search.is_empty() {
             let text = format!("{} for \"{}\"", count(self.rows.len() as u64, "result"), self.search);
             line(ui.painter(), pos2(x + 6.0, r.center().y - 2.0), &text, font(13.5), MUTED, field.left() - x - 20.0);
             return;
         }
-        let trail: Vec<usize> = std::iter::once(0).chain(self.tree.trail(self.folder)).collect();
+        enum To {
+            Node(usize),
+            Disk(PathBuf),
+            Skipped,
+        }
+        let mut trail: Vec<(String, To)> = Vec::new();
+        if self.on_disk {
+            trail.push(("This PC".into(), To::Disk(PathBuf::new())));
+            let mut parts: Vec<&Path> = self.path.ancestors().filter(|p| !p.as_os_str().is_empty()).collect();
+            parts.reverse();
+            for p in parts {
+                let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                trail.push((name, To::Disk(p.to_owned())));
+            }
+        } else {
+            let parent = crate::jobs::parent(&self.path);
+            let name = parent.file_name().map_or_else(|| parent.display().to_string(), |n| n.to_string_lossy().into());
+            trail.push((name, To::Disk(parent.to_owned())));
+            trail.push((self.title(), To::Node(0)));
+            trail.extend(
+                self.tree.trail(self.folder).into_iter().map(|n| (self.tree.nodes[n].name.clone(), To::Node(n))),
+            );
+        }
         // Deep paths keep the start and the last two folders.
-        let shown: Vec<Option<usize>> = match trail.len() {
-            0..=4 => trail.into_iter().map(Some).collect(),
-            n => vec![Some(trail[0]), None, Some(trail[n - 2]), Some(trail[n - 1])],
-        };
-        let each = ((field.left() - x) / shown.len() as f32 - 30.0).max(30.0);
-        let last = shown.len() - 1;
-        for (i, node) in shown.into_iter().enumerate() {
-            let label = match node {
-                None => "…",
-                Some(0) => "Archive",
-                Some(n) => &self.tree.nodes[n].name,
-            };
+        if trail.len() > 5 {
+            trail.splice(2..trail.len() - 2, [("…".into(), To::Skipped)]);
+        }
+        let each = ((field.left() - x) / trail.len() as f32 - 30.0).max(30.0);
+        let last = trail.len() - 1;
+        for (i, (label, to)) in trail.into_iter().enumerate() {
             let at = pos2(x + 6.0, r.center().y - 2.0);
-            let width = line(ui.painter(), at, label, font(13.5), if i == last { INK } else { MUTED }, each);
+            let width = line(ui.painter(), at, &label, font(13.5), if i == last { INK } else { MUTED }, each);
             let cell = Rect::from_min_size(pos2(x, at.y - 14.0), vec2(width + 12.0, 28.0));
             x = cell.right() + 12.0;
             if i == last {
                 break;
             }
             line(ui.painter(), pos2(x - 9.0, at.y), "›", font(14.0), FAINT, 12.0);
-            if let Some(n) = node {
-                let hit = ui.interact(cell, ui.scope_id().with(("crumb", n)), Sense::click());
-                hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                if hit.hovered() || hit.has_focus() {
-                    ui.painter().rect_stroke(cell, 7.0, Stroke::new(1.0, FAINT), StrokeKind::Inside);
+            if matches!(to, To::Skipped) {
+                continue;
+            }
+            let hit = ui.interact(cell, ui.scope_id().with(("crumb", i)), Sense::click());
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            if hit.hovered() || hit.has_focus() {
+                ui.painter().rect_stroke(cell, 7.0, Stroke::new(1.0, FAINT), StrokeKind::Inside);
+            }
+            if hit.clicked() {
+                match to {
+                    To::Node(n) => self.go(n),
+                    To::Disk(_) if !self.on_disk => *act = Some(Act::Out),
+                    To::Disk(path) => *act = Some(Act::Visit(path)),
+                    To::Skipped => {}
                 }
-                if hit.clicked() {
-                    self.go(n);
-                    return;
-                }
+                return;
             }
         }
     }
@@ -372,7 +629,7 @@ impl Browser {
             format!("{} selected  ·  {}", count(self.selected.len() as u64, "item"), size(total))
         };
         line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), MUTED, r.width() / 2.0);
-        if self.format != Format::Zip {
+        if self.on_disk || self.format != Format::Zip {
             return;
         }
         let current = ENCODINGS.iter().find(|e| e.0 == self.encoding).map_or("", |e| e.1);
@@ -501,7 +758,8 @@ impl Browser {
             centered(ui.painter(), body.center(), text, font(14.0), MUTED, body.width());
             return;
         }
-        let (mut click, mut open) = (None, None);
+        let (mut click, mut open, mut pick, mut drag) = (None, None, None, false);
+        let picks = self.picks();
         ui.scope_builder(UiBuilder::new().max_rect(body).id_salt("list"), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt("rows");
@@ -515,7 +773,7 @@ impl Browser {
                     let id = self.rows[row];
                     let node = &self.tree.nodes[id];
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                    let hit = ui.interact(rect, ui.scope_id().with(("row", id)), Sense::CLICK);
+                    let hit = ui.interact(rect, ui.scope_id().with(("row", id)), Sense::CLICK | Sense::DRAG);
                     let chosen = self.selected.contains(&id);
                     hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &node.name));
                     let p = ui.painter();
@@ -523,6 +781,9 @@ impl Browser {
                     let y = rect.center().y;
                     if node.is_dir {
                         folder_icon(p, pos2(rect.left() + 20.0, y), 1.15);
+                    } else if self.on_disk && Format::is_known(Path::new(&node.name)) {
+                        let icon = Rect::from_center_size(pos2(rect.left() + 20.0, y), vec2(16.0, 16.0));
+                        Chest::default().paint(p, icon);
                     } else {
                         file_icon(p, pos2(rect.left() + 20.0, y));
                     }
@@ -548,15 +809,33 @@ impl Browser {
                             line(p, pos2(x + used + 12.0, y), &at, font(12.0), FAINT, room - used - 12.0);
                         }
                     }
-                    p.text(pos2(size_right, y), Align2::RIGHT_CENTER, size(node.size), font(13.0), MUTED);
+                    p.text(
+                        pos2(size_right, y),
+                        Align2::RIGHT_CENTER,
+                        if self.on_disk && node.is_dir { String::new() } else { size(node.size) },
+                        font(13.0),
+                        MUTED,
+                    );
                     if dates {
                         p.text(pos2(size_right + 32.0, y), Align2::LEFT_CENTER, &node.modified, font(13.0), MUTED);
                     }
                     if hit.double_clicked() {
                         open = Some(id);
-                    } else if hit.clicked() {
+                    } else if hit.clicked() || (hit.secondary_clicked() && !chosen) {
                         click = Some(row);
+                    } else if hit.drag_started_by(egui::PointerButton::Primary) {
+                        drag = true;
+                        click = (!chosen).then_some(row);
                     }
+                    hit.context_menu(|ui| {
+                        ui.set_min_width(130.0);
+                        for &(label, p) in &picks {
+                            if ui.button(label).clicked() {
+                                pick = Some(p);
+                                ui.close();
+                            }
+                        }
+                    });
                 }
             });
             let offset = shown.state.clamped_offset().y;
@@ -564,11 +843,17 @@ impl Browser {
         });
         if let Some(row) = click {
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-            self.select(row, ctrl, shift);
+            self.select(row, ctrl && !drag, shift && !drag);
             ui.memory_mut(|m| m.stop_text_input());
         }
         if let Some(id) = open {
             self.activate(id, act);
+        }
+        if let Some(pick) = pick {
+            self.run(pick, act);
+        }
+        if drag {
+            *act = Some(Act::Take { drag: true });
         }
     }
 

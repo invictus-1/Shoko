@@ -14,7 +14,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `sevenz-rust2` 0.27, `lzma-rust2` 0.26 | 7z, LZMA | Rust, a little unsafe in `lzma-rust2` | Active, can write 7z. A path-escape bug (fixed in 0.21.1) was in its extract helper, which we never call. Its multi-threaded reader can be made to use unlimited memory, so we split the stream ourselves. |
 | `bzip2`, `libbz2-rs-sys`, `ppmd-rust` | Older 7z files | Rust ports, with unsafe inside | Come with `sevenz-rust2`. |
 | `aes`, `ctr`, `hmac`, `sha1`, `pbkdf2` | Zip passwords | Rust, with unsafe inside for the processor's AES instructions | RustCrypto, the standard choice. SHA-1 is what the zip standard demands; its known weakness does not affect this use. |
-| `cbc`, `sha2` | 7z passwords | Rust, with unsafe inside | RustCrypto. Come with `sevenz-rust2`. Its default makes passwords quick to guess, so we set the same slowness as 7-Zip. |
+| `cbc`, `sha2` | 7z passwords, SHA-256 checksums | Rust, with unsafe inside | RustCrypto. Come with `sevenz-rust2`. Its default makes passwords quick to guess, so we set the same slowness as 7-Zip. |
 | `getrandom` 0.4 | Random numbers for encryption | Rust, calls Windows | Uses Windows' own generator. |
 | `encoding_rs` | Shift-JIS names | Rust | Firefox's decoder. |
 | `crc32fast` | Checksums | Rust | Hardware-accelerated, no known issues found. |
@@ -22,7 +22,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `egui`, `eframe` 0.37 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Same version as Shorui and Ongaku. Default features are off. |
 | `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
 | `rfd` 0.18 | Windows' own file pickers | Rust, calls Windows | Same version as Shorui and Ongaku. |
-| `windows` 0.62, `raw-window-handle` 0.6 | Installer only: shortcuts, registry, rounded corners | Rust, calls Windows | Microsoft's own bindings. Used in one file, see SECURITY.md. |
+| `windows` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
 
 Fonts are the ones that come with Windows. After changing dependencies, run `python build-support/notices.py`.
 

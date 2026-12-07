@@ -461,7 +461,7 @@ fn random_damage_never_goes_unnoticed() {
     }
     fs::write(root.join("big.bin"), noise(5_000_000, 3)).unwrap();
     let want = tree(&t.join("data"));
-    let quick = CreateOptions { zip_level: 1, zstd_level: 1, lzma_level: 1, password: None };
+    let quick = CreateOptions { zip_level: 1, zstd_level: 1, lzma_level: 1, ..Default::default() };
     let inputs = [root];
     create_zip(&t.join("a.zip"), &inputs, &quick, &Control::default()).unwrap();
     create_fast(&t.join("a.tar.zst"), &inputs, &quick, &Control::default()).unwrap();
@@ -495,5 +495,145 @@ fn random_damage_never_goes_unnoticed() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn archives_can_be_changed() {
+    let t = Temp::new();
+    let root = t.join("写真 v1");
+    fs::create_dir_all(root.join("empty")).unwrap();
+    for (name, len) in [("zero.bin", 0), ("a.bin", 5), ("b.bin", 70_000), ("big.bin", 5 << 20)] {
+        fs::write(root.join(name), noise(len, 3)).unwrap();
+    }
+    let top = root.file_name().unwrap().to_str().unwrap().to_owned();
+    fs::write(t.join("new.txt"), "new").unwrap();
+    fs::create_dir_all(t.join("more/deep")).unwrap();
+    fs::write(t.join("more/deep/x.bin"), noise(3 << 20, 5)).unwrap();
+    let control = Control::default();
+    let first = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_file()).unwrap();
+    let gone = format!("{top}/{}", first.file_name().unwrap().to_str().unwrap());
+    type Make = fn(&Path, &[PathBuf], &CreateOptions, &Control) -> Result<CreateReport>;
+    let all: [(&str, Make, bool); 5] = [
+        ("a.zip", create_zip, false),
+        ("b.zip", create_zip, true),
+        ("a.7z", create_7z, false),
+        ("b.7z", create_7z, true),
+        ("a.tar.zst", create_fast, false),
+    ];
+    for (name, make, locked) in all {
+        let password = if locked { Password::new("pw") } else { None };
+        let archive = t.join(name);
+        let create = CreateOptions { password: password.clone(), ..Default::default() };
+        make(&archive, &[root.clone(), t.join("new.txt")], &create, &control).unwrap();
+        let options = ExtractOptions { password, ..direct() };
+        let unpacked = || {
+            let to = Temp::new();
+            let report = x(&archive, &to.0, &options).unwrap();
+            assert!(report.problems.is_empty() && report.notes.is_empty(), "{name}: {report:?}");
+            tree(&to.0)
+        };
+        let before = unpacked();
+
+        fs::write(t.join("new.txt"), "newer").unwrap();
+        let add = vec![t.join("new.txt"), t.join("more")];
+        let change = Change { remove: [gone.clone()].into(), add, folder: String::new() };
+        if locked {
+            let wrong = ExtractOptions { password: Password::new("no"), ..direct() };
+            for o in [&direct(), &wrong] {
+                assert!(matches!(edit(&archive, &change, o, &control), Err(Error::Password { .. })), "{name}");
+            }
+            assert_eq!(unpacked(), before);
+        }
+        let date = || {
+            let all = list(&archive, &options, &control).unwrap().entries;
+            all.iter().find(|e| e.is_dir && e.name.trim_end_matches('/') == top).unwrap().modified
+        };
+        let old_date = date();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        edit(&archive, &change, &options, &control).unwrap();
+        assert_eq!(date(), old_date, "{name}");
+        let mut expected = before.clone();
+        expected.retain(|(n, _)| *n != gone);
+        expected.iter_mut().find(|(n, _)| n == "new.txt").unwrap().1 = Some(b"newer".to_vec());
+        expected.extend([("more".into(), None), ("more/deep".into(), None)]);
+        expected.push(("more/deep/x.bin".into(), Some(noise(3 << 20, 5))));
+        expected.sort();
+        assert!(unpacked() == expected, "{name}");
+        if locked {
+            // Empty files have nothing to encrypt.
+            let entries = list(&archive, &options, &control).unwrap().entries;
+            assert!(entries.iter().all(|e| e.size == 0 || e.encrypted), "{name}");
+        }
+
+        // Into a folder, then a whole folder away again.
+        let change = Change { add: vec![t.join("new.txt")], folder: "more/deep".into(), ..Default::default() };
+        edit(&archive, &change, &options, &control).unwrap();
+        assert!(unpacked().iter().any(|(n, d)| n == "more/deep/new.txt" && d.as_deref() == Some(b"newer")), "{name}");
+        let change = Change { remove: ["more".into()].into(), ..Default::default() };
+        edit(&archive, &change, &options, &control).unwrap();
+        expected.retain(|(n, _)| n != "more" && !n.starts_with("more/"));
+        assert!(unpacked() == expected, "{name}");
+
+        // Refused changes leave the archive alone: a file over a folder, everything gone, itself.
+        let bytes = fs::read(&archive).unwrap();
+        fs::create_dir_all(t.join("other")).unwrap();
+        fs::write(t.join("other").join(&top), "a file").unwrap();
+        let bad = [
+            Change { add: vec![t.join("other").join(&top)], ..Default::default() },
+            Change { remove: [top.clone(), "new.txt".into()].into(), ..Default::default() },
+            Change { add: vec![t.0.clone()], ..Default::default() },
+        ];
+        for change in bad {
+            assert!(edit(&archive, &change, &options, &control).is_err(), "{name}");
+            assert!(fs::read(&archive).unwrap() == bytes, "{name}");
+        }
+        let left: Vec<_> = fs::read_dir(&t.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(!left.iter().any(|n| n.to_string_lossy().starts_with('.')), "{left:?}");
+    }
+}
+
+/// Needs 14 GB of free space: `cargo test --release -- --ignored huge`
+#[test]
+#[ignore]
+fn huge_zips_can_be_changed() {
+    use std::io::Write;
+    let t = Temp::new();
+    let chunk = noise(64 << 20, 3);
+    let mut big = fs::File::create(t.join("big.bin")).unwrap();
+    (0..68).for_each(|_| big.write_all(&chunk).unwrap());
+    drop(big);
+    fs::write(t.join("z.txt"), "last").unwrap();
+    let (archive, control) = (t.join("a.zip"), Control::default());
+    create_zip(&archive, &[t.join("big.bin"), t.join("z.txt")], &CreateOptions::default(), &control).unwrap();
+    fs::remove_file(t.join("big.bin")).unwrap();
+    fs::write(t.join("new.txt"), "new").unwrap();
+    // First with the new entry past 4 GB, then with everything back below it.
+    let change = Change { add: vec![t.join("new.txt")], ..Default::default() };
+    edit(&archive, &change, &direct(), &control).unwrap();
+    let report = test(&archive, &direct(), &control).unwrap();
+    assert!(report.files == 3 && report.problems.is_empty(), "{report:?}");
+    if let Some(tool) = std::env::var_os("SHOKO_OTHER_TOOL") {
+        assert!(std::process::Command::new(tool).arg("t").arg(&archive).status().unwrap().success());
+    }
+    let change = Change { remove: ["big.bin".into()].into(), ..Default::default() };
+    edit(&archive, &change, &direct(), &control).unwrap();
+    let report = test(&archive, &direct(), &control).unwrap();
+    assert!(report.files == 2 && report.problems.is_empty(), "{report:?}");
+    assert!(fs::metadata(&archive).unwrap().len() < 1000);
+}
+
+#[test]
+fn zips_with_many_files_can_be_changed() {
+    let t = Temp::new();
+    let names: Vec<String> = (0..66_000).map(|i| format!("{i}")).collect();
+    let entries: Vec<(&[u8], &[u8])> = names.iter().map(|n| (n.as_bytes(), b"x".as_slice())).collect();
+    let (archive, control) = (t.join("a.zip"), Control::default());
+    zip_with(&archive, &entries);
+    for (gone, left) in [("7", 65_999), ("8", 65_998)] {
+        let change = Change { remove: [gone.into()].into(), ..Default::default() };
+        edit(&archive, &change, &direct(), &control).unwrap();
+        let report = test(&archive, &direct(), &control).unwrap();
+        assert!(report.files == left && report.problems.is_empty(), "{left}");
     }
 }

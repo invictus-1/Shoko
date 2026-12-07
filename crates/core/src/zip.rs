@@ -20,10 +20,14 @@ const BIG: u64 = 16 << 20;
 
 pub(crate) struct Entry {
     pub info: EntryInfo,
+    /// Where its line in the file list is.
+    pub record: u64,
+    /// Its sizes are written again behind the data.
+    pub streamed: bool,
     way: ZipArchiveEntryWayfinder,
     method: CompressionMethod,
     crc: u32,
-    offset: u64,
+    pub offset: u64,
     symlink: bool,
     aes: Option<AesInfo>,
     /// Old-style encryption: the last byte of its header must decrypt to one of these.
@@ -32,6 +36,10 @@ pub(crate) struct Entry {
 
 pub(crate) struct Zip {
     path: PathBuf,
+    /// For copying raw data.
+    pub file: File,
+    /// Where the file list starts.
+    pub directory: u64,
     archive: ZipArchive<FileReader>,
     pub entries: Vec<Entry>,
 }
@@ -40,6 +48,7 @@ impl Zip {
     pub fn open(path: &Path, encoding: NameEncoding, limits: &Limits) -> Result<Zip> {
         let file = File::open(path).map_err(|e| Error::io(path, e))?;
         let mut buf = vec![0; rawzip::RECOMMENDED_BUFFER_SIZE];
+        let raw_file = file.try_clone().map_err(|e| Error::io(path, e))?;
         let archive = open_archive(file)?;
         limits.check_entries(archive.entries_hint())?;
 
@@ -75,6 +84,8 @@ impl Zip {
                     is_dir: false,
                     encrypted: e.flags().is_encrypted(),
                 },
+                record: e.central_directory_offset(),
+                streamed: e.flags().has_data_descriptor(),
                 way: e.wayfinder(),
                 method,
                 crc: e.crc32(),
@@ -98,12 +109,12 @@ impl Zip {
         for e in &mut entries {
             e.info.is_dir = e.info.size == 0 && e.info.name.ends_with(['/', '\\']);
         }
-        Ok(Zip { path: path.to_owned(), archive, entries })
+        Ok(Zip { path: path.to_owned(), file: raw_file, directory: archive.directory_offset(), archive, entries })
     }
 
     pub fn extract(&self, password: Option<&Password>, out: &Output) -> Result<()> {
         self.reject_overlaps()?;
-        self.try_password(password, out)?;
+        self.try_password(password, |name| out.wants(name))?;
         out.expect(self.entries.iter().map(|e| (e.info.name.as_str(), e.info.size)));
         let mut order: Vec<&Entry> = self.entries.iter().collect();
         order.sort_by_key(|e| std::cmp::Reverse(e.info.size.max(BIG)));
@@ -123,8 +134,8 @@ impl Zip {
 
     /// Asks for a password before anything is written. Looks at several entries: the old encryption
     /// accepts one wrong password in 256, and some archives use more than one password.
-    fn try_password(&self, password: Option<&Password>, out: &Output) -> Result<()> {
-        let locked = self.entries.iter().filter(|e| e.info.encrypted && !e.info.is_dir && out.wants(&e.info.name));
+    pub fn try_password(&self, password: Option<&Password>, wants: impl Fn(&str) -> bool) -> Result<()> {
+        let locked = self.entries.iter().filter(|e| e.info.encrypted && !e.info.is_dir && wants(&e.info.name));
         let (mut tried, mut wrong) = (0, 0);
         for e in locked.take(8) {
             let password = password.ok_or(Error::Password { wrong: false })?;
@@ -135,9 +146,19 @@ impl Zip {
         if wrong * 2 > tried { Err(Error::Password { wrong: true }) } else { Ok(()) }
     }
 
+    pub fn data_end(&self, e: &Entry) -> Result<u64> {
+        Ok(self.archive.get_entry(e.way).map_err(Error::corrupt)?.compressed_data_range().1)
+    }
+
+    pub fn comment(&self) -> Result<Vec<u8>> {
+        let mut comment = Vec::new();
+        self.archive.comment().take(u16::MAX.into()).read_to_end(&mut comment).map_err(Error::corrupt)?;
+        Ok(comment)
+    }
+
     /// Entries sharing the same compressed bytes are how the worst zip bombs work. Uses only the
     /// file list: each entry needs room for its header and data before the next one starts.
-    fn reject_overlaps(&self) -> Result<()> {
+    pub fn reject_overlaps(&self) -> Result<()> {
         const HEADER: u64 = 30;
         let range = |e: &Entry| (e.offset, e.offset.saturating_add(HEADER).saturating_add(e.info.packed.unwrap_or(0)));
         let mut ranges: Vec<_> = self.entries.iter().map(range).collect();
