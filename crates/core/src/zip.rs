@@ -3,13 +3,13 @@
 use crate::extract::EntryInfo;
 use crate::names::{self, NameEncoding};
 use crate::output::{BUFFER, Output};
+use crate::parts::Parts;
 use crate::secret::{AesInfo, AesReader, Password};
 use crate::{Error, Limits, Result, pipeline};
 use rawzip::{
-    CompressionMethod, FileReader, ZipArchive, ZipArchiveEntryWayfinder, extra_fields::ExtraFieldId,
-    time::ZipDateTimeKind, zipcrypto::Decryptor,
+    CompressionMethod, ZipArchive, ZipArchiveEntryWayfinder, extra_fields::ExtraFieldId, time::ZipDateTimeKind,
+    zipcrypto::Decryptor,
 };
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -37,19 +37,18 @@ pub(crate) struct Entry {
 pub(crate) struct Zip {
     path: PathBuf,
     /// For copying raw data.
-    pub file: File,
+    pub file: Parts,
     /// Where the file list starts.
     pub directory: u64,
-    archive: ZipArchive<FileReader>,
+    archive: ZipArchive<Parts>,
     pub entries: Vec<Entry>,
 }
 
 impl Zip {
     pub fn open(path: &Path, encoding: NameEncoding, limits: &Limits) -> Result<Zip> {
-        let file = File::open(path).map_err(|e| Error::io(path, e))?;
+        let file = Parts::open(path)?;
         let mut buf = vec![0; rawzip::RECOMMENDED_BUFFER_SIZE];
-        let raw_file = file.try_clone().map_err(|e| Error::io(path, e))?;
-        let archive = open_archive(file)?;
+        let archive = open_archive(Parts::open(path)?)?;
         limits.check_entries(archive.entries_hint())?;
 
         let mut entries = Vec::new();
@@ -109,7 +108,7 @@ impl Zip {
         for e in &mut entries {
             e.info.is_dir = e.info.size == 0 && e.info.name.ends_with(['/', '\\']);
         }
-        Ok(Zip { path: path.to_owned(), file: raw_file, directory: archive.directory_offset(), archive, entries })
+        Ok(Zip { path: path.to_owned(), file, directory: archive.directory_offset(), archive, entries })
     }
 
     pub fn extract(&self, password: Option<&Password>, out: &Output) -> Result<()> {
@@ -123,7 +122,7 @@ impl Zip {
             false,
             |send| order.into_iter().try_for_each(send),
             // Windows lets only one thread at a time read through a handle, so each gets its own.
-            || (File::open(&self.path).ok().and_then(|f| open_archive(f).ok()), vec![0; BUFFER]),
+            || (Parts::open(&self.path).ok().and_then(|f| open_archive(f).ok()), vec![0; BUFFER]),
             |(own, buf), e: &Entry| {
                 let archive = own.as_ref().unwrap_or(&self.archive);
                 out.settle(&e.info.name, extract_one(archive, e, password, out, buf))
@@ -170,8 +169,9 @@ impl Zip {
     }
 }
 
-fn open_archive(file: File) -> Result<ZipArchive<FileReader>> {
-    ZipArchive::from_file(file, &mut vec![0; rawzip::RECOMMENDED_BUFFER_SIZE]).map_err(Error::corrupt)
+fn open_archive(file: Parts) -> Result<ZipArchive<Parts>> {
+    let (len, mut buf) = (file.len(), vec![0; rawzip::RECOMMENDED_BUFFER_SIZE]);
+    rawzip::ZipLocator::new().locate_in_reader(file, &mut buf, len).map_err(|(_, e)| Error::corrupt(e))
 }
 
 enum Unlocked<R> {
@@ -193,7 +193,7 @@ fn unlock<R: Read + Clone>(data: R, e: &Entry, password: &Password) -> Result<Un
 }
 
 fn extract_one(
-    archive: &ZipArchive<FileReader>,
+    archive: &ZipArchive<Parts>,
     e: &Entry,
     password: Option<&Password>,
     out: &Output,

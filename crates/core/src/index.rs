@@ -4,8 +4,8 @@
 //! frames other tools ignore: our file list, and a standard zstd "seekable format" table.
 //! The file list is never trusted: extraction checks each entry against the real tar header.
 
-use crate::{Error, Result, platform::read_exact_at};
-use std::fs::File;
+use crate::parts::Parts;
+use crate::{Error, Result};
 
 const LIST_MAGIC: u32 = 0x184D_2A5D;
 const SEEK_MAGIC: u32 = 0x184D_2A5E;
@@ -91,14 +91,15 @@ pub(crate) fn encode(frames: &[(u32, u32)], items: &[Item]) -> Result<Vec<u8>> {
 }
 
 /// `None` when there is no index, or it is not one we can rely on. The caller then streams.
-pub(crate) fn read(file: &File, file_len: u64, max_entries: u64) -> Option<Index> {
+pub(crate) fn read(file: &Parts, max_entries: u64) -> Option<Index> {
+    let file_len = file.len();
     let at = |len: u64, offset: u64| -> Option<Vec<u8>> {
         // Never allocate more than the file actually holds.
         if offset.checked_add(len)? > file_len {
             return None;
         }
         let mut buf = vec![0; usize::try_from(len).ok()?];
-        read_exact_at(file, &mut buf, offset).ok()?;
+        file.read_exact_at(&mut buf, offset).ok()?;
         Some(buf)
     };
     let footer = at(9, file_len.checked_sub(9)?)?;

@@ -2,7 +2,8 @@ use crate::names::NameEncoding;
 use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
 use crate::sanitize::sanitize;
 use crate::secret::Password;
-use crate::{Control, Error, Format, Limits, Result, platform, sevenz::SevenZ, tarball, zip::Zip};
+use crate::{Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, rar::Rar, sevenz::SevenZ, zip::Zip};
+use crate::{platform, tarball};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -26,6 +27,15 @@ impl EntryInfo {
             format!("{:04}-{:02}-{:02} {:02}:{:02}", d.year(), d.month(), d.day(), d.hour(), d.minute())
         })
     }
+}
+
+/// A date and time as MS-DOS packed them, in the local time of whoever made the archive.
+pub(crate) fn dos_time(date: u16, time: u16) -> Option<SystemTime> {
+    let part = |n: u16, shift: u16, bits: u16| ((n >> shift) & ((1 << bits) - 1)) as i8;
+    let (year, month, day) = ((date >> 9) as i16 + 1980, part(date, 5, 4), part(date, 0, 5));
+    let (hour, minute, second) = (part(time, 11, 5), part(time, 5, 6), part(time, 0, 5) * 2);
+    let local = jiff::civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
+    jiff::tz::TimeZone::system().to_timestamp(local).ok()?.try_into().ok()
 }
 
 #[derive(Debug)]
@@ -56,11 +66,14 @@ pub struct ExtractOptions {
     pub limits: Limits,
 }
 
+/// All parts of the archive together.
 fn size_of(path: &Path) -> Result<u64> {
-    Ok(fs::metadata(path).map_err(|e| Error::io(path, e))?.len())
+    let size = |p: PathBuf| fs::metadata(&p).map(|m| m.len()).map_err(|e| Error::io(&p, e));
+    Format::all_parts(path).into_iter().map(size).try_fold(0u64, |sum, n| Ok(sum.saturating_add(n?)))
 }
 
 pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Listing> {
+    let archive = &Format::first_part(archive);
     let format = Format::detect(archive)?;
     let limits = &options.limits;
     let (instant, entries) = match format {
@@ -69,6 +82,10 @@ pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
             (true, zip.entries.into_iter().map(|e| e.info).collect())
         }
         Format::SevenZ => (true, SevenZ::open(archive, options.password.as_ref(), limits)?.list()),
+        Format::Rar => (true, Rar::open(archive, options.password.as_ref(), options.encoding, limits)?.list()),
+        Format::Iso => (true, Iso::open(archive, options.encoding, limits)?.list()),
+        Format::Cab => (true, Cab::open(archive, options.encoding, limits)?.list()),
+        Format::Lzh => (true, Lzh::open(archive, options.encoding, limits)?.list()),
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((_, index)) => (true, index.items.iter().map(EntryInfo::from).collect()),
             None => {
@@ -87,10 +104,12 @@ pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
 
 /// Reads and verifies everything without writing anything.
 pub fn test(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
+    let archive = &Format::first_part(archive);
     unpack(archive, Format::detect(archive)?, None, options, control)
 }
 
 pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
+    let archive = &Format::first_part(archive);
     let format = Format::detect(archive)?;
     fs::create_dir_all(into).map_err(|e| Error::io(into, e))?;
     if options.destination == Destination::Direct || matches!(format, Format::Single(_)) {
@@ -126,6 +145,12 @@ fn unpack(
     match format {
         Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(options.password.as_ref(), &out)?,
         Format::SevenZ => SevenZ::open(archive, options.password.as_ref(), limits)?.extract(&out)?,
+        Format::Rar => {
+            Rar::open(archive, options.password.as_ref(), options.encoding, limits)?.extract(&out, limits)?
+        }
+        Format::Iso => Iso::open(archive, options.encoding, limits)?.extract(&out)?,
+        Format::Cab => Cab::open(archive, options.encoding, limits)?.extract(&out)?,
+        Format::Lzh => Lzh::open(archive, options.encoding, limits)?.extract(&out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((file, index)) => tarball::extract_indexed(&file, &index, &out)?,
             None => tarball::extract_stream(archive, c, options.encoding, limits, &out)?,

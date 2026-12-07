@@ -2,7 +2,7 @@
 //! a failure at any point leaves the original as it was.
 
 use crate::extract::make_dir;
-use crate::platform::read_exact_at;
+use crate::parts::Parts;
 use crate::sanitize::sanitize;
 use crate::zip::{Entry, Zip};
 use crate::{Control, CreateOptions, CreateReport, Destination, Error, ExtractOptions, Format, Password, Result};
@@ -251,7 +251,7 @@ impl<'a> Merge<'a> {
             while from < stop {
                 self.control.check()?;
                 let n = (stop - from).min(buf.len() as u64) as usize;
-                read_exact_at(file, &mut buf[..n], from).map_err(Error::corrupt)?;
+                file.read_exact_at(&mut buf[..n], from).map_err(Error::corrupt)?;
                 self.write(&buf[..n])?;
                 self.control.bytes_done.fetch_add(n as u64, Relaxed);
                 from += n as u64;
@@ -263,13 +263,13 @@ impl<'a> Merge<'a> {
     }
 
     /// The entry's line in the file list, unchanged except for where its data now is.
-    fn record(&mut self, file: &File, e: &Entry, moved: u64) -> Result<()> {
+    fn record(&mut self, file: &Parts, e: &Entry, moved: u64) -> Result<()> {
         let mut head = [0; 46];
-        read_exact_at(file, &mut head, e.record).map_err(Error::corrupt)?;
+        file.read_exact_at(&mut head, e.record).map_err(Error::corrupt)?;
         let len = |at: usize| usize::from(u16::from_le_bytes([head[at], head[at + 1]]));
         let (name, extra) = (len(28), len(30));
         let mut rest = vec![0; name + extra + len(32)];
-        read_exact_at(file, &mut rest, e.record + 46).map_err(Error::corrupt)?;
+        file.read_exact_at(&mut rest, e.record + 46).map_err(Error::corrupt)?;
 
         let (size, packed) = (e.info.size, e.info.packed.unwrap_or(0));
         let big: Vec<u8> =

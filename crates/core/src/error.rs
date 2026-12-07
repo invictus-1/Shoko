@@ -13,6 +13,8 @@ pub enum Error {
         /// False when none was given.
         wrong: bool,
     },
+    /// This piece of a split archive is not there.
+    Missing(String),
     /// A zip-bomb limit was hit.
     Limit(String),
     Io {
@@ -28,10 +30,15 @@ impl Error {
     pub(crate) fn io(path: &Path, source: io::Error) -> Self {
         Error::Io { context: path.display().to_string(), source }
     }
+    /// A piece of a split archive is not there.
+    pub(crate) fn missing(piece: &Path) -> Self {
+        let name = piece.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Error::Missing(name)
+    }
     /// Errors that must stop the whole job rather than only the current entry.
     pub(crate) fn is_fatal(&self) -> bool {
         match self {
-            Error::Cancelled | Error::Limit(_) => true,
+            Error::Cancelled | Error::Limit(_) | Error::Missing(_) => true,
             Error::Io { source, .. } => source.kind() == io::ErrorKind::StorageFull,
             _ => false,
         }
@@ -46,6 +53,7 @@ impl fmt::Display for Error {
             Error::Corrupt(m) => write!(f, "damaged archive: {m}"),
             Error::Password { wrong: false } => write!(f, "needs a password"),
             Error::Password { wrong: true } => write!(f, "wrong password, or the archive is damaged"),
+            Error::Missing(m) => write!(f, "{m} is missing"),
             Error::Limit(m) => write!(f, "stopped by safety limit: {m}"),
             Error::Io { context, source } => write!(f, "{context}: {source}"),
         }

@@ -3,13 +3,12 @@
 
 use crate::extract::EntryInfo;
 use crate::output::{BUFFER, Output, fill};
-use crate::platform::read_exact_at;
+use crate::parts::Parts;
 use crate::sanitize::SafePath;
 use crate::secret::Password;
 use crate::{Error, Limits, Result, pipeline};
 use lzma_rust2::Lzma2Reader;
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as LibError, Password as LibPassword};
-use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -69,8 +68,8 @@ struct Job<'a> {
 
 impl SevenZ {
     pub fn open(path: &Path, password: Option<&Password>, limits: &Limits) -> Result<SevenZ> {
-        let file = File::open(path).map_err(|e| Error::io(path, e))?;
-        let size = file.metadata().map_err(|e| Error::io(path, e))?.len();
+        let file = Parts::open(path)?;
+        let size = file.len();
         // A tiny file must not be able to claim a gigantic file list.
         let limit = size.saturating_mul(16).saturating_add(20 * MB).min(512 * MB);
         let mut reader = BufReader::new(file);
@@ -182,7 +181,7 @@ impl SevenZ {
         if self.password.is_empty() {
             return Err(Error::Password { wrong: false });
         }
-        let file = File::open(&self.path).map_err(|e| Error::io(&self.path, e))?;
+        let file = Parts::open(&self.path)?;
         let mut source = BufReader::with_capacity(64 << 10, file);
         let decoder = self.decoder(block, &mut source);
         // A wrong password fails at once in compressed data. Stored data needs its checksum.
@@ -198,7 +197,7 @@ impl SevenZ {
         })
     }
 
-    fn decoder<'a>(&'a self, block: usize, source: &'a mut BufReader<File>) -> BlockDecoder<'a, BufReader<File>> {
+    fn decoder<'a>(&'a self, block: usize, source: &'a mut BufReader<Parts>) -> BlockDecoder<'a, BufReader<Parts>> {
         // The library's own threads could be made to use unlimited memory, so it gets one.
         let limit = (MAX_DICTIONARY / 1024) as usize + 1024;
         BlockDecoder::new_with_memory_limit(1, limit, block, &self.archive, &self.password, source)
@@ -264,9 +263,9 @@ impl SevenZ {
             workers_for(memory + MB),
             false,
             |send| blocks.iter().try_for_each(send),
-            || (File::open(&self.path).map(|f| BufReader::with_capacity(64 << 10, f)), vec![0; BUFFER]),
+            || (Parts::open(&self.path).map(|f| BufReader::with_capacity(64 << 10, f)), vec![0; BUFFER]),
             |(source, buf), block: &Block| {
-                let source = source.as_mut().map_err(|e| Error::io(&self.path, e.kind().into()))?;
+                let source = source.as_mut().map_err(|e| Error::corrupt(e))?;
                 let (mut done, mut stopped, mut mismatch) = (0, None, false);
                 let decoder = self.decoder(block.index, source);
                 // A panic in here is turned into an error by the pipeline and would stop the whole job.
@@ -349,13 +348,13 @@ impl SevenZ {
             workers_for(max_piece + u64::from(dictionary)),
             true,
             |send| blocks.iter().enumerate().try_for_each(|(i, b)| self.find_pieces(i, b, max_piece, send)),
-            || File::open(&self.path),
+            || Parts::open(&self.path),
             |file, piece: Piece| {
                 if piece.unpacked == 0 {
                     return Ok((piece, Ok(Vec::new())));
                 }
                 let mut decode = || -> Result<Vec<u8>> {
-                    let file = file.as_mut().map_err(|e| Error::io(&self.path, e.kind().into()))?;
+                    let file = file.as_mut().map_err(|e| Error::corrupt(e))?;
                     let mut reader = piece.reader(file).map_err(Error::corrupt)?;
                     let mut data = vec![0; piece.unpacked as usize];
                     for part in data.chunks_mut(MB as usize) {
@@ -409,7 +408,7 @@ impl SevenZ {
         let start = [self.archive.pack_pos(), map.pack_stream_offsets()[stream]];
         let start = start.into_iter().fold(DATA_START, u64::saturating_add);
         let end = start.saturating_add(self.archive.pack_sizes()[stream]);
-        let file = File::open(&self.path).map_err(|e| Error::io(&self.path, e))?;
+        let file = Parts::open(&self.path)?;
         let mut headers = Headers { file, buf: vec![0; MB as usize], start: 0, len: 0 };
 
         let mut piece = Piece { block, start, end: start, unpacked: 0, dictionary };
@@ -543,7 +542,7 @@ impl Piece {
 }
 
 struct Headers {
-    file: File,
+    file: Parts,
     buf: Vec<u8>,
     start: u64,
     len: usize,
@@ -556,7 +555,7 @@ impl Headers {
         if at.checked_add(6)? > self.start + self.len as u64 || at < self.start {
             self.len = end.checked_sub(at)?.min(self.buf.len() as u64) as usize;
             self.start = at;
-            read_exact_at(&self.file, &mut self.buf[..self.len], at).ok()?;
+            self.file.read_exact_at(&mut self.buf[..self.len], at).ok()?;
         }
         let head = &self.buf[(at - self.start) as usize..self.len];
         let control = *head.first()?;
@@ -600,7 +599,7 @@ impl Pieces<'_> {
         // Pieces of an earlier block are left over from one that broke.
         if piece.block == self.block {
             self.now = Some(if piece.unpacked == 0 {
-                let file = File::open(self.path).map_err(|e| Error::io(self.path, e))?;
+                let file = Parts::open(self.path)?;
                 Box::new(piece.reader(file).map_err(Error::corrupt)?)
             } else {
                 Box::new(Cursor::new(data?))

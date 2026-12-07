@@ -72,6 +72,8 @@ pub(crate) struct Output<'a> {
     dirs: Mutex<HashSet<PathBuf>>,
     /// Lowercased paths taken by this archive, with the last number handed out for each.
     claimed: Mutex<HashMap<String, u32>>,
+    /// Where each file went, for formats that store equal files only once.
+    places: Mutex<Option<HashMap<String, PathBuf>>>,
     problems: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
 }
@@ -106,6 +108,7 @@ impl<'a> Output<'a> {
             files: AtomicU64::new(0),
             dirs: Mutex::default(),
             claimed: Mutex::default(),
+            places: Mutex::default(),
             problems: Mutex::default(),
             notes: Mutex::default(),
         })
@@ -155,6 +158,10 @@ impl<'a> Output<'a> {
 
     pub fn wants(&self, name: &str) -> bool {
         self.selection.is_none_or(|s| sanitize(name).is_ok_and(|p| s.place(p).is_some()))
+    }
+
+    pub fn takes_all(&self) -> bool {
+        self.selection.is_none()
     }
 
     /// Unpacked size of everything that will be written, for progress.
@@ -261,6 +268,9 @@ impl<'a> Output<'a> {
                 Err(e) => return Err(Error::io(&target, e)),
             }
         };
+        if let Some(places) = &mut *lock(&self.places) {
+            places.entry(path.to_string()).or_insert_with(|| out.replace.as_ref().unwrap_or(&out.path).clone());
+        }
         let saved = out.replace.as_ref().unwrap_or(&out.path).file_name().unwrap_or_default().to_string_lossy();
         if saved != name.as_str() {
             self.note(format!("{} already exists, saved as {saved}", printable(name)));
@@ -276,6 +286,26 @@ impl<'a> Output<'a> {
             }
         }
         Ok(Some(out))
+    }
+
+    /// Keeps track of where files go, so `duplicate` can find them.
+    pub fn remember(&self) {
+        *lock(&self.places) = Some(HashMap::new());
+    }
+
+    /// Writes `name` as a copy of `of`, another file from this archive that is already unpacked.
+    pub fn duplicate(&self, name: &str, of: &str, modified: Option<SystemTime>) -> Result<()> {
+        let Some(path) = self.accept(name, false) else { return Ok(()) };
+        if self.root.is_none() {
+            return Ok(());
+        }
+        let source = sanitize(of).ok().and_then(|p| self.selection.map_or(Some(p.clone()), |s| s.place(p)));
+        let source = source.and_then(|p| lock(&self.places).as_ref()?.get(&p.to_string()).cloned());
+        let same = || Error::Unsupported(format!("it is a copy of {}, which was not unpacked", printable(of)));
+        let mut source = File::open(source.ok_or_else(same)?).map_err(|_| same())?;
+        let Some(mut file) = self.create(&path)? else { return Ok(()) };
+        file.copy(&mut source, &mut vec![0; BUFFER], u64::MAX, |_| {})?;
+        file.finish(modified)
     }
 
     /// Counts real output against the zip-bomb limits.

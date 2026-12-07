@@ -5,12 +5,12 @@ use crate::format::Compression;
 use crate::index::{self, Frame, Index, Item};
 use crate::names::{self, NameEncoding};
 use crate::output::{BUFFER, OutFile, Output, fill};
-use crate::platform::read_exact_at;
+use crate::parts::Parts;
 use crate::sanitize::SafePath;
-use crate::{Control, Error, Limits, Result, pipeline};
+use crate::{Control, Error, Limits, Result, pipeline, stream};
+use lzma_rust2::XzReader;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 use std::rc::Rc;
@@ -19,28 +19,28 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 use tar::EntryType;
 
-/// Files up to this size are handed to the worker pool; creating files is the slow part.
-const SMALL: u64 = 1 << 20;
+/// The strongest usual xz setting needs 65 MB. Some people pick more by hand.
+const MAX_XZ_KB: u32 = 1 << 20;
 /// Most header data one entry may have. Stops a fake "long name" from eating all memory.
 const MAX_HEADERS: u64 = 4 << 20;
 
 pub(crate) fn open_stream(path: &Path, compression: Compression) -> Result<Box<dyn Read>> {
-    let file = File::open(path).map_err(|e| Error::io(path, e))?;
-    let raw = BufReader::with_capacity(1 << 20, file);
+    let raw = BufReader::with_capacity(1 << 20, Parts::open(path)?);
     Ok(match compression {
         Compression::None => Box::new(raw),
         Compression::Gzip => Box::new(flate2::bufread::MultiGzDecoder::new(raw)),
+        Compression::Xz => Box::new(XzReader::new_mem_limit(raw, true, MAX_XZ_KB)),
+        Compression::Bzip2 => Box::new(bzip2::bufread::MultiBzDecoder::new(raw)),
         Compression::Zstd => Box::new(zstd::stream::read::Decoder::with_buffer(raw).map_err(Error::corrupt)?),
     })
 }
 
-pub(crate) fn open_index(path: &Path, compression: Compression, limits: &Limits) -> Option<(File, Index)> {
+pub(crate) fn open_index(path: &Path, compression: Compression, limits: &Limits) -> Option<(Parts, Index)> {
     if compression != Compression::Zstd {
         return None;
     }
-    let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let index = index::read(&file, len, limits.max_entries)?;
+    let file = Parts::open(path).ok()?;
+    let index = index::read(&file, limits.max_entries)?;
     Some((file, index))
 }
 
@@ -143,48 +143,21 @@ pub(crate) fn extract_stream(
     limits: &Limits,
     out: &Output,
 ) -> Result<()> {
-    pipeline::run(
-        256,
-        false,
-        |send| {
-            let mut buf = vec![0; BUFFER];
-            walk(open_stream(path, compression)?, encoding, limits, |info, kind, mut data| {
-                let plain = kind.is_file() || kind == EntryType::Continuous || kind == EntryType::GNUSparse;
-                if !plain && !info.is_dir {
-                    out.problem(&info.name, "links and special files are not created");
-                    return Ok(());
-                }
-                let Some(safe) = out.accept(&info.name, info.is_dir) else { return Ok(()) };
-                if info.is_dir {
-                    return out.settle(&info.name, out.make_dir(&safe));
-                }
-                if info.size <= SMALL {
-                    let mut bytes = Vec::with_capacity(info.size as usize);
-                    data.take(info.size + 1).read_to_end(&mut bytes).map_err(Error::corrupt)?;
-                    if bytes.len() as u64 != info.size {
-                        return Err(Error::Corrupt("the archive ends early".into()));
-                    }
-                    return send((info, safe, bytes));
-                }
-                let mut file = match out.create(&safe) {
-                    Ok(Some(f)) => f,
-                    Ok(None) => return Ok(()),
-                    Err(e) => return out.settle(&info.name, Err(e)),
-                };
+    stream::unpack(out, |taker| {
+        walk(open_stream(path, compression)?, encoding, limits, |info, kind, data| {
+            let plain = kind.is_file() || kind == EntryType::Continuous || kind == EntryType::GNUSparse;
+            if !plain && !info.is_dir {
+                out.problem(&info.name, "links and special files are not created");
+                return Ok(());
+            }
+            match out.accept(&info.name, info.is_dir) {
+                None => Ok(()),
+                Some(path) if info.is_dir => out.settle(&info.name, out.make_dir(&path)),
                 // A damaged stream loses every later entry too, so failures here stop the job.
-                file.copy(&mut data, &mut buf, info.size, |_| {})?;
-                if file.written != info.size {
-                    return Err(Error::Corrupt("the archive ends early".into()));
-                }
-                file.finish(info.modified)
-            })
-        },
-        || (),
-        |_, (info, safe, bytes): (EntryInfo, SafePath, Vec<u8>)| {
-            out.settle(&info.name, write_file(&safe, &bytes, info.modified, out))
-        },
-        pipeline::drain,
-    )
+                Some(path) => taker.file(path, Some(info.size), info.modified, data),
+            }
+        })
+    })
 }
 
 fn write_file(path: &SafePath, data: &[u8], modified: Option<SystemTime>, out: &Output) -> Result<()> {
@@ -229,7 +202,7 @@ fn items_in<'i>(items: &'i [Item], f: &Frame) -> impl Iterator<Item = (usize, &'
     items.iter().enumerate().skip(first).take_while(move |(_, i)| i.start < end)
 }
 
-pub(crate) fn extract_indexed<'a>(file: &File, index: &Index, out: &'a Output<'a>) -> Result<()> {
+pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'a>) -> Result<()> {
     out.expect(index.items.iter().map(|i| (i.name.as_str(), i.size)));
     let mut spanning: HashMap<usize, Spanning<'a>> = HashMap::new();
     for f in &index.frames {
@@ -247,7 +220,7 @@ pub(crate) fn extract_indexed<'a>(file: &File, index: &Index, out: &'a Output<'a
     let work = |w: &mut Worker, f: Frame| -> Result<()> {
         out.control.check()?;
         w.packed.resize(f.packed as usize, 0);
-        read_exact_at(file, &mut w.packed, f.packed_start).map_err(Error::corrupt)?;
+        file.read_exact_at(&mut w.packed, f.packed_start).map_err(Error::corrupt)?;
         w.plain.clear();
         w.plain.reserve(f.size as usize);
         let zstd = w.zstd.as_mut().ok_or_else(|| Error::corrupt("could not start the decoder"))?;

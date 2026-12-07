@@ -1,6 +1,7 @@
 //! Archive engine: formats, parallel pipeline and extraction safety. No UI code lives here.
 #![forbid(unsafe_code)]
 
+mod cab;
 mod checksum;
 mod control;
 mod create;
@@ -9,14 +10,20 @@ mod error;
 mod extract;
 mod format;
 mod index;
+mod iso;
+mod lzh;
 pub mod names;
 mod output;
+mod parts;
 mod pipeline;
 mod platform;
+mod rar;
 pub mod sanitize;
 mod secret;
 mod sevenz;
+mod stream;
 mod tarball;
+mod udf;
 mod zip;
 
 pub use checksum::{Checksums, checksums};
