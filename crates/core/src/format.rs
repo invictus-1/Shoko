@@ -117,6 +117,8 @@ impl Format {
         let first = || -> Option<PathBuf> {
             let name = path.file_name()?.to_str()?;
             if let Some((stem, n, width)) = parts::numbered(name) {
+                // After .999 comes .1000, still in the set that starts with .001.
+                let width = if n > 999 { 3 } else { width };
                 return (n > 1).then(|| path.with_file_name(format!("{stem}.{:0width$}", 1)));
             }
             let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty())?;
@@ -132,6 +134,15 @@ impl Format {
             old.then(|| path.with_file_name(format!("{stem}.{rar}")))
         };
         first().unwrap_or_else(|| path.to_owned())
+    }
+
+    /// One file cut into numbered pieces. RAR has its own kind of parts.
+    pub(crate) fn is_cut(path: &Path) -> bool {
+        path.file_name().and_then(|n| n.to_str()).and_then(parts::numbered).is_some()
+    }
+
+    pub fn is_7z(path: &Path) -> bool {
+        Format::from_name(path).is_some_and(|(f, _)| f == Format::SevenZ) && !Format::is_cut(path)
     }
 
     /// Every file that belongs to an archive in several parts, the first one included.
@@ -212,6 +223,8 @@ mod tests {
         let first = |name: &str| Format::first_part(Path::new(name)).to_str().unwrap().to_owned();
         for (part, start) in [
             ("a.7z.002", "a.7z.001"),
+            ("a.7z.1000", "a.7z.001"),
+            ("a.7z.0002", "a.7z.0001"),
             ("a.part3.rar", "a.part1.rar"),
             ("a.PART03.RAR", "a.PART01.RAR"),
             ("a.b.part010.rar", "a.b.part001.rar"),

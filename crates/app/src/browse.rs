@@ -5,7 +5,7 @@ use crate::model::{Sort, Tree};
 use egui::{Align2, Key, Painter, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{Control, EntryInfo, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
 use shoko_look::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -25,6 +25,23 @@ pub struct Loading {
     pub back: String,
     pub control: Arc<Control>,
     pub result: mpsc::Receiver<shoko_core::Result<Browser>>,
+    /// Set for an archive that came out of the one on screen.
+    pub nest: Option<TempDir>,
+}
+
+/// A folder that is deleted when nobody needs it any more.
+pub struct TempDir(pub PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The archive around the one on screen, just as it was left.
+pub struct Outer {
+    pub browser: Browser,
+    pub _copy: TempDir,
 }
 
 impl Loading {
@@ -43,7 +60,7 @@ impl Loading {
             let _ = send.send(read.unwrap_or_else(|_| Err(Error::Corrupt("the file list is unreadable".into()))));
             ctx.request_repaint();
         });
-        Loading { path, encoding, back: String::new(), control, result }
+        Loading { path, encoding, back: String::new(), control, result, nest: None }
     }
 }
 
@@ -88,12 +105,14 @@ pub enum Act {
     Home,
     Settings,
     Open(usize),
+    /// A quick look.
+    Preview(usize),
     Extract(Option<Selection>),
     Test,
     Encoding(NameEncoding),
     Blocked,
-    /// Up from the top of an archive or folder on disk.
-    Out,
+    /// Up from the top of an archive or folder on disk, this many times.
+    Leave(usize),
     /// Open something on disk.
     Visit(PathBuf),
     /// Hand the selected files to another program.
@@ -102,6 +121,9 @@ pub enum Act {
     },
     Add,
     Delete,
+    Rename,
+    NewFolder,
+    Convert,
     Info,
     Compress,
 }
@@ -109,10 +131,13 @@ pub enum Act {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Open,
+    Preview,
     Extract,
     Copy,
     Compress,
+    Convert,
     Test,
+    Rename,
     Delete,
     Info,
 }
@@ -127,6 +152,8 @@ pub struct Browser {
     pub on_disk: bool,
     /// Shoko can add and delete files here.
     pub editable: bool,
+    /// Set while looking at an archive inside another one.
+    pub outer: Option<Box<Outer>>,
     pub format: Format,
     pub folder: usize,
     search: String,
@@ -159,12 +186,8 @@ impl Browser {
             password: options.password,
             tree,
             on_disk: false,
-            editable: match listing.format {
-                Format::Zip | Format::SevenZ => true,
-                // Only the kind Shoko makes: it has an index.
-                Format::Tar(_) => listing.instant,
-                Format::Single(_) => false,
-            },
+            editable: listing.editable,
+            outer: None,
             format: listing.format,
             folder: 0,
             search: String::new(),
@@ -183,8 +206,8 @@ impl Browser {
     }
 
     fn folder(path: PathBuf, tree: Tree) -> Browser {
-        let nothing = Listing { format: Format::Zip, instant: true, entries: Vec::new() };
-        Browser { tree, on_disk: true, editable: false, ..Browser::new(path, nothing, ExtractOptions::default()) }
+        let nothing = Listing { format: Format::Zip, instant: true, editable: false, entries: Vec::new() };
+        Browser { tree, on_disk: true, ..Browser::new(path, nothing, ExtractOptions::default()) }
     }
 
     pub fn title(&self) -> String {
@@ -193,6 +216,53 @@ impl Browser {
             None if self.path.as_os_str().is_empty() => "This PC".into(),
             None => self.path.display().to_string(),
         }
+    }
+
+    /// Puts this archive inside the one it came out of. Changes would only reach the copy on screen.
+    pub fn put_inside(&mut self, browser: Browser, copy: TempDir) {
+        self.outer = Some(Box::new(Outer { browser, _copy: copy }));
+        self.editable = false;
+    }
+
+    /// The archives around this one, nearest first.
+    fn around(&self) -> Vec<&Browser> {
+        std::iter::successors(self.outer.as_ref(), |o| o.browser.outer.as_ref()).map(|o| &o.browser).collect()
+    }
+
+    /// The real folder this is all in, where new files should go.
+    pub fn home(&self) -> PathBuf {
+        let outermost = self.around().last().map_or(&self.path, |b| &b.path);
+        crate::jobs::parent(outermost).to_owned()
+    }
+
+    /// Selects the next file up or down the list, past folders.
+    pub fn step(&mut self, by: isize) -> Option<usize> {
+        let mut row = self.cursor;
+        loop {
+            row = row.checked_add_signed(by).filter(|&r| r < self.rows.len())?;
+            let node = &self.tree.nodes[self.rows[row]];
+            if !node.is_dir && !node.blocked {
+                self.select(row, false, false);
+                self.reveal = true;
+                return Some(self.rows[row]);
+            }
+        }
+    }
+
+    /// The one selected thing, if it can be renamed.
+    pub fn renamable(&self) -> Option<usize> {
+        let one = self.selected.iter().next().filter(|_| self.editable && self.selected.len() == 1);
+        one.copied().filter(|&i| !self.tree.nodes[i].blocked)
+    }
+
+    /// The selected file, if a quick look at it makes sense.
+    fn peekable(&self) -> Option<usize> {
+        let one = self.selected.iter().next().filter(|_| self.selected.len() == 1);
+        let fits = |i: &usize| {
+            let node = &self.tree.nodes[*i];
+            !node.is_dir && !node.blocked && !Format::is_known(Path::new(&node.name))
+        };
+        one.copied().filter(fits)
     }
 
     /// Returns to a folder of the archive, or selects a file in the folder.
@@ -235,16 +305,25 @@ impl Browser {
         if self.selected.len() == 1 {
             picks.push(("Open", Pick::Open));
         }
+        if self.peekable().is_some() {
+            picks.push(("Quick look", Pick::Preview));
+        }
         if !self.on_disk || self.all_archives() {
             picks.push(("Extract", Pick::Extract));
         }
         if self.on_disk && self.all_archives() {
             picks.push(("Test", Pick::Test));
+            if self.selected.iter().any(|&i| !Format::is_7z(Path::new(&self.tree.nodes[i].name))) {
+                picks.push(("Convert to 7z", Pick::Convert));
+            }
         }
         if self.on_disk && !self.path.as_os_str().is_empty() {
             picks.push(("Compress", Pick::Compress));
         }
         picks.push(("Copy", Pick::Copy));
+        if self.renamable().is_some() {
+            picks.push(("Rename", Pick::Rename));
+        }
         if self.editable {
             picks.push(("Delete", Pick::Delete));
         }
@@ -262,6 +341,12 @@ impl Browser {
                 }
                 return;
             }
+            Pick::Preview => match self.peekable() {
+                Some(id) => Act::Preview(id),
+                None => return,
+            },
+            Pick::Rename => Act::Rename,
+            Pick::Convert => Act::Convert,
             Pick::Extract => Act::Extract(self.selection()),
             Pick::Copy => Act::Take { drag: false },
             Pick::Compress => Act::Compress,
@@ -275,7 +360,7 @@ impl Browser {
         if self.folder != 0 {
             self.go(self.tree.nodes[self.folder].parent);
         } else if !(self.on_disk && self.path.as_os_str().is_empty()) {
-            *act = Some(Act::Out);
+            *act = Some(Act::Leave(1));
         }
     }
 
@@ -354,6 +439,9 @@ impl Browser {
                 Key::A,
                 Key::F,
                 Key::E,
+                Key::N,
+                Key::F2,
+                Key::Space,
                 Key::Delete,
             ];
             let pressed: Vec<Key> = keys.into_iter().filter(|&k| i.key_pressed(k)).collect();
@@ -397,6 +485,18 @@ impl Browser {
                 Key::Backspace if !typing => return self.up(act),
                 Key::Delete if !typing && self.editable && !self.selected.is_empty() => {
                     *act = Some(Act::Delete);
+                    return;
+                }
+                Key::Space if !typing && !ctrl => {
+                    *act = self.peekable().map(Act::Preview);
+                    return;
+                }
+                Key::F2 if self.renamable().is_some() => {
+                    *act = Some(Act::Rename);
+                    return;
+                }
+                Key::N if ctrl && shift && self.editable => {
+                    *act = Some(Act::NewFolder);
                     return;
                 }
                 Key::Escape => {
@@ -498,6 +598,12 @@ impl Browser {
             if self.editable && button(ui, "Add", 56.0, Kind::Quiet) {
                 *act = Some(Act::Add);
             }
+            if self.editable && !some && button(ui, "New folder", 98.0, Kind::Quiet) {
+                *act = Some(Act::NewFolder);
+            }
+            if !Format::is_7z(&self.path) && !some && button(ui, "Convert to 7z", 118.0, Kind::Quiet) {
+                *act = Some(Act::Convert);
+            }
             for (label, width, p) in [("Delete", 72.0, Pick::Delete), ("Copy", 62.0, Pick::Copy)] {
                 if some && picks.iter().any(|q| q.1 == p) && button(ui, label, width, Kind::Quiet) {
                     pick = Some(p);
@@ -576,6 +682,8 @@ impl Browser {
         enum To {
             Node(usize),
             Disk(PathBuf),
+            /// So many steps out.
+            Outside(usize),
             Skipped,
         }
         let mut trail: Vec<(String, To)> = Vec::new();
@@ -588,9 +696,11 @@ impl Browser {
                 trail.push((name, To::Disk(p.to_owned())));
             }
         } else {
-            let parent = crate::jobs::parent(&self.path);
+            let around = self.around();
+            let parent = self.home();
             let name = parent.file_name().map_or_else(|| parent.display().to_string(), |n| n.to_string_lossy().into());
-            trail.push((name, To::Disk(parent.to_owned())));
+            trail.push((name, To::Outside(around.len() + 1)));
+            trail.extend(around.iter().enumerate().rev().map(|(i, b)| (b.title(), To::Outside(i + 1))));
             trail.push((self.title(), To::Node(0)));
             trail.extend(
                 self.tree.trail(self.folder).into_iter().map(|n| (self.tree.nodes[n].name.clone(), To::Node(n))),
@@ -623,7 +733,7 @@ impl Browser {
             if hit.clicked() {
                 match to {
                     To::Node(n) => self.go(n),
-                    To::Disk(_) if !self.on_disk => *act = Some(Act::Out),
+                    To::Outside(steps) => *act = Some(Act::Leave(steps)),
                     To::Disk(path) => *act = Some(Act::Visit(path)),
                     To::Skipped => {}
                 }
@@ -641,7 +751,7 @@ impl Browser {
             format!("{} selected  ·  {}", count(self.selected.len() as u64, "item"), size(total))
         };
         line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
-        if self.on_disk || self.format != Format::Zip {
+        if self.on_disk || matches!(self.format, Format::SevenZ | Format::Iso | Format::Single(_)) {
             return;
         }
         let current = ENCODINGS.iter().find(|e| e.0 == self.encoding).map_or("", |e| e.1);
@@ -798,7 +908,7 @@ impl Browser {
                     let y = rect.center().y;
                     if node.is_dir {
                         folder_icon(p, pos2(rect.left() + 20.0, y), 1.15);
-                    } else if self.on_disk && Format::is_known(Path::new(&node.name)) {
+                    } else if Format::is_known(Path::new(&node.name)) {
                         let icon = Rect::from_center_size(pos2(rect.left() + 20.0, y), vec2(16.0, 16.0));
                         Chest::default().paint(p, icon);
                     } else {
@@ -886,10 +996,31 @@ impl Browser {
         }
     }
 
-    /// What to unpack, and where the result lands, to look at one file.
+    /// What to unpack, and where the result lands, to open one file. An archive in parts brings all of them.
     pub fn peek(&self, id: usize, into: &Path) -> (PathBuf, Selection) {
         let skip = self.tree.trail(id).len() - 1;
-        (into.join(&self.tree.nodes[id].name), Selection { names: HashSet::from([self.tree.path(id)]), skip })
+        let node = &self.tree.nodes[id];
+        let key = |name: &str| Format::first_part(Path::new(name)).to_string_lossy().to_lowercase();
+        let mut names = HashSet::from([self.tree.path(id)]);
+        if Format::is_known(Path::new(&node.name)) {
+            let set = key(&node.name);
+            let others = self.tree.nodes[node.parent].children.iter().copied();
+            let others = others.filter(|&i| !self.tree.nodes[i].is_dir && !self.tree.nodes[i].blocked);
+            names.extend(others.filter(|&i| key(&self.tree.nodes[i].name) == set).map(|i| self.tree.path(i)));
+        }
+        (into.join(&node.name), Selection { names, skip })
+    }
+
+    /// What `selection` has at its top: names, and whether each is a folder.
+    pub fn tops(&self, selection: &Selection) -> HashMap<String, bool> {
+        let mut tops = HashMap::new();
+        for id in &self.selected {
+            let trail = self.tree.trail(*id);
+            if let Some(&top) = trail.get(selection.skip) {
+                tops.insert(self.tree.nodes[top].name.clone(), self.tree.nodes[top].is_dir);
+            }
+        }
+        tops
     }
 }
 

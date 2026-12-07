@@ -15,6 +15,9 @@ shoko 7z      <output.7z> <files...>      compress as small as possible, slow
 shoko fast    <output.tar.zst> <files...> compress for yourself, fast
 shoko add     <archive> <files...>        put files in, replacing ones with the same name
 shoko delete  <archive> <names...>        take files out
+shoko rename  <archive> <path> <new path> give a file or folder another name
+shoko mkdir   <archive> <path>            make an empty folder
+shoko convert <archive> <output>          pack it again as .zip, .7z or .tar.zst
 
 Options:
   --direct                        unpack straight into the folder
@@ -22,6 +25,7 @@ Options:
   --names auto|utf8|sjis|cp437    encoding of old filenames
   --level N                       compression level (zip and 7z 1-9, fast 1-19)
   --password                      ask for a password (or read it from a pipe)
+  --split MB                      cut a new archive into parts
   --quiet                         no progress line";
 
 fn main() -> ExitCode {
@@ -58,6 +62,10 @@ fn run() -> std::result::Result<bool, String> {
                 (options.password, create.password) = (password.clone(), password);
             }
             Some("--quiet") => quiet = true,
+            Some("--split") => {
+                let mb = value()?.to_str().and_then(|v| v.parse::<u32>().ok()).filter(|&n| n > 0).ok_or(USAGE)?;
+                create.split = Some(u64::from(mb) * 1_000_000);
+            }
             Some("--on-conflict") => {
                 options.conflict = match value()?.to_str() {
                     Some("rename") => Conflict::Rename,
@@ -118,15 +126,35 @@ fn run() -> std::result::Result<bool, String> {
             summary(&verb, report.files, report.bytes, started);
             Ok(problems(&report.problems))
         }
-        "add" | "delete" if !rest.is_empty() => {
+        "add" | "delete" | "rename" | "mkdir" if !rest.is_empty() => {
             let mut change = Change::default();
-            if command == "add" {
-                change.add = rest.to_vec();
-            } else {
-                change.remove = rest.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            let names: Vec<String> = rest.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+            match (command.as_str(), &names[..]) {
+                ("add", _) => change.add = rest.to_vec(),
+                ("delete", _) => change.remove = names.into_iter().collect(),
+                ("rename", [from, to]) => change.rename = Some((from.clone(), to.clone())),
+                ("mkdir", [path]) => {
+                    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    (change.folder, change.new_folder) = (folder.into(), Some(name.into()));
+                }
+                _ => return Err(USAGE.into()),
             }
             let report = watch(&control, quiet, || edit(first, &change, &options, &control)).map_err(say)?;
             println!("changed {}", report.output.display());
+            Ok(problems(&report.problems))
+        }
+        "convert" if let [output] = rest => {
+            let name = output.to_string_lossy().to_lowercase();
+            let make = match () {
+                _ if name.ends_with(".zip") => create_zip,
+                _ if name.ends_with(".7z") => create_7z,
+                _ if name.ends_with(".tar.zst") => create_fast,
+                _ => return Err(USAGE.into()),
+            };
+            let report = watch(&control, quiet, || convert(first, output, make, create, &options, &control));
+            let report = report.map_err(say)?;
+            report.notes.iter().take(50).for_each(|n| println!("note: {n}"));
+            summary(&format!("created {}", report.output.display()), report.files, report.bytes_in, started);
             Ok(problems(&report.problems))
         }
         "zip" | "7z" | "fast" if !rest.is_empty() => {

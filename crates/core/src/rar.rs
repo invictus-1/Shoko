@@ -107,7 +107,7 @@ fn error(e: &rars::Error) -> Error {
         ErrorKind::BadPassword => Error::Password { wrong: true },
         ErrorKind::Cancelled => Error::Cancelled,
         ErrorKind::ResourceLimit => Error::Limit(e.to_string()),
-        _ if matches!(e, rars::Error::Rar3VmProgramRefused { .. }) => {
+        _ if matches!(e, rars::Error::Rar3VmProgramRefused) => {
             Error::Unsupported("a file packed with its own little program".into())
         }
         ErrorKind::UnsupportedFeature | ErrorKind::UnsupportedFormat => Error::Unsupported(e.to_string()),

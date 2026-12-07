@@ -2,6 +2,7 @@
 
 use crate::index::{self, Item};
 use crate::output::{create_numbered, printable};
+use crate::parts;
 use crate::platform::read_exact_at;
 use crate::secret::{AES_FIELD, Password, Seal};
 use crate::{Control, Error, Result, pipeline};
@@ -10,7 +11,7 @@ use rawzip::extra_fields::ExtraFieldId;
 use rawzip::{CompressionMethod, DataDescriptorOutput, Header, ZipArchiveWriter, time::UtcDateTime};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,6 +37,8 @@ pub struct CreateOptions {
     pub password: Option<Password>,
     /// Puts everything inside this folder of the archive. Forward slashes, empty for none.
     pub folder: String,
+    /// Cuts the archive into parts of this many bytes, if it is bigger.
+    pub split: Option<u64>,
     /// The contents of this folder go in too. Where names clash, the inputs win and the file here is deleted.
     /// The second part gives folders their dates back, in seconds since 1970.
     pub base: Option<(PathBuf, HashMap<String, u64>)>,
@@ -43,18 +46,31 @@ pub struct CreateOptions {
 
 impl Default for CreateOptions {
     fn default() -> Self {
-        CreateOptions { zip_level: 6, zstd_level: 3, lzma_level: 5, password: None, folder: String::new(), base: None }
+        CreateOptions {
+            zip_level: 6,
+            zstd_level: 3,
+            lzma_level: 5,
+            password: None,
+            folder: String::new(),
+            split: None,
+            base: None,
+        }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct CreateReport {
+    /// The archive, or its first part.
     pub output: PathBuf,
+    /// How many files the archive was cut into.
+    pub parts: usize,
     pub files: u64,
     pub bytes_in: u64,
     pub bytes_out: u64,
     /// Files that could not be read and links that were left out.
     pub problems: Vec<String>,
+    /// Harmless changes, such as a name Windows does not allow being adjusted.
+    pub notes: Vec<String>,
 }
 
 type Problems = Mutex<Vec<String>>;
@@ -213,7 +229,7 @@ fn plan(
     if batch.is_empty() { Ok(()) } else { send(Job::Batch(batch)) }
 }
 
-fn note(problems: &Problems, source: &Source, e: std::io::Error) {
+fn note(problems: &Problems, source: &Source, e: io::Error) {
     let text = format!("{}: {e}", printable(&source.name));
     problems.lock().unwrap_or_else(PoisonError::into_inner).push(text);
 }
@@ -239,13 +255,98 @@ fn read_small(source: &Source, buf: &mut Vec<u8>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The archive being written, whole or in parts. Everything has a temporary name until it is complete,
+/// and is deleted if it never is.
+struct Sink<'a> {
+    dir: &'a Path,
+    name: &'a str,
+    part: u64,
+    files: Vec<(PathBuf, File)>,
+    at: u64,
+    len: u64,
+}
+
+impl<'a> Sink<'a> {
+    fn new(dir: &'a Path, name: &'a str, split: Option<u64>) -> Result<Sink<'a>> {
+        let part = split.map_or(u64::MAX, |s| s.max(64 << 10));
+        Ok(Sink { dir, name, part, files: vec![create_numbered(dir, &format!("{name}.partial"))?], at: 0, len: 0 })
+    }
+
+    /// Gives every part its real name and returns the first.
+    fn finish(mut self) -> Result<(PathBuf, usize)> {
+        let files = std::mem::take(&mut self.files);
+        let count = files.len();
+        let name = |i: usize| match count {
+            1 => self.dir.join(self.name),
+            _ => self.dir.join(format!("{}.{:03}", self.name, i + 1)),
+        };
+        // Renaming would replace a file that appeared in the meantime.
+        let taken = (0..count).map(name).find(|p| fs::symlink_metadata(p).is_ok());
+        let mut result = taken.map_or(Ok(()), |p| Err(Error::io(&p, io::ErrorKind::AlreadyExists.into())));
+        let temps: Vec<PathBuf> = files.into_iter().map(|(temp, _)| temp).collect();
+        let mut done = 0;
+        while done < count && result.is_ok() {
+            result = fs::rename(&temps[done], name(done)).map_err(|e| Error::io(&name(done), e));
+            done += usize::from(result.is_ok());
+        }
+        if result.is_err() {
+            (0..done).map(name).chain(temps.into_iter().skip(done)).for_each(|p| drop(fs::remove_file(p)));
+        }
+        result.map(|()| (name(0), count))
+    }
+}
+
+impl Write for Sink<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let (i, offset) = (self.at / self.part, self.at % self.part);
+        while self.files.len() as u64 <= i {
+            if self.files.len() >= parts::MOST as usize {
+                return Err(io::Error::other("too many parts, choose a bigger size"));
+            }
+            self.files.push(create_numbered(self.dir, &format!("{}.partial", self.name)).map_err(io::Error::other)?);
+        }
+        let room = (self.part - offset).min(data.len() as u64) as usize;
+        let file = &mut self.files[i as usize].1;
+        file.seek(SeekFrom::Start(offset))?;
+        let n = file.write(&data[..room])?;
+        self.at += n as u64;
+        self.len = self.len.max(self.at);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Sink<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.at.checked_add_signed(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl Drop for Sink<'_> {
+    fn drop(&mut self) {
+        for (temp, file) in self.files.drain(..) {
+            drop(file);
+            let _ = fs::remove_file(temp);
+        }
+    }
+}
+
 /// Writes to a temporary name and only takes the final name once complete.
 fn write_output(
     output: &Path,
     inputs: &[PathBuf],
     options: &CreateOptions,
     control: &Control,
-    body: impl FnOnce(Vec<Source>, &mut BufWriter<&File>, &Problems) -> Result<(u64, u64)>,
+    body: impl FnOnce(Vec<Source>, &mut BufWriter<Sink>, &Problems) -> Result<(u64, u64)>,
 ) -> Result<CreateReport> {
     let mut problems = Vec::new();
     // Scanned before the output exists, so an archive never tries to contain itself.
@@ -264,37 +365,27 @@ fn write_output(
     };
     let name = output.file_name().and_then(|n| n.to_str());
     let name = name.ok_or_else(|| Error::Unsupported("invalid output name".into()))?;
-    if output.exists() {
-        return Err(Error::io(output, std::io::ErrorKind::AlreadyExists.into()));
+    // A leftover part of another archive would be taken for one of this.
+    if output.exists() || (options.split.is_some() && parts::taken(dir, name)) {
+        return Err(Error::io(output, io::ErrorKind::AlreadyExists.into()));
     }
-    let (temp, file) = create_numbered(dir, &format!("{name}.partial"))?;
     let problems = Mutex::new(problems);
-    let result = (|| {
-        let mut writer = BufWriter::with_capacity(1 << 20, &file);
-        let totals = body(sources, &mut writer, &problems)?;
-        // Leaving out a file that replaced an older one would lose both.
-        let problems = problems.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (Some(_), Some(why)) = (&options.base, problems.get(skipped)) {
-            return Err(Error::Unsupported(format!("leaving out a file that cannot be read ({why})")));
-        }
-        writer.flush().map_err(|e| Error::io(output, e))?;
-        Ok((totals, file.metadata().map_err(|e| Error::io(output, e))?.len()))
-    })();
-    drop(file);
-    let renamed = result.and_then(|r| fs::rename(&temp, output).map(|()| r).map_err(|e| Error::io(output, e)));
-    match renamed {
-        Ok(((files, bytes_in), bytes_out)) => Ok(CreateReport {
-            output: output.to_owned(),
-            files,
-            bytes_in,
-            bytes_out,
-            problems: problems.into_inner().unwrap_or_else(PoisonError::into_inner),
-        }),
-        Err(e) => {
-            let _ = fs::remove_file(&temp);
-            Err(e)
-        }
+    let mut writer = BufWriter::with_capacity(1 << 20, Sink::new(dir, name, options.split)?);
+    let totals = body(sources, &mut writer, &problems);
+    // Taken apart by hand: dropping it would write out the rest of a cancelled archive.
+    let sink = match totals.is_ok() {
+        true => writer.into_inner().map_err(|e| Error::io(output, e.into_error()))?,
+        false => writer.into_parts().0,
+    };
+    let (files, bytes_in) = totals?;
+    let problems = problems.into_inner().unwrap_or_else(PoisonError::into_inner);
+    // Leaving out a file that replaced an older one would lose both.
+    if let (Some(_), Some(why)) = (&options.base, problems.get(skipped)) {
+        return Err(Error::Unsupported(format!("leaving out a file that cannot be read ({why})")));
     }
+    let bytes_out = sink.len;
+    let (output, parts) = sink.finish()?;
+    Ok(CreateReport { output, parts, files, bytes_in, bytes_out, problems, notes: Vec::new() })
 }
 
 // ---------------------------------------------------------------- .zip

@@ -4,6 +4,7 @@
 //!     Shoko [archive]              browse
 //!     Shoko --extract-here A...    unpack beside the archive
 //!     Shoko --extract A            ask where
+//!     Shoko --convert A...         pack again as 7z, beside the archive
 //!     Shoko --test A...            check
 //!     Shoko --zip F...             compress beside the files, also --7z and --fast
 //!     Shoko --add F...             ask for name and format
@@ -15,6 +16,7 @@ mod app;
 mod browse;
 mod jobs;
 mod model;
+mod preview;
 #[cfg(debug_assertions)]
 mod robot;
 mod settings;
@@ -36,7 +38,7 @@ fn main() -> eframe::Result {
     }
     args = args.into_iter().map(|a| std::path::absolute(&a).unwrap_or(a)).collect();
     // Explorer starts one Shoko per selected file; only one of them gets to continue.
-    if let Some(verb @ ("zip" | "7z" | "fast" | "add" | "extract-here" | "test")) = verb.as_deref() {
+    if let Some(verb @ ("zip" | "7z" | "fast" | "add" | "extract-here" | "convert" | "test")) = verb.as_deref() {
         args = spool::gather(verb, args);
         if args.is_empty() {
             return Ok(());
@@ -45,7 +47,13 @@ fn main() -> eframe::Result {
     let settings = settings::Settings::load();
     let job = |task| app::Start::Job(Box::new(Job::start(task)));
     let start = match verb.as_deref() {
-        Some("extract-here") => job(Task::ExtractHere { archives: args, options: settings.extract() }),
+        Some("extract-here") => {
+            job(Task::ExtractHere { archives: args, options: settings.extract(), bin: settings.bin })
+        }
+        Some("convert") => {
+            let create = settings::effort(settings.level);
+            job(Task::Convert { archives: args, into: None, options: Default::default(), create })
+        }
         Some("test") => job(Task::Test { archives: args, options: Default::default() }),
         Some("add") => app::Start::AskCreate(args),
         Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
@@ -59,7 +67,7 @@ fn main() -> eframe::Result {
     };
     // Checking exists to show its answer, so that one always opens a window.
     if let app::Start::Job(job) = &start
-        && !matches!(job.task, Task::Test { .. })
+        && !matches!(job.task, Task::Test { .. } | Task::Convert { .. })
         && job.finishes_cleanly_within(PATIENCE)
     {
         app::reveal(&settings, &job.task, &job.outcome().unwrap_or_default());
@@ -67,9 +75,9 @@ fn main() -> eframe::Result {
     }
 
     let size = match &start {
-        app::Start::Job(_) => [460.0, 250.0],
-        app::Start::AskExtract(_) => [520.0, 290.0],
-        app::Start::AskCreate(_) => [520.0, 446.0],
+        app::Start::Job(job) => app::job_size(job).into(),
+        app::Start::AskExtract(_) => app::EXTRACT_SIZE.into(),
+        app::Start::AskCreate(_) => app::CREATE_SIZE.into(),
         _ => [1040.0, 680.0],
     };
     let small = size[0] < 600.0;

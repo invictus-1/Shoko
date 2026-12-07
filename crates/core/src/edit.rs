@@ -6,7 +6,7 @@ use crate::parts::Parts;
 use crate::sanitize::sanitize;
 use crate::zip::{Entry, Zip};
 use crate::{Control, CreateOptions, CreateReport, Destination, Error, ExtractOptions, Format, Password, Result};
-use crate::{create_7z, create_fast, create_zip, extract, list, platform, tarball};
+use crate::{create_7z, create_fast, create_zip, extract, list, names, platform, tarball};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -16,6 +16,13 @@ use std::sync::atomic::Ordering::Relaxed;
 const MAX32: u64 = u32::MAX as u64;
 /// Marks the extra field that holds sizes too big for the normal ones.
 const ZIP64: [u8; 2] = [1, 0];
+/// And the one that holds the name once more, in UTF-8.
+const UNICODE_PATH: [u8; 2] = [0x75, 0x70];
+
+/// The flag for UTF-8 names, in the second byte of the flags.
+const UTF8: u8 = 8;
+
+type Make = fn(&Path, &[PathBuf], &CreateOptions, &Control) -> Result<CreateReport>;
 
 #[derive(Debug, Clone, Default)]
 pub struct Change {
@@ -25,9 +32,43 @@ pub struct Change {
     pub add: Vec<PathBuf>,
     /// The folder in the archive that gets the new files. Empty for the top.
     pub folder: String,
+    /// Makes an empty folder there.
+    pub new_folder: Option<String>,
+    /// The full path of a file or folder and its new one, which must be in the same place.
+    pub rename: Option<(String, String)>,
+}
+
+/// One folder or file name, exactly as it would be saved.
+fn clean_name(name: &str) -> Result<()> {
+    let clean = sanitize(name).is_ok_and(|p| p.components() == [name]);
+    if clean { Ok(()) } else { Err(Error::Unsupported(format!("the name \"{name}\""))) }
+}
+
+fn name_taken(name: &str) -> Error {
+    Error::Unsupported(format!("using the name {name} twice"))
 }
 
 impl Change {
+    fn check(&self) -> Result<()> {
+        if let Some((from, to)) = &self.rename {
+            let split =
+                |p: &str| p.rsplit_once('/').map_or((String::new(), p.to_owned()), |(d, n)| (d.into(), n.into()));
+            let ((old, _), (new, name)) = (split(from), split(to));
+            clean_name(&name)?;
+            if old != new || from == to {
+                return Err(Error::Unsupported("moving files inside an archive".into()));
+            }
+        }
+        self.new_folder.as_deref().map_or(Ok(()), clean_name)
+    }
+
+    /// What a cleaned path is called after the change, if that is different.
+    fn renamed(&self, name: &str) -> Option<String> {
+        let (from, to) = self.rename.as_ref()?;
+        let rest = name.strip_prefix(from.as_str()).filter(|r| r.is_empty() || r.starts_with('/'))?;
+        Some(format!("{to}{rest}"))
+    }
+
     fn removes(&self, name: &str) -> bool {
         let mut at = name;
         loop {
@@ -50,7 +91,11 @@ impl Drop for Workplace {
 }
 
 pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: &Control) -> Result<CreateReport> {
+    change.check()?;
     let format = Format::detect(archive)?;
+    if Format::is_cut(archive) {
+        return Err(Error::Unsupported("changing an archive in several parts".into()));
+    }
     let real = fs::canonicalize(archive).map_err(|e| Error::io(archive, e))?;
     for input in &change.add {
         if fs::canonicalize(input).is_ok_and(|i| real.starts_with(i)) {
@@ -64,6 +109,13 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
     let dir = real.parent().ok_or_else(|| Error::Unsupported("invalid archive name".into()))?;
     let work = Workplace(make_dir(dir, &format!(".changing-{}", std::process::id()))?);
     let output = work.0.join(real.file_name().unwrap_or_default());
+    let mut change = change.clone();
+    if let Some(name) = &change.new_folder {
+        let empty = make_dir(&work.0, "new")?.join(name);
+        fs::create_dir(&empty).map_err(|e| Error::io(&empty, e))?;
+        change.add.push(empty);
+    }
+    let change = &change;
     let create = CreateOptions { folder, ..Default::default() };
     let report = match format {
         Format::Zip => edit_zip(&real, &output, &work.0, change, create, options, control)?,
@@ -95,21 +147,27 @@ fn repack(
     output: &Path,
     work: &Path,
     change: &Change,
-    mut create: CreateOptions,
+    create: CreateOptions,
     options: &ExtractOptions,
     control: &Control,
-    make: fn(&Path, &[PathBuf], &CreateOptions, &Control) -> Result<CreateReport>,
+    make: Make,
 ) -> Result<CreateReport> {
-    let entries = list(archive, options, control)?.entries;
-    if entries.iter().any(|e| e.encrypted) {
-        create.password = Some(options.password.clone().ok_or(Error::Password { wrong: false })?);
+    let (mut create, notes) = unpack_for(archive, work, create, options, control)?;
+    // Whatever did not come out exactly would be renamed in the new archive.
+    if let Some(why) = notes.first() {
+        return Err(would_lose(why));
     }
-    let base = make_dir(work, "contents")?;
-    let all = ExtractOptions { destination: Destination::Direct, selection: None, ..options.clone() };
-    let report = extract(archive, &base, &all, control)?;
-    // Whatever did not come out exactly would be lost or renamed in the new archive.
-    if let Some(why) = report.problems.iter().chain(&report.notes).next() {
-        return Err(Error::Unsupported(format!("changing this archive, part of it would be lost ({why})")));
+    if let Some((_, dates)) = &mut create.base {
+        *dates = dates.drain().map(|(name, date)| (change.renamed(&name).unwrap_or(name), date)).collect();
+    }
+    let base = create.base.as_ref().map_or(work, |b| b.0.as_path());
+    if let Some((from, to)) = &change.rename {
+        let place = |p: &str| base.join(p.split('/').collect::<PathBuf>());
+        // Only the case may change in a name that is there.
+        if from.to_lowercase() != to.to_lowercase() && fs::symlink_metadata(place(to)).is_ok() {
+            return Err(name_taken(to));
+        }
+        fs::rename(place(from), place(to)).map_err(|e| Error::io(&place(from), e))?;
     }
     for name in &change.remove {
         let Ok(name) = sanitize(name) else { continue };
@@ -117,8 +175,33 @@ fn repack(
         let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         gone.map_err(|e| Error::io(&path, e))?;
     }
-    if change.add.is_empty() && fs::read_dir(&base).map_err(|e| Error::io(&base, e))?.next().is_none() {
+    if change.add.is_empty() && fs::read_dir(base).map_err(|e| Error::io(base, e))?.next().is_none() {
         return Err(nothing_left());
+    }
+    make(output, &change.add, &create, control)
+}
+
+fn would_lose(why: &str) -> Error {
+    Error::Unsupported(format!("changing this archive, part of it would be lost ({why})"))
+}
+
+/// Unpacks everything to be packed again, with the same password. Also returns what was adjusted.
+fn unpack_for(
+    archive: &Path,
+    work: &Path,
+    mut create: CreateOptions,
+    options: &ExtractOptions,
+    control: &Control,
+) -> Result<(CreateOptions, Vec<String>)> {
+    let entries = list(archive, options, control)?.entries;
+    if entries.iter().any(|e| e.encrypted) {
+        create.password = Some(options.password.clone().ok_or(Error::Password { wrong: false })?);
+    }
+    let base = make_dir(work, "contents")?;
+    let all = ExtractOptions { destination: Destination::Direct, selection: None, ..options.clone() };
+    let report = extract(archive, &base, &all, control)?;
+    if let Some(why) = report.problems.first() {
+        return Err(would_lose(why));
     }
     control.bytes_done.store(0, Relaxed);
     let dates = entries.iter().filter(|e| e.is_dir).filter_map(|e| {
@@ -126,7 +209,31 @@ fn repack(
         Some((sanitize(&e.name).ok()?.components().join("/"), time.as_secs()))
     });
     create.base = Some((base, dates.collect()));
-    make(output, &change.add, &create, control)
+    Ok((create, report.notes))
+}
+
+/// Packs the contents of an archive into a new one, which keeps its password. The old one stays.
+pub fn convert(
+    archive: &Path,
+    output: &Path,
+    make: Make,
+    create: CreateOptions,
+    options: &ExtractOptions,
+    control: &Control,
+) -> Result<CreateReport> {
+    let archive = &Format::first_part(archive);
+    let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let work = Workplace(make_dir(dir, &format!(".converting-{}", std::process::id()))?);
+    let (create, notes) = unpack_for(archive, &work.0, create, options, control)?;
+    let made = make(&work.0.join(output.file_name().unwrap_or_default()), &[], &create, control)?;
+    if let Some(mark) = platform::read_web_mark(archive) {
+        platform::write_web_mark(&made.output, &mark).map_err(|e| Error::io(output, e))?;
+    }
+    if fs::symlink_metadata(output).is_ok() {
+        return Err(Error::io(output, std::io::ErrorKind::AlreadyExists.into()));
+    }
+    fs::rename(&made.output, output).map_err(|e| Error::io(output, e))?;
+    Ok(CreateReport { output: output.to_owned(), notes, ..made })
 }
 
 /// Copies the packed data of every entry that stays as it is, so nothing is unpacked or recompressed.
@@ -144,7 +251,8 @@ fn edit_zip(
     let mut report = CreateReport::default();
     let mut new = None;
     if !change.add.is_empty() {
-        if old.entries.iter().any(|e| e.info.encrypted) {
+        // An empty folder has nothing to protect.
+        if change.add.len() > usize::from(change.new_folder.is_some()) && old.entries.iter().any(|e| e.info.encrypted) {
             let password: &Password = options.password.as_ref().ok_or(Error::Password { wrong: false })?;
             old.try_password(Some(password), |_| true)?;
             create.password = Some(password.clone());
@@ -159,10 +267,19 @@ fn edit_zip(
         z.entries.iter().filter(|e| !e.info.is_dir).filter_map(|e| key(&e.info.name)).collect()
     };
     // A name the list shows twice does not say which one is meant.
-    let gone: HashSet<String> = change.remove.iter().map(|n| n.to_lowercase()).collect();
+    let from = change.rename.as_ref().map(|r| &r.0);
+    let gone: HashSet<String> = change.remove.iter().chain(from).map(|n| n.to_lowercase()).collect();
     let mut seen = HashSet::new();
     if let Some(name) = files(&old).into_iter().find(|n| gone.contains(n) && !seen.insert(n.clone())) {
-        return Err(Error::Unsupported(format!("deleting {name}, the archive has it twice")));
+        return Err(Error::Unsupported(format!("changing {name}, the archive has it twice")));
+    }
+    if let Some((from, to)) = &change.rename {
+        let (from, to) = (from.to_lowercase(), to.to_lowercase());
+        let inside = format!("{to}/");
+        let names = || old.entries.iter().filter_map(|e| key(&e.info.name));
+        if from != to && names().any(|n| n == to || n.starts_with(&inside)) {
+            return Err(name_taken(&to));
+        }
     }
     if let Some(new) = &new {
         let left: Vec<String> =
@@ -187,9 +304,9 @@ fn edit_zip(
     control.bytes_done.store(0, Relaxed);
     let size = |z: &Zip| z.entries.iter().filter_map(|e| e.info.packed).fold(0, u64::saturating_add);
     control.bytes_total.store(size(&old).saturating_add(new.as_ref().map_or(0, size)), Relaxed);
-    out.copy(&old, stays)?;
+    out.copy(&old, stays, |name| clean(name).and_then(|n| change.renamed(&n)))?;
     if let Some(new) = &new {
-        out.copy(new, |_| true)?;
+        out.copy(new, |_| true, |_| None)?;
     }
     if out.entries == 0 {
         return Err(nothing_left());
@@ -213,6 +330,24 @@ struct Merge<'a> {
     directory: Vec<u8>,
 }
 
+/// The extra fields of an entry, without one kind.
+fn fields(mut all: &[u8], but: [u8; 2]) -> Vec<u8> {
+    let mut fields = Vec::new();
+    while let Some((&[a, b, c, d], tail)) = all.split_first_chunk() {
+        let Some((_, after)) = tail.split_at_checked(usize::from(u16::from_le_bytes([c, d]))) else { break };
+        if [a, b] != but {
+            fields.extend(&all[..all.len() - after.len()]);
+        }
+        all = after;
+    }
+    fields
+}
+
+fn short_len(data: &[u8]) -> Result<[u8; 2]> {
+    let len = u16::try_from(data.len()).map_err(|_| Error::corrupt("a name or extra field is too long"))?;
+    Ok(len.to_le_bytes())
+}
+
 /// A 32-bit field, or all ones when the real value is in the ZIP64 field.
 fn short(n: u64) -> [u8; 4] {
     u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes()
@@ -230,7 +365,12 @@ impl<'a> Merge<'a> {
         self.out.write_all(data).map_err(|e| Error::io(self.path, e))
     }
 
-    fn copy(&mut self, zip: &Zip, stays: impl Fn(&str) -> bool) -> Result<()> {
+    fn copy(
+        &mut self,
+        zip: &Zip,
+        stays: impl Fn(&str) -> bool,
+        renamed: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
         let (file, end) = (&zip.file, zip.directory);
         let mut starts: Vec<u64> = zip.entries.iter().map(|e| e.offset).collect();
         starts.push(end);
@@ -247,6 +387,10 @@ impl<'a> Merge<'a> {
             }
             let moved = self.at;
             let mut from = e.offset;
+            let name = renamed(&e.info.name).map(|n| if e.info.is_dir { n + "/" } else { n });
+            if let Some(name) = &name {
+                from += self.header(file, e, name)?;
+            }
             let stop = next.min(data_end + if e.streamed { 24 } else { 0 });
             while from < stop {
                 self.control.check()?;
@@ -256,14 +400,32 @@ impl<'a> Merge<'a> {
                 self.control.bytes_done.fetch_add(n as u64, Relaxed);
                 from += n as u64;
             }
-            self.record(file, e, moved)?;
+            self.record(file, e, moved, name)?;
             self.entries += 1;
         }
         Ok(())
     }
 
-    /// The entry's line in the file list, unchanged except for where its data now is.
-    fn record(&mut self, file: &Parts, e: &Entry, moved: u64) -> Result<()> {
+    /// Writes the small header in front of the data with another name. Returns how long the old one was.
+    fn header(&mut self, file: &Parts, e: &Entry, name: &str) -> Result<u64> {
+        let mut head = [0; 30];
+        file.read_exact_at(&mut head, e.offset).map_err(Error::corrupt)?;
+        let len = |at: usize| u64::from(u16::from_le_bytes([head[at], head[at + 1]]));
+        let (old_name, old_extra) = (len(26), len(28));
+        let mut extra = vec![0; old_extra as usize];
+        file.read_exact_at(&mut extra, e.offset + 30 + old_name).map_err(Error::corrupt)?;
+        let extra = fields(&extra, UNICODE_PATH);
+        head[7] |= UTF8;
+        head[26..28].copy_from_slice(&short_len(name.as_bytes())?);
+        head[28..30].copy_from_slice(&short_len(&extra)?);
+        self.write(&head)?;
+        self.write(name.as_bytes())?;
+        self.write(&extra)?;
+        Ok(30 + old_name + old_extra)
+    }
+
+    /// The entry's line in the file list, unchanged except for its name and where its data now is.
+    fn record(&mut self, file: &Parts, e: &Entry, moved: u64, new_name: Option<String>) -> Result<()> {
         let mut head = [0; 46];
         file.read_exact_at(&mut head, e.record).map_err(Error::corrupt)?;
         let len = |at: usize| usize::from(u16::from_le_bytes([head[at], head[at + 1]]));
@@ -274,30 +436,34 @@ impl<'a> Merge<'a> {
         let (size, packed) = (e.info.size, e.info.packed.unwrap_or(0));
         let big: Vec<u8> =
             [size, packed, moved].iter().filter(|&&n| n >= MAX32).flat_map(|n| n.to_le_bytes()).collect();
-        let mut fields = Vec::new();
+        let mut more = Vec::new();
         if !big.is_empty() {
-            fields.extend(ZIP64);
-            fields.extend((big.len() as u16).to_le_bytes());
-            fields.extend(big);
+            more.extend(ZIP64);
+            more.extend((big.len() as u16).to_le_bytes());
+            more.extend(big);
         }
-        let mut old = &rest[name..name + extra];
-        while let Some((&[a, b, c, d], tail)) = old.split_first_chunk() {
-            let Some((_, after)) = tail.split_at_checked(usize::from(u16::from_le_bytes([c, d]))) else { break };
-            if [a, b] != ZIP64 {
-                fields.extend(&old[..old.len() - after.len()]);
+        more.extend(fields(&rest[name..name + extra], ZIP64));
+        let (mut name, mut comment) = (rest[..name].to_vec(), rest[name + extra..].to_vec());
+        if let Some(new) = new_name {
+            // The UTF-8 label counts for the comment too.
+            if head[9] & UTF8 == 0 {
+                comment = names::decode(&comment, names::NameEncoding::Auto).into_bytes();
             }
-            old = after;
+            head[9] |= UTF8;
+            name = new.into_bytes();
+            more = fields(&more, UNICODE_PATH);
+            head[28..30].copy_from_slice(&short_len(&name)?);
+            head[32..34].copy_from_slice(&short_len(&comment)?);
         }
-        let count = u16::try_from(fields.len()).map_err(|_| Error::corrupt("too many extra fields"))?;
         head[20..24].copy_from_slice(&short(packed));
         head[24..28].copy_from_slice(&short(size));
-        head[30..32].copy_from_slice(&count.to_le_bytes());
+        head[30..32].copy_from_slice(&short_len(&more)?);
         head[34..36].fill(0);
         head[42..46].copy_from_slice(&short(moved));
         self.directory.extend(head);
-        self.directory.extend(&rest[..name]);
-        self.directory.extend(fields);
-        self.directory.extend(&rest[name + extra..]);
+        self.directory.extend(name);
+        self.directory.extend(more);
+        self.directory.extend(comment);
         Ok(())
     }
 

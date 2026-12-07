@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
+type Make = fn(&Path, &[PathBuf], &CreateOptions, &Control) -> Result<CreateReport>;
+
 struct Temp(PathBuf);
 
 impl Temp {
@@ -513,7 +515,6 @@ fn archives_can_be_changed() {
     let control = Control::default();
     let first = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_file()).unwrap();
     let gone = format!("{top}/{}", first.file_name().unwrap().to_str().unwrap());
-    type Make = fn(&Path, &[PathBuf], &CreateOptions, &Control) -> Result<CreateReport>;
     let all: [(&str, Make, bool); 5] = [
         ("a.zip", create_zip, false),
         ("b.zip", create_zip, true),
@@ -537,7 +538,7 @@ fn archives_can_be_changed() {
 
         fs::write(t.join("new.txt"), "newer").unwrap();
         let add = vec![t.join("new.txt"), t.join("more")];
-        let change = Change { remove: [gone.clone()].into(), add, folder: String::new() };
+        let change = Change { remove: [gone.clone()].into(), add, ..Default::default() };
         if locked {
             let wrong = ExtractOptions { password: Password::new("no"), ..direct() };
             for o in [&direct(), &wrong] {
@@ -635,5 +636,112 @@ fn zips_with_many_files_can_be_changed() {
         edit(&archive, &change, &direct(), &control).unwrap();
         let report = test(&archive, &direct(), &control).unwrap();
         assert!(report.files == left && report.problems.is_empty(), "{left}");
+    }
+}
+
+#[test]
+fn renames_and_new_folders() {
+    let t = Temp::new();
+    let files = t.join("写真 v1");
+    fs::create_dir_all(files.join("deep/er")).unwrap();
+    fs::write(files.join("zero.bin"), "").unwrap();
+    fs::write(files.join("deep/er/ソフト.txt"), noise(5000, 2)).unwrap();
+    fs::write(files.join("big.bin"), noise(3 << 20, 4)).unwrap();
+    let options = ExtractOptions { password: Password::new("pw"), ..direct() };
+    let makers: [(&str, Make, bool); 5] = [
+        ("a.zip", create_zip, false),
+        ("b.7z", create_7z, false),
+        ("c.tar.zst", create_fast, false),
+        ("d.zip", create_zip, true),
+        ("e.7z", create_7z, true),
+    ];
+    for (name, make, locked) in makers {
+        let archive = t.join(name);
+        let password = options.password.clone().filter(|_| locked);
+        let create = CreateOptions { password, ..Default::default() };
+        make(&archive, std::slice::from_ref(&files), &create, &Control::default()).unwrap();
+        let change = |c: Change| edit(&archive, &c, &options, &Control::default());
+        let rename = |a: &str, b: &str| change(Change { rename: Some((a.into(), b.into())), ..Default::default() });
+        let top = files.file_name().unwrap().to_str().unwrap();
+        let before = tree(&files);
+
+        rename(top, "新しい 名前").unwrap();
+        change(Change { new_folder: Some("fresh".into()), folder: "新しい 名前".into(), ..Default::default() })
+            .unwrap();
+        let to = t.join(&format!("{name}-out"));
+        let report = x(&archive, &to, &options).unwrap();
+        assert!(report.problems.is_empty() && report.notes.is_empty(), "{:?} {:?}", report.problems, report.notes);
+        let mut after = tree(&to.join("新しい 名前"));
+        assert!(after.iter().any(|f| f.0.trim_matches('/') == "fresh"), "{name}");
+        after.retain(|f| f.0.trim_matches('/') != "fresh");
+        assert_eq!(before, after, "{name}");
+
+        for bad in ["新しい 名前/fresh", "a/b", "con", "", "x.", "新しい 名前"] {
+            assert!(rename("新しい 名前", bad).is_err(), "{name} {bad}");
+        }
+        // Only the case changes, and a name that is taken stays taken.
+        rename("新しい 名前/fresh", "新しい 名前/Fresh").unwrap();
+        change(Change { new_folder: Some("other".into()), folder: "新しい 名前".into(), ..Default::default() })
+            .unwrap();
+        assert!(rename("新しい 名前/other", "新しい 名前/FRESH").is_err(), "{name}");
+    }
+}
+
+#[test]
+fn archives_in_parts() {
+    let t = Temp::new();
+    let files = t.join("files");
+    fs::create_dir(&files).unwrap();
+    fs::write(files.join("noise.bin"), noise(700_000, 5)).unwrap();
+    fs::write(files.join("small.txt"), "small").unwrap();
+    let create = CreateOptions { split: Some(100_000), ..Default::default() };
+    let makers: [(&str, Make); 3] = [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast)];
+    for (name, make) in makers {
+        let report = make(&t.join(name), std::slice::from_ref(&files), &create, &Control::default()).unwrap();
+        assert_eq!(report.output, t.join(&format!("{name}.001")));
+        assert_eq!(report.parts, 8, "{name}");
+        assert_eq!(fs::metadata(&report.output).unwrap().len(), 100_000);
+        x(&report.output, &t.join(&format!("{name}-out")), &direct()).unwrap();
+        assert_eq!(tree(&files), tree(&t.join(&format!("{name}-out")).join("files")), "{name}");
+        // Neither mixed up with a set that is there, nor changed into a single file.
+        assert!(make(&t.join(name), std::slice::from_ref(&files), &create, &Control::default()).is_err());
+        let delete = Change { remove: ["files/small.txt".to_owned()].into(), ..Default::default() };
+        assert!(edit(&report.output, &delete, &direct(), &Control::default()).is_err());
+        // Small enough for one part: an ordinary archive.
+        let one = make(&t.join(&format!("1{name}")), &[files.join("small.txt")], &create, &Control::default()).unwrap();
+        assert_eq!((one.output, one.parts), (t.join(&format!("1{name}")), 1));
+    }
+    let left = fs::read_dir(&t.0).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("partial"));
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn converts_and_peeks() {
+    let t = Temp::new();
+    let files = sample(&t);
+    let options = ExtractOptions { password: Password::new("pw"), ..direct() };
+    let create = CreateOptions { password: options.password.clone(), ..Default::default() };
+    create_zip(&t.join("a.zip"), std::slice::from_ref(&files), &create, &Control::default()).unwrap();
+    let to = t.join("b.7z");
+    let go = |o: &ExtractOptions| convert(&t.join("a.zip"), &to, create_7z, Default::default(), o, &Control::default());
+    assert!(matches!(go(&direct()), Err(Error::Password { wrong: false })));
+    go(&options).unwrap();
+    // Still locked, and everything is there.
+    assert!(matches!(list(&to, &direct(), &Control::default()), Err(Error::Password { .. })));
+    x(&to, &t.join("out"), &options).unwrap();
+    assert_eq!(tree(&files), tree(&t.join("out").join(files.file_name().unwrap())));
+    assert!(go(&options).is_err(), "must not replace a file");
+
+    fs::write(t.join("text.txt"), "0123456789").unwrap();
+    for (name, make) in
+        [("p.zip", create_zip as fn(&_, &_, &_, &_) -> _), ("p.7z", create_7z), ("p.tar.zst", create_fast)]
+    {
+        let _: CreateReport =
+            make(&t.join(name), &[t.join("text.txt")], &Default::default(), &Control::default()).unwrap();
+        let names = ["text.txt".to_owned()].into();
+        let one = ExtractOptions { selection: Some(Selection { names, skip: 0 }), ..Default::default() };
+        let look = |most| peek(&t.join(name), most, &one, &Control::default()).unwrap();
+        assert_eq!(look(100), (b"0123456789".to_vec(), true), "{name}");
+        assert_eq!(look(4), (b"0123".to_vec(), false), "{name}");
     }
 }

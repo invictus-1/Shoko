@@ -1,19 +1,34 @@
-//! Hands files to other programs by dragging or copying, and opens web and settings pages. Like `setup/src/win.rs`, this file may make
-//! Windows calls that Rust cannot check. It only ever passes on names of files that already exist.
+//! Hands files to other programs by dragging or copying, sends them to the Recycle Bin, and opens web
+//! and settings pages. Like `setup/src/win.rs`, this file may make Windows calls that Rust cannot
+//! check. It only ever passes on names of files that already exist.
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use windows::Win32::System::Com::IDataObject;
+use std::rc::Rc;
+use windows::Win32::Foundation::{
+    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, POINT, S_OK,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject,
+};
 use windows::Win32::System::Ole::{
-    DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, OleFlushClipboard, OleInitialize, OleSetClipboard,
+    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropSource, IDropSource_Impl, OleFlushClipboard,
+    OleInitialize, OleSetClipboard,
 };
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, Common::ITEMIDLIST, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
-    ShellExecuteW,
+    BHID_DataObject, Common::ITEMIDLIST, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
+    FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, ILCreateFromPathW,
+    ILFree, IProgressDialog, IShellItem, IShellItemArray, PROGDLG_AUTOTIME, SHCreateShellItemArrayFromIDLists,
+    SHDoDragDrop, ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, Result, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DisableProcessWindowsGhosting, GetCursorPos, GetWindowThreadProcessId, SW_SHOWNORMAL, WindowFromPoint,
+};
+use windows::core::{BOOL, GUID, HRESULT, HSTRING, PCWSTR, Ref, Result, implement, w};
 
 /// Shoko's page under Default apps. Windows only lets people change that themselves.
 pub const DEFAULT_APPS: &str = "ms-settings:defaultapps?registeredAppUser=Shoko";
@@ -35,25 +50,197 @@ impl Drop for Item {
     }
 }
 
-fn bundle(files: &[PathBuf]) -> Result<IDataObject> {
+fn array(files: &[PathBuf]) -> Result<IShellItemArray> {
     // SAFETY: each string outlives its call. Missing files give a null pointer, which is left out.
     let items = files.iter().map(|f| Item(unsafe { ILCreateFromPathW(&HSTRING::from(f.as_os_str())) }));
     let items: Vec<Item> = items.filter(|i| !i.0.is_null()).collect();
     let list: Vec<*const ITEMIDLIST> = items.iter().map(|i| i.0).collect();
     // SAFETY: Windows copies the list, and `items` keeps every entry alive until after the call.
-    unsafe { SHCreateShellItemArrayFromIDLists(&list)?.BindToHandler(None, &BHID_DataObject) }
+    unsafe { SHCreateShellItemArrayFromIDLists(&list) }
+}
+
+fn bundle(files: &[PathBuf]) -> Result<IDataObject> {
+    // SAFETY: the array lives until the call returns.
+    unsafe { array(files)?.BindToHandler(None, &BHID_DataObject) }
 }
 
 /// Lets the user drop `files` somewhere and returns when they let go. Call it on the window's thread
 /// while the mouse button is down. True if something took them.
 pub fn drag(files: &[PathBuf], may_move: bool) -> bool {
+    start_drag(files, may_move, None)
+}
+
+/// Like `drag`, for files that are still empty. `fill` runs when the user lets go over a place that
+/// takes them, and returns whether they are ready. Nothing is dropped if not.
+pub fn drag_late(files: &[PathBuf], fill: impl FnMut() -> bool + 'static) -> bool {
+    start_drag(files, true, Some(Source { fill: RefCell::new(Box::new(fill)), effect: Cell::new(DROPEFFECT_NONE) }))
+}
+
+fn start_drag(files: &[PathBuf], may_move: bool, source: Option<Source>) -> bool {
     let allowed = if may_move { DROPEFFECT_COPY | DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
-    // SAFETY: OLE is started on this thread first, and the bundle lives until the call returns.
+    let source: Option<IDropSource> = source.map(Into::into);
+    // SAFETY: OLE is started on this thread first. The bundle and the source live until the call returns.
     let dropped = unsafe {
         let _ = OleInitialize(None);
-        bundle(files).and_then(|data| SHDoDragDrop(None, &data, None, allowed))
+        bundle(files).and_then(|data| SHDoDragDrop(None, &data, source.as_ref(), allowed))
     };
     dropped.is_ok_and(|effect| effect != DROPEFFECT_NONE)
+}
+
+#[implement(IDropSource)]
+struct Source {
+    fill: RefCell<Box<dyn FnMut() -> bool>>,
+    /// What the place under the mouse last said it would do.
+    effect: Cell<DROPEFFECT>,
+}
+
+impl IDropSource_Impl for Source_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.contains(MK_LBUTTON) {
+            return S_OK;
+        }
+        let wanted = self.effect.get() != DROPEFFECT_NONE && !over_us();
+        let ready = wanted && self.fill.try_borrow_mut().is_ok_and(|mut fill| fill());
+        if ready { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL }
+    }
+
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        self.effect.set(effect);
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// Whether the mouse is over one of our own windows.
+fn over_us() -> bool {
+    let (mut at, mut owner) = (POINT::default(), 0);
+    // SAFETY: plain questions about the mouse and a window, answered into local variables.
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        GetWindowThreadProcessId(WindowFromPoint(at), Some(&mut owner));
+        owner == GetCurrentProcessId()
+    }
+}
+
+/// Windows' own progress window. It has its own thread, so it works while ours is busy with a drop.
+pub struct Progress(IProgressDialog);
+
+impl Progress {
+    pub fn new(title: &str) -> Option<Progress> {
+        const KIND: GUID = GUID::from_u128(0xf8383852_fcd3_11d1_a6b9_006097df5bd4);
+        // SAFETY: COM is running on this thread during a drag, and the text outlives the calls.
+        unsafe {
+            // Our window can't answer meanwhile, and Windows would call it "not responding".
+            DisableProcessWindowsGhosting();
+            let dialog: IProgressDialog = CoCreateInstance(&KIND, None, CLSCTX_ALL).ok()?;
+            dialog.SetTitle(w!("Shoko")).ok()?;
+            dialog.SetLine(1, &HSTRING::from(title), false, None).ok()?;
+            dialog.StartProgressDialog(None, None, PROGDLG_AUTOTIME, None).ok()?;
+            Some(Progress(dialog))
+        }
+    }
+
+    /// False once the user pressed Cancel.
+    pub fn update(&self, done: u64, total: u64) -> bool {
+        // SAFETY: the dialog is alive as long as `self`.
+        unsafe {
+            let _ = self.0.SetProgress64(done, total.max(1));
+            !self.0.HasUserCancelled().as_bool()
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        let _ = unsafe { self.0.StopProgressDialog() };
+    }
+}
+
+/// Moves files to the Recycle Bin. Where there is none, such as on most USB sticks, nothing is deleted.
+/// True only if all of them are in the bin.
+pub fn recycle(files: &[PathBuf]) -> bool {
+    let count = Rc::new(Cell::new(0));
+    let sink: IFileOperationProgressSink = Bin(count.clone()).into();
+    // SAFETY: COM is started on this thread first and stopped after everything here is gone.
+    unsafe {
+        let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let run = || -> Result<()> {
+            let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            work.SetOperationFlags(FOF_NO_UI | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+            work.Advise(&sink)?;
+            work.DeleteItems(&array(files)?)?;
+            work.PerformOperations()
+        };
+        let result = run();
+        drop(sink);
+        if started {
+            CoUninitialize();
+        }
+        result.is_ok() && count.get() == files.len()
+    }
+}
+
+/// Stops Windows from deleting for good, and counts what arrived in the bin.
+#[implement(IFileOperationProgressSink)]
+struct Bin(Rc<Cell<usize>>);
+
+type Thing<'a> = Ref<'a, IShellItem>;
+
+impl IFileOperationProgressSink_Impl for Bin_Impl {
+    fn PreDeleteItem(&self, flags: u32, _: Thing) -> Result<()> {
+        if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 { Err(E_ABORT.into()) } else { Ok(()) }
+    }
+    fn PostDeleteItem(&self, _: u32, _: Thing, result: HRESULT, in_bin: Thing) -> Result<()> {
+        if result.is_ok() && in_bin.is_some() {
+            self.0.set(self.0.get() + 1);
+        }
+        Ok(())
+    }
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Thing, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(&self, _: u32, _: Thing, _: &PCWSTR, _: HRESULT, _: Thing) -> Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(&self, _: u32, _: Thing, _: Thing, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(&self, _: u32, _: Thing, _: Thing, _: &PCWSTR, _: HRESULT, _: Thing) -> Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(&self, _: u32, _: Thing, _: Thing, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(&self, _: u32, _: Thing, _: Thing, _: &PCWSTR, _: HRESULT, _: Thing) -> Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Thing, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(&self, _: u32, _: Thing, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Thing) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Puts `files` on the clipboard, to paste in Explorer.
@@ -62,5 +249,43 @@ pub fn copy(files: &[PathBuf]) -> bool {
     unsafe {
         let _ = OleInitialize(None);
         bundle(files).and_then(|data| OleSetClipboard(&data)).and_then(|()| OleFlushClipboard()).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_are_only_filled_for_a_real_drop() {
+        let calls = Rc::new(Cell::new(0));
+        let c = calls.clone();
+        let fill = move || {
+            c.set(c.get() + 1);
+            true
+        };
+        let effect = Cell::new(DROPEFFECT_NONE);
+        let source: IDropSource = Source { fill: RefCell::new(Box::new(fill)), effect }.into();
+        // SAFETY: calls into the object above, the way Windows does.
+        unsafe {
+            assert_eq!(source.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+            assert_eq!(source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_CANCEL, "nothing takes it");
+            let _ = source.GiveFeedback(DROPEFFECT_COPY);
+            assert_eq!(source.QueryContinueDrag(true, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_CANCEL, "escape");
+            assert_eq!(calls.get(), 0);
+            assert_eq!(source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_DROP);
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    /// Leaves two small files in the bin, so only on request.
+    #[test]
+    #[ignore]
+    fn bin_takes_files() {
+        let files = ["shoko bin test 1.txt", "shoko bin test 2.txt"].map(|n| std::env::temp_dir().join(n));
+        files.iter().for_each(|f| std::fs::write(f, "test").unwrap());
+        assert!(recycle(&files));
+        assert!(files.iter().all(|f| !f.exists()));
+        assert!(!recycle(&files), "already gone");
     }
 }

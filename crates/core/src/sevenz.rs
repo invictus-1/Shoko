@@ -265,7 +265,7 @@ impl SevenZ {
             |send| blocks.iter().try_for_each(send),
             || (Parts::open(&self.path).map(|f| BufReader::with_capacity(64 << 10, f)), vec![0; BUFFER]),
             |(source, buf), block: &Block| {
-                let source = source.as_mut().map_err(|e| Error::corrupt(e))?;
+                let source = source.as_mut().map_err(Error::corrupt)?;
                 let (mut done, mut stopped, mut mismatch) = (0, None, false);
                 let decoder = self.decoder(block.index, source);
                 // A panic in here is turned into an error by the pipeline and would stop the whole job.
@@ -354,7 +354,7 @@ impl SevenZ {
                     return Ok((piece, Ok(Vec::new())));
                 }
                 let mut decode = || -> Result<Vec<u8>> {
-                    let file = file.as_mut().map_err(|e| Error::corrupt(e))?;
+                    let file = file.as_mut().map_err(Error::corrupt)?;
                     let mut reader = piece.reader(file).map_err(Error::corrupt)?;
                     let mut data = vec![0; piece.unpacked as usize];
                     for part in data.chunks_mut(MB as usize) {

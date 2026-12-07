@@ -7,7 +7,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// More pieces than anyone has. Every piece stays open while its archive is read.
-const MOST: u32 = 5000;
+pub(crate) const MOST: u32 = 5000;
 
 /// An archive file, whole or in pieces.
 pub(crate) struct Parts {
@@ -21,6 +21,13 @@ pub(crate) fn numbered(name: &str) -> Option<(&str, u32, usize)> {
     let (stem, digits) = name.rsplit_once('.')?;
     let good = (3..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
     good.then(|| Some((stem, digits.parse().ok()?, digits.len())))?
+}
+
+/// Whether the folder already has a piece of a split archive with this name.
+pub(crate) fn taken(dir: &Path, name: &str) -> bool {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name());
+    let name = name.to_lowercase();
+    files.into_iter().any(|f| f.to_str().and_then(numbered).is_some_and(|(stem, ..)| stem.to_lowercase() == name))
 }
 
 /// All the pieces of a split archive, from its first. A path that is not a first piece stays alone.

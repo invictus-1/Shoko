@@ -43,6 +43,8 @@ pub struct Listing {
     pub format: Format,
     /// True when listing did not require unpacking the whole archive.
     pub instant: bool,
+    /// Whether `edit` can change it.
+    pub editable: bool,
     pub entries: Vec<EntryInfo>,
 }
 
@@ -99,7 +101,14 @@ pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
             (true, vec![EntryInfo { name, size: 0, packed, modified: None, is_dir: false, encrypted: false }])
         }
     };
-    Ok(Listing { format, instant, entries })
+    let editable = !Format::is_cut(archive)
+        && match format {
+            Format::Zip | Format::SevenZ => true,
+            // Only the kind Shoko makes: it has an index.
+            Format::Tar(_) => instant,
+            _ => false,
+        };
+    Ok(Listing { format, instant, editable, entries })
 }
 
 /// Reads and verifies everything without writing anything.
@@ -139,21 +148,42 @@ fn unpack(
     options: &ExtractOptions,
     control: &Control,
 ) -> Result<Report> {
-    let limits = &options.limits;
     let mark = into.and_then(|_| platform::read_web_mark(archive));
     let out = Output::new(into, mark, options, control, size_of(archive)?)?;
+    read_into(&out, archive, format, options)?;
+    Ok(out.into_report())
+}
+
+/// The start of one file in an archive, kept in memory, and whether that is all of it.
+/// `options.selection` says which file.
+pub fn peek(archive: &Path, most: usize, options: &ExtractOptions, control: &Control) -> Result<(Vec<u8>, bool)> {
+    let archive = &Format::first_part(archive);
+    let format = Format::detect(archive)?;
+    let mut out = Output::new(None, None, options, control, size_of(archive)?)?;
+    out.capture(most);
+    // Stops itself as soon as it has enough, which looks like being cancelled.
+    let result = read_into(&out, archive, format, options);
+    let problem = out.first_problem();
+    match (out.captured(), result, problem) {
+        (Some(data), ..) => Ok(data),
+        (None, Err(e), _) => Err(e),
+        (None, Ok(()), Some(why)) => Err(Error::Unsupported(why)),
+        (None, Ok(()), None) => Ok((Vec::new(), true)),
+    }
+}
+
+fn read_into(out: &Output, archive: &Path, format: Format, options: &ExtractOptions) -> Result<()> {
+    let limits = &options.limits;
     match format {
-        Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(options.password.as_ref(), &out)?,
-        Format::SevenZ => SevenZ::open(archive, options.password.as_ref(), limits)?.extract(&out)?,
-        Format::Rar => {
-            Rar::open(archive, options.password.as_ref(), options.encoding, limits)?.extract(&out, limits)?
-        }
-        Format::Iso => Iso::open(archive, options.encoding, limits)?.extract(&out)?,
-        Format::Cab => Cab::open(archive, options.encoding, limits)?.extract(&out)?,
-        Format::Lzh => Lzh::open(archive, options.encoding, limits)?.extract(&out)?,
+        Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(options.password.as_ref(), out)?,
+        Format::SevenZ => SevenZ::open(archive, options.password.as_ref(), limits)?.extract(out)?,
+        Format::Rar => Rar::open(archive, options.password.as_ref(), options.encoding, limits)?.extract(out, limits)?,
+        Format::Iso => Iso::open(archive, options.encoding, limits)?.extract(out)?,
+        Format::Cab => Cab::open(archive, options.encoding, limits)?.extract(out)?,
+        Format::Lzh => Lzh::open(archive, options.encoding, limits)?.extract(out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
-            Some((file, index)) => tarball::extract_indexed(&file, &index, &out)?,
-            None => tarball::extract_stream(archive, c, options.encoding, limits, &out)?,
+            Some((file, index)) => tarball::extract_indexed(&file, &index, out)?,
+            None => tarball::extract_stream(archive, c, options.encoding, limits, out)?,
         },
         Format::Single(c) => {
             let name = Format::stem(archive);
@@ -166,7 +196,7 @@ fn unpack(
             }
         }
     }
-    Ok(out.into_report())
+    Ok(())
 }
 
 pub(crate) fn make_dir(parent: &Path, name: &str) -> Result<PathBuf> {

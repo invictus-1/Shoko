@@ -1,6 +1,6 @@
 //! Debug builds only: plays keys and clicks, then saves a picture of the window and quits.
 //!
-//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,drop:file,scroll:-300,text:abc,wait"
+//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,drop:file|file,scroll:-300,text:abc,wait"
 
 use egui::{Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2};
 
@@ -49,8 +49,10 @@ impl Robot {
             let (unit, phase, source) =
                 (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Wheel);
             input.events.push(egui::Event::MouseWheel { unit, delta, phase, source, modifiers: Default::default() });
-        } else if let Some(path) = step.strip_prefix("drop:") {
-            input.dropped_files.push(std::sync::Arc::new(Dropped(std::path::absolute(path).expect("a path"))));
+        } else if let Some(paths) = step.strip_prefix("drop:") {
+            for path in paths.split('|') {
+                input.dropped_files.push(std::sync::Arc::new(Dropped(std::path::absolute(path).expect("a path"))));
+            }
         } else if let Some((kind @ ("click" | "rclick"), at)) = step.split_once(':') {
             let at: Vec<f32> = at.split(':').filter_map(|n| n.parse().ok()).collect();
             let pos = pos2(at[0], at[1]);

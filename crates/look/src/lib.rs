@@ -460,13 +460,13 @@ pub fn enter(ui: &Ui) -> bool {
 
 /// Saves a window screenshot as a .bmp. Used by the self-tests.
 pub fn save_bmp(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Result<()> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let size = (w * h * 4) as u32;
     let mut out = b"BM".to_vec();
     for n in [size + 54, 0, 54, 40, w as u32, (h as u32).wrapping_neg(), 0x0020_0001, 0, size, 0, 0, 0, 0] {
         out.extend(n.to_le_bytes());
     }
-    out.extend(image.pixels.iter().flat_map(|c| [c.b(), c.g(), c.r(), 255]));
+    out.extend(image.pixels().iter().flat_map(|c| [c.b(), c.g(), c.r(), 255]));
     std::fs::write(path, out)
 }
 

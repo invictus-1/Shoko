@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -57,9 +57,17 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
+/// Keeps one file in memory instead of writing it.
+pub(crate) struct Capture {
+    data: Mutex<Vec<u8>>,
+    most: usize,
+    complete: AtomicBool,
+}
+
 pub(crate) struct Output<'a> {
     /// `None` when only testing.
     root: Option<PathBuf>,
+    capture: Option<Capture>,
     web_mark: Option<Vec<u8>>,
     conflict: Conflict,
     selection: Option<&'a Selection>,
@@ -97,6 +105,7 @@ impl<'a> Output<'a> {
         };
         Ok(Output {
             root,
+            capture: None,
             web_mark,
             conflict: options.conflict,
             selection: options.selection.as_ref(),
@@ -114,8 +123,24 @@ impl<'a> Output<'a> {
         })
     }
 
+    /// Keeps up to `most` bytes of what is selected, then stops the job.
+    pub fn capture(&mut self, most: usize) {
+        self.capture = Some(Capture { data: Mutex::default(), most, complete: AtomicBool::new(false) });
+    }
+
+    /// What was captured, if that worked, and whether it is the whole file.
+    pub fn captured(self) -> Option<(Vec<u8>, bool)> {
+        let c = self.capture?;
+        let (data, complete) = (c.data.into_inner().unwrap_or_else(PoisonError::into_inner), c.complete.into_inner());
+        (complete || data.len() >= c.most).then_some((data, complete))
+    }
+
     pub fn problem(&self, name: &str, why: impl std::fmt::Display) {
         lock(&self.problems).push(format!("{}: {why}", printable(name)));
+    }
+
+    pub fn first_problem(&self) -> Option<String> {
+        lock(&self.problems).first().cloned()
     }
 
     fn note(&self, text: String) {
@@ -296,6 +321,9 @@ impl<'a> Output<'a> {
     /// Writes `name` as a copy of `of`, another file from this archive that is already unpacked.
     pub fn duplicate(&self, name: &str, of: &str, modified: Option<SystemTime>) -> Result<()> {
         let Some(path) = self.accept(name, false) else { return Ok(()) };
+        if self.capture.is_some() {
+            return Err(Error::Unsupported(format!("it is a copy of {}, look at that one", printable(of))));
+        }
         if self.root.is_none() {
             return Ok(());
         }
@@ -348,6 +376,14 @@ impl OutFile<'_> {
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
         self.out.count(data.len())?;
         self.written += data.len() as u64;
+        if let Some(c) = &self.out.capture {
+            let mut kept = lock(&c.data);
+            let room = c.most - kept.len();
+            kept.extend(&data[..data.len().min(room)]);
+            if data.len() >= room {
+                self.out.control.cancel();
+            }
+        }
         match &mut self.file {
             Some(f) => f.write_all(data).map_err(|e| Error::io(&self.path, e)),
             None => Ok(()),
@@ -386,6 +422,11 @@ impl OutFile<'_> {
             }
         }
         self.done = true;
+        if let Some(c) = &self.out.capture {
+            // Everything fit, unless writing stopped exactly at the limit.
+            c.complete.store(self.written == lock(&c.data).len() as u64, Relaxed);
+            self.out.control.cancel();
+        }
         self.out.files.fetch_add(1, Relaxed);
         self.out.control.files_done.fetch_add(1, Relaxed);
         Ok(())

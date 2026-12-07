@@ -2,7 +2,7 @@
 
 use shoko_core::*;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -41,14 +41,19 @@ pub enum Task {
     ExtractHere {
         archives: Vec<PathBuf>,
         options: ExtractOptions,
+        /// Move each archive to the Recycle Bin once everything in it came out.
+        bin: bool,
     },
     Extract {
         archive: PathBuf,
         into: PathBuf,
         options: ExtractOptions,
+        bin: bool,
     },
     /// Unpack one file to a temporary folder and open it.
     Peek {
+        /// It is an archive, and Shoko shows what is inside.
+        nest: bool,
         archive: PathBuf,
         into: PathBuf,
         file: PathBuf,
@@ -59,6 +64,13 @@ pub enum Task {
         output: PathBuf,
         pack: Pack,
         options: CreateOptions,
+    },
+    /// Pack archives again as 7z, into their own folder or another.
+    Convert {
+        archives: Vec<PathBuf>,
+        into: Option<PathBuf>,
+        options: ExtractOptions,
+        create: CreateOptions,
     },
     Test {
         archives: Vec<PathBuf>,
@@ -81,14 +93,26 @@ pub enum Task {
 }
 
 impl Task {
+    /// For work that goes through several archives, which ones.
+    fn archives(&mut self) -> Option<&mut Vec<PathBuf>> {
+        match self {
+            Task::ExtractHere { archives, .. } | Task::Test { archives, .. } | Task::Convert { archives, .. } => {
+                Some(archives)
+            }
+            _ => None,
+        }
+    }
+
     /// The same work again with a password, only for the archives that were locked.
     pub fn unlock(mut self, locked: &[(PathBuf, String)], password: Option<Password>) -> Task {
+        if let Some(archives) = self.archives() {
+            *archives = locked.iter().map(|(path, _)| path.clone()).collect();
+        }
         match &mut self {
-            Task::ExtractHere { archives, options } | Task::Test { archives, options } => {
-                *archives = locked.iter().map(|(path, _)| path.clone()).collect();
-                options.password = password;
-            }
-            Task::Extract { options, .. }
+            Task::ExtractHere { options, .. }
+            | Task::Test { options, .. }
+            | Task::Convert { options, .. }
+            | Task::Extract { options, .. }
             | Task::Peek { options, .. }
             | Task::Take { options, .. }
             | Task::Edit { options, .. } => options.password = password,
@@ -113,6 +137,10 @@ pub struct Outcome {
     pub locked: Vec<(PathBuf, String)>,
     pub wrong_password: bool,
     verb: &'static str,
+    /// More than one means they get counted instead of the files.
+    archives: u64,
+    worked: u64,
+    binned: u64,
     files: u64,
     bytes: u64,
     seconds: f64,
@@ -122,13 +150,30 @@ impl Outcome {
     fn sum_up(&mut self) {
         self.title = match self.verb {
             "Checked" if self.problems.is_empty() => "No problems found".into(),
+            verb if self.archives > 1 => format!("{verb} {}", count(self.worked, "archive")),
             verb => format!("{verb} {}", count(self.files, "file")),
         };
         self.detail = format!("{} in {}", size(self.bytes), duration(self.seconds));
+        if self.archives > 1 && self.verb != "Checked" {
+            self.detail = format!("{}  ·  {}", count(self.files, "file"), self.detail);
+        }
+        match self.binned {
+            0 => {}
+            1 => self.detail += "  ·  archive in the Recycle Bin",
+            _ => self.detail += "  ·  archives in the Recycle Bin",
+        }
         if self.verb == "Checked" && self.problems.is_empty() {
             let healthy = if self.files == 1 { "is healthy" } else { "are healthy" };
             self.detail = format!("{} {healthy}  ·  {}", count(self.files, "file"), self.detail);
         }
+    }
+
+    fn binned(&mut self, n: usize) -> Outcome {
+        self.binned = n as u64;
+        if !self.verb.is_empty() {
+            self.sum_up();
+        }
+        std::mem::take(self)
     }
 
     /// Whether anything happened besides finding locked archives.
@@ -147,6 +192,8 @@ impl Outcome {
         earlier.problems.append(&mut self.problems);
         earlier.notes.append(&mut self.notes);
         earlier.result = self.result.or(earlier.result);
+        earlier.worked += self.worked;
+        earlier.binned += self.binned;
         earlier.files += self.files;
         earlier.bytes += self.bytes;
         earlier.seconds += self.seconds;
@@ -163,8 +210,12 @@ impl Outcome {
     }
 }
 
+fn named_only(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 fn named(path: &Path, text: &str) -> String {
-    format!("{}: {text}", path.file_name().unwrap_or_default().to_string_lossy())
+    format!("{}: {text}", named_only(path))
 }
 
 #[derive(Default)]
@@ -173,8 +224,69 @@ struct Done {
     signal: Condvar,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    Waiting,
+    Working,
+    Good,
+    Bad,
+    Locked,
+}
+
+/// How far each archive is when there are several.
+pub struct Batch {
+    pub names: Vec<String>,
+    sizes: Vec<u64>,
+    stages: Mutex<Vec<Stage>>,
+    pub now: AtomicUsize,
+}
+
+impl Batch {
+    fn new(archives: &[PathBuf]) -> Batch {
+        let size = |p: &PathBuf| Format::all_parts(p).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
+        let several = archives.len() > 1;
+        Batch {
+            names: archives.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect(),
+            sizes: archives.iter().map(|p| if several { size(p) } else { 0 }).collect(),
+            stages: Mutex::new(vec![Stage::Waiting; archives.len()]),
+            now: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn is_list(&self) -> bool {
+        self.names.len() > 1
+    }
+
+    pub fn stages(&self) -> Vec<Stage> {
+        self.stages.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set(&self, i: usize, stage: Stage) {
+        if let Some(s) = self.stages.lock().unwrap_or_else(PoisonError::into_inner).get_mut(i) {
+            *s = stage;
+        }
+        self.now.store(i, Relaxed);
+    }
+
+    /// All of it, where the archive being worked on is done up to `part`.
+    fn fraction(&self, part: f32) -> f32 {
+        let now = self.now.load(Relaxed);
+        let sum = |s: &[u64]| s.iter().map(|&n| n.max(1) as f64).sum::<f64>();
+        let done = sum(&self.sizes[..now]) + sum(&self.sizes[now..=now]) * f64::from(part);
+        (done / sum(&self.sizes)) as f32
+    }
+}
+
+/// Parts of the same archive count once, as their first part.
+pub fn whole(archives: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let firsts = archives.iter().map(|p| Format::first_part(p));
+    firsts.filter(|p| seen.insert(p.to_string_lossy().to_lowercase())).collect()
+}
+
 pub struct Job {
     pub task: Task,
+    pub batch: Arc<Batch>,
     pub control: Arc<Control>,
     pub started: Instant,
     done: Arc<Done>,
@@ -184,12 +296,17 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn start(task: Task) -> Job {
+    pub fn start(mut task: Task) -> Job {
+        let archives = task.archives().map(|a| {
+            *a = whole(a);
+            a.clone()
+        });
+        let batch = Arc::new(Batch::new(&archives.unwrap_or_default()));
         let control = Arc::new(Control::default());
         let done = Arc::new(Done::default());
-        let (c, d, t) = (control.clone(), done.clone(), task.clone());
+        let (c, d, t, b) = (control.clone(), done.clone(), task.clone(), batch.clone());
         std::thread::spawn(move || {
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(t, &c)));
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(t, &b, &c)));
             let outcome = run.unwrap_or_else(|_| Outcome {
                 title: "Something went wrong".into(),
                 problems: vec!["Shoko hit an internal error.".into()],
@@ -199,7 +316,7 @@ impl Job {
             d.signal.notify_all();
         });
         let now = Instant::now();
-        Job { task, control, started: now, done, speed: 0.0, sample: (now, 0) }
+        Job { task, batch, control, started: now, done, speed: 0.0, sample: (now, 0) }
     }
 
     pub fn outcome(&self) -> Option<Outcome> {
@@ -232,12 +349,22 @@ impl Job {
             Task::Test { archives, .. } if archives.len() > 1 => format!("Checking {} archives", archives.len()),
             Task::Test { archives, .. } => format!("Checking {}", name(&archives[0])),
             Task::Take { archive, .. } => format!("Unpacking from {}", name(archive)),
+            Task::Convert { archives, .. } if archives.len() > 1 => {
+                format!("Converting {} archives to 7z", archives.len())
+            }
+            Task::Convert { archives, .. } => format!("Converting {} to 7z", name(&archives[0])),
             Task::Edit { archive, .. } => format!("Changing {}", name(archive)),
         }
     }
 
     /// 0 to 1, or `None` while the total is unknown.
     pub fn fraction(&self) -> Option<f32> {
+        let part = self.part();
+        if self.batch.is_list() { Some(self.batch.fraction(part.unwrap_or(0.0))) } else { part }
+    }
+
+    /// Like `fraction`, for the archive being worked on.
+    pub fn part(&self) -> Option<f32> {
         let total = self.control.bytes_total.load(Relaxed);
         (total > 0).then(|| (self.control.bytes_done.load(Relaxed) as f64 / total as f64).min(1.0) as f32)
     }
@@ -249,18 +376,22 @@ impl Job {
             return "Paused".into();
         }
         let elapsed = self.sample.0.elapsed().as_secs_f64();
+        // The next archive starts from zero again.
+        self.sample.1 = self.sample.1.min(done);
         if elapsed > 0.25 {
             let now = done.saturating_sub(self.sample.1) as f64 / elapsed;
             self.speed = if self.speed == 0.0 { now } else { self.speed * 0.7 + now * 0.3 };
             self.sample = (Instant::now(), done);
         }
         let mut text = size(done);
-        if total > 0 {
+        if self.batch.is_list() {
+            text = format!("{} of {}", self.batch.now.load(Relaxed) + 1, self.batch.names.len());
+        } else if total > 0 {
             text = format!("{text} of {}", size(total));
         }
         if self.speed > 1.0 {
             text += &format!("  ·  {}/s", size(self.speed as u64));
-            if total > done && self.started.elapsed().as_secs() >= 1 {
+            if total > done && !self.batch.is_list() && self.started.elapsed().as_secs() >= 1 {
                 text += &format!("  ·  {} left", duration((total - done) as f64 / self.speed));
             }
         }
@@ -268,26 +399,72 @@ impl Job {
     }
 }
 
-fn run(task: Task, control: &Control) -> Outcome {
+/// Sends an archive to the Recycle Bin after a spotless result.
+fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> bool {
+    // Skipped files are only in the archive.
+    if !report.problems.is_empty() || options.selection.is_some() || options.conflict == Conflict::Skip {
+        return false;
+    }
+    let binned = shoko_shell::recycle(&Format::all_parts(&Format::first_part(archive)));
+    if !binned {
+        report.notes.push(named(archive, "it stays where it is, the Recycle Bin did not take it"));
+    }
+    binned
+}
+
+fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
     let started = Instant::now();
     match task {
-        Task::ExtractHere { archives, options } => {
-            let unpack = |a: &Path| extract(a, parent(a), &options, control);
-            many(&archives, "Unpacked", started, control, unpack)
+        Task::ExtractHere { archives, mut options, bin } => {
+            // Several archives in one folder would end up as one big mess.
+            if archives.len() > 1 {
+                options.destination = Destination::Smart;
+            }
+            let binned = AtomicUsize::new(0);
+            let mut outcome = many(&archives, "Unpacked", started, batch, control, |a| {
+                let mut report = extract(a, parent(a), &options, control)?;
+                binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
+                Ok(report)
+            });
+            outcome.binned(binned.into_inner())
         }
-        Task::Extract { archive, into, options } => {
-            many(&[archive], "Unpacked", started, control, |a| extract(a, &into, &options, control))
+        Task::Extract { archive, into, options, bin } => {
+            let binned = AtomicUsize::new(0);
+            let mut outcome = many(&[archive], "Unpacked", started, batch, control, |a| {
+                let mut report = extract(a, &into, &options, control)?;
+                binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
+                Ok(report)
+            });
+            outcome.binned(binned.into_inner())
         }
-        Task::Peek { archive, into, file, options } => {
-            let mut outcome = many(&[archive], "Opened", started, control, |a| extract(a, &into, &options, control));
-            if outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
+        Task::Convert { archives, into, options, create } => {
+            let mut outcome = many(&archives, "Converted", started, batch, control, |a| {
+                if Format::is_7z(a) {
+                    return Err(Error::Unsupported("this is a 7z already".into()));
+                }
+                let to = free_name(into.as_deref().unwrap_or(parent(a)), &Format::stem(a), Pack::SevenZ);
+                let r = convert(a, &to, create_7z, create.clone(), &options, control)?;
+                let before = Format::all_parts(a).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
+                let change = format!("{} before, {} as 7z", size(before), size(r.bytes_out));
+                let notes = std::iter::once(change).chain(r.notes).collect();
+                Ok(Report { files: r.files, bytes: r.bytes_in, output: r.output, problems: r.problems, notes })
+            });
+            if outcome.title == FAILED {
+                outcome.title = "The archive was not converted".into();
+            }
+            outcome
+        }
+        Task::Peek { archive, into, file, options, nest } => {
+            let mut outcome =
+                many(&[archive], "Opened", started, batch, control, |a| extract(a, &into, &options, control));
+            if !nest && outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
                 open(&file);
             }
             outcome.result = None;
             outcome
         }
         Task::Take { archive, into, options, .. } => {
-            many(&[archive], "Unpacked", started, control, |a| extract(a, &into, &options, control))
+            many(&[archive], "Unpacked", started, batch, control, |a| extract(a, &into, &options, control))
         }
         Task::Edit { archive, change, options, done } => match edit(&archive, &change, &options, control) {
             Ok(r) => Outcome { title: done, problems: r.problems, result: Some(archive), ..Default::default() },
@@ -297,7 +474,7 @@ fn run(task: Task, control: &Control) -> Outcome {
             Err(e) => failed(e, "The archive was not changed"),
         },
         Task::Test { archives, options } => {
-            let mut outcome = many(&archives, "Checked", started, control, |a| test(a, &options, control));
+            let mut outcome = many(&archives, "Checked", started, batch, control, |a| test(a, &options, control));
             outcome.result = None;
             outcome
         }
@@ -309,7 +486,17 @@ fn run(task: Task, control: &Control) -> Outcome {
             };
             match make(&output, &files, &options, control) {
                 Ok(r) => Outcome {
-                    title: format!("Created {}", r.output.file_name().unwrap_or_default().to_string_lossy()),
+                    title: match r.parts {
+                        1 => format!("Created {}", named_only(&r.output)),
+                        n => format!("Created {} in {n} parts", named_only(&output)),
+                    },
+                    notes: match r.parts {
+                        1 => r.notes,
+                        _ => vec![
+                            format!("To unpack it, keep all parts in one folder and open {}.", named_only(&r.output)),
+                            "Without Shoko, 7-Zip and NanaZip can open it. Windows alone can't.".into(),
+                        ],
+                    },
                     detail: format!(
                         "{} to {} in {}",
                         size(r.bytes_in),
@@ -330,20 +517,33 @@ fn many(
     archives: &[PathBuf],
     verb: &'static str,
     started: Instant,
+    batch: &Batch,
     control: &Control,
     each: impl Fn(&Path) -> Result<Report>,
 ) -> Outcome {
-    let mut all = Outcome { verb, ..Default::default() };
-    for archive in archives {
+    let mut all = Outcome { verb, archives: archives.len() as u64, ..Default::default() };
+    for (i, archive) in archives.iter().enumerate() {
         // Each archive gets its own run of the progress bar.
         control.bytes_total.store(0, Relaxed);
         control.bytes_done.store(0, Relaxed);
-        match each(archive) {
+        batch.set(i, Stage::Working);
+        let result = each(archive);
+        batch.set(
+            i,
+            match &result {
+                Ok(r) if r.problems.is_empty() => Stage::Good,
+                Err(Error::Password { .. }) => Stage::Locked,
+                _ => Stage::Bad,
+            },
+        );
+        match result {
             Ok(r) => {
+                all.worked += 1;
                 all.files += r.files;
                 all.bytes += r.bytes;
-                all.problems.extend(r.problems);
-                all.notes.extend(r.notes);
+                let tell = |text: String| if archives.len() > 1 { named(archive, &text) } else { text };
+                all.problems.extend(r.problems.into_iter().map(tell));
+                all.notes.extend(r.notes.into_iter().map(tell));
                 all.result = Some(r.output);
             }
             Err(e @ Error::Password { wrong }) => {

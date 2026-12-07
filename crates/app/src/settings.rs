@@ -9,6 +9,9 @@ use shoko_look::*;
 use std::path::PathBuf;
 
 pub const FORMATS: [&str; 3] = ["Zip, for anyone", "7z, smallest", "Fast, for you"];
+/// Safe for Discord and e-mail up to the USB sticks that can't hold bigger files.
+pub const PARTS: [&str; 6] = ["One file", "10 MB", "25 MB", "100 MB", "1 GB", "4 GB"];
+pub const PART_MB: [u64; 6] = [0, 10, 25, 100, 1000, 4000];
 pub const LEVELS: [&str; 3] = ["Speed", "Balance", "Small size"];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -19,6 +22,8 @@ pub struct Settings {
     pub tidy: bool,
     /// Show the files once they are unpacked.
     pub reveal: bool,
+    /// Archives go to the Recycle Bin once everything came out.
+    pub bin: bool,
     /// Place in `Pack::ALL`.
     pub pack: usize,
     pub level: usize,
@@ -36,6 +41,7 @@ impl Default for Settings {
             theme: Some(0),
             tidy: true,
             reveal: false,
+            bin: false,
             pack: 0,
             level: 1,
             recent: true,
@@ -73,6 +79,7 @@ impl Settings {
                 "theme" => s.theme = THEMES.iter().position(|t| t.name == value).or(s.theme),
                 "tidy" => s.tidy = flag(s.tidy),
                 "reveal" => s.reveal = flag(s.reveal),
+                "bin" => s.bin = flag(s.bin),
                 "format" => s.pack = choice(s.pack),
                 "level" => s.level = choice(s.level),
                 "recent" => s.recent = flag(s.recent),
@@ -87,9 +94,9 @@ impl Settings {
 
     fn text(&self) -> String {
         let theme = self.theme.and_then(|i| THEMES.get(i)).map_or("Windows", |t| t.name);
-        let Settings { tidy, reveal, pack, level, recent, updates, checked, skip, .. } = self;
+        let Settings { tidy, reveal, bin, pack, level, recent, updates, checked, skip, .. } = self;
         format!(
-            "theme={theme}\ntidy={tidy}\nreveal={reveal}\nformat={pack}\nlevel={level}\nrecent={recent}\n\
+            "theme={theme}\ntidy={tidy}\nreveal={reveal}\nbin={bin}\nformat={pack}\nlevel={level}\nrecent={recent}\n\
              updates={updates}\nchecked={checked}\nskip={skip}\n"
         )
     }
@@ -233,6 +240,9 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
             p.toggle("Keep loose files together in their own folder", &mut s.tidy);
             p.toggle("Show the files when it's done", &mut s.reveal);
 
+            p.toggle("Move the archive to the Recycle Bin when it's done", &mut s.bin);
+            p.about("Only if every file came out fine. Otherwise the archive stays.");
+
             p.title("New archives");
             p.choice("Format", &FORMATS, &mut s.pack);
             p.choice("Aim for", &LEVELS, &mut s.level);
@@ -300,6 +310,7 @@ mod tests {
             theme: None,
             tidy: false,
             reveal: true,
+            bin: true,
             pack: 2,
             level: 0,
             recent: false,
