@@ -1,10 +1,38 @@
-# Shoko 書庫
+<div align="center">
 
-A fast, modern archiver for Windows.
+<img src="docs/social.jpg" width="100%" alt="Shoko 書庫: a fast, modern archiver for Windows">
 
-**[Download Shoko-Setup.exe](https://github.com/invictus-1/Shoko/releases/latest/download/Shoko-Setup.exe)**. It installs
-for your account only, no admin needed. It isn't code-signed, so Windows may warn the first time: choose *More info*, then
-*Run anyway*.
+### [⬇ Download for Windows](https://github.com/invictus-1/Shoko/releases/latest/download/Shoko-Setup.exe)
+
+Free · No ads · No administrator needed
+
+</div>
+
+- ⚡ **Uses every core you have.** It packed a 3 GB file as a zip in about 2 seconds, where NanaZip took 109.
+- 🗄️ **Opens nearly everything:** zip, 7z, rar, tar, iso, cab, lzh and split archives.
+- 👀 **Look before you unpack.** Press Space to see a picture or text file inside an archive.
+- 🖱️ **Works like a folder.** Drop files in, drag them out, rename, delete, copy and paste.
+
+| Browse an archive | Press Space to look inside |
+|:---:|:---:|
+| <img src="docs/screenshots/browse.png" alt="An archive open in Shoko, with folders on the left and a list of photos"> | <img src="docs/screenshots/preview.png" alt="A photo inside the archive shown large, without unpacking it"> |
+
+**Six themes:** Kura, Washi, Sumi, Ai, Matcha and Sakura.
+
+<img src="docs/screenshots/themes.png" alt="The same archive in all six themes">
+
+<img src="docs/screenshots/new-archive.png" width="390" align="right" alt="The New archive window: name, format, speed or size, parts and a password">
+
+## Install
+
+Run `Shoko-Setup.exe`. It installs for your account only. It isn't signed with a paid certificate, so Windows may warn the
+first time: choose **More info**, then **Run anyway**.
+
+Part of the [生活 Suite](https://github.com/invictus-1/Seikatsu), where one window installs and updates every app.
+
+<br clear="right">
+
+## What it opens and makes
 
 | | Open | Create |
 |---|---|---|
