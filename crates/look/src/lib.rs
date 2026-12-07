@@ -404,7 +404,7 @@ pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
     let width = rect.width() / labels.len() as f32;
     for (i, label) in labels.iter().enumerate() {
         let cell = Rect::from_min_size(rect.min + vec2(width * i as f32, 0.0), vec2(width, rect.height())).shrink(3.0);
-        let r = ui.interact(cell, ui.scope_id().with(("choice", rect.min.y as i32, i)), Sense::click());
+        let r = ui.interact(cell, ui.scope_id().with(("choice", labels, i)), Sense::click());
         if r.clicked() {
             *chosen = i;
         }
@@ -475,6 +475,30 @@ mod tests {
             0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
         };
         (light(a) / light(b)).max(light(b) / light(a))
+    }
+
+    /// A row that scrolls to where another one was must not take over its highlight.
+    #[test]
+    fn choices_keep_still_while_scrolling() {
+        let ctx = egui::Context::default();
+        let draw = |top: f32, time: f64| {
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                for (row, (labels, mut chosen)) in [(["a", "b"], 0), (["c", "d"], 1)].into_iter().enumerate() {
+                    let rect = Rect::from_min_size(pos2(0.0, top + 44.0 * row as f32), vec2(200.0, 36.0));
+                    choice_at(ui, rect, &labels, &mut chosen);
+                }
+            });
+            output.textures_delta.clear();
+            let fill = |s: egui::epaint::ClippedShape| match s.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            };
+            output.shapes.into_iter().filter_map(fill).collect::<Vec<_>>()
+        };
+        let still = draw(100.0, 0.0);
+        assert!(still.len() > 4);
+        assert_eq!(still, draw(56.0, 0.02));
     }
 
     #[test]

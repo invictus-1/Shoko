@@ -4,12 +4,17 @@ $root = Split-Path $PSScriptRoot
 Push-Location $root
 try {
     # Otherwise the exes contain the name of whoever built them.
-    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
+    # The second part builds in Microsoft's C runtime, which a fresh Windows does not have.
+    $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ -Ctarget-feature=+crt-static"
     cargo build --release --locked -p shoko-app
     if ($LASTEXITCODE) { throw 'The app did not build.' }
     $env:SHOKO_PAYLOAD = "$root\target\release\shoko-app.exe"
     cargo build --release --locked -p shoko-setup
     if ($LASTEXITCODE) { throw 'The setup did not build.' }
+    foreach ($exe in 'shoko-app', 'shoko-setup') {
+        $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$root/target/release/$exe.exe"))
+        if ($text -match '(?i)vcruntime140|api-ms-win-crt') { throw "$exe needs the Visual C++ runtime." }
+    }
     New-Item -ItemType Directory -Force dist | Out-Null
     Copy-Item target\release\shoko-setup.exe dist\Shoko-Setup.exe
     Get-Item dist\Shoko-Setup.exe
