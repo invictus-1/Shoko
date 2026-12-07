@@ -2135,7 +2135,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shoko-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2147,14 +2147,14 @@ dependencies = [
 
 [[package]]
 name = "shoko-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "shoko-core",
 ]
 
 [[package]]
 name = "shoko-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "crc32fast",
@@ -2176,27 +2176,28 @@ dependencies = [
 
 [[package]]
 name = "shoko-look"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "shoko-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
  "raw-window-handle",
  "rfd",
  "shoko-look",
+ "shoko-shell",
  "windows",
  "zstd",
 ]
 
 [[package]]
 name = "shoko-shell"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows",
 ]

@@ -1,0 +1,315 @@
+//! What the user chose, kept as plain text in settings.txt, and the page to change it.
+
+use crate::jobs;
+use crate::spool::data_dir;
+use crate::updates::{self, State, Updates};
+use egui::{Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use shoko_core::{CreateOptions, Destination, ExtractOptions};
+use shoko_look::*;
+use std::path::PathBuf;
+
+pub const FORMATS: [&str; 3] = ["Zip, for anyone", "7z, smallest", "Fast, for you"];
+pub const LEVELS: [&str; 3] = ["Speed", "Balance", "Small size"];
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Settings {
+    /// Place in `THEMES`, or `None` to follow Windows.
+    pub theme: Option<usize>,
+    /// Loose files get a folder of their own.
+    pub tidy: bool,
+    /// Show the files once they are unpacked.
+    pub reveal: bool,
+    /// Place in `Pack::ALL`.
+    pub pack: usize,
+    pub level: usize,
+    pub recent: bool,
+    pub updates: bool,
+    /// When GitHub last answered, in seconds since 1970.
+    pub checked: u64,
+    /// A version the user does not want.
+    pub skip: String,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            theme: Some(0),
+            tidy: true,
+            reveal: false,
+            pack: 0,
+            level: 1,
+            recent: true,
+            updates: true,
+            checked: 0,
+            skip: String::new(),
+        }
+    }
+}
+
+fn file() -> Option<PathBuf> {
+    data_dir("APPDATA").map(|d| d.join("settings.txt"))
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        Settings::parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    }
+
+    /// False if it could not be saved.
+    pub fn save(&self) -> bool {
+        let Some(file) = file() else { return false };
+        std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(&file, self.text())).is_ok()
+    }
+
+    /// Anything missing or unreadable keeps its default.
+    fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let (key, value) = (key.trim(), value.trim());
+            let flag = |now: bool| value.parse().unwrap_or(now);
+            let choice = |now: usize| value.parse().ok().filter(|&n| n < 3).unwrap_or(now);
+            match key {
+                "theme" if value == "Windows" => s.theme = None,
+                "theme" => s.theme = THEMES.iter().position(|t| t.name == value).or(s.theme),
+                "tidy" => s.tidy = flag(s.tidy),
+                "reveal" => s.reveal = flag(s.reveal),
+                "format" => s.pack = choice(s.pack),
+                "level" => s.level = choice(s.level),
+                "recent" => s.recent = flag(s.recent),
+                "updates" => s.updates = flag(s.updates),
+                "checked" => s.checked = value.parse().unwrap_or(0),
+                "skip" => s.skip = value.to_owned(),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn text(&self) -> String {
+        let theme = self.theme.and_then(|i| THEMES.get(i)).map_or("Windows", |t| t.name);
+        let Settings { tidy, reveal, pack, level, recent, updates, checked, skip, .. } = self;
+        format!(
+            "theme={theme}\ntidy={tidy}\nreveal={reveal}\nformat={pack}\nlevel={level}\nrecent={recent}\n\
+             updates={updates}\nchecked={checked}\nskip={skip}\n"
+        )
+    }
+
+    /// Place in `THEMES`. Windows' own choice only matters when following it.
+    pub fn look(&self, windows_is_dark: bool) -> usize {
+        self.theme.unwrap_or_else(|| THEMES.iter().position(|t| t.dark == windows_is_dark).unwrap_or(0))
+    }
+
+    pub fn extract(&self) -> ExtractOptions {
+        let destination = if self.tidy { Destination::Smart } else { Destination::Direct };
+        ExtractOptions { destination, ..Default::default() }
+    }
+}
+
+/// Place in `LEVELS` to compression levels.
+pub fn effort(level: usize) -> CreateOptions {
+    CreateOptions {
+        zip_level: [1, 6, 9][level],
+        zstd_level: [1, 3, 15][level],
+        lzma_level: [3, 5, 9][level],
+        ..Default::default()
+    }
+}
+
+// ---------------------------------------------------------------- the page
+
+/// The setup program, which Shoko's folder keeps as its uninstaller.
+fn setup() -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?.with_file_name("Uninstall Shoko.exe");
+    path.is_file().then_some(path)
+}
+
+struct Page<'a> {
+    ui: &'a mut Ui,
+}
+
+impl Page<'_> {
+    fn row(&mut self, height: f32) -> Rect {
+        self.ui.allocate_exact_size(vec2(self.ui.available_width(), height), Sense::hover()).0
+    }
+
+    fn title(&mut self, text: &str) {
+        let r = self.row(50.0);
+        line(self.ui.painter(), pos2(r.left(), r.bottom() - 16.0), text, bold(16.0), theme().ink, r.width());
+    }
+
+    fn about(&mut self, text: &str) {
+        let width = self.ui.available_width() - 60.0;
+        let galley = self.ui.painter().layout(text.into(), font(12.5), theme().muted, width);
+        let r = self.row(galley.size().y + 8.0);
+        self.ui.painter().galley(r.min, galley, theme().muted);
+    }
+
+    fn toggle(&mut self, label: &str, on: &mut bool) {
+        let r = self.row(36.0);
+        toggle_at(self.ui, r, label, on, 1.0);
+    }
+
+    fn choice(&mut self, label: &str, labels: &[&str], chosen: &mut usize) {
+        let r = self.row(44.0);
+        line(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, 90.0);
+        let rect = Rect::from_min_max(pos2(r.left() + 92.0, r.top() + 4.0), pos2(r.right(), r.bottom() - 4.0));
+        self.ui.painter().rect_stroke(rect, 9.0, Stroke::new(1.0, theme().line), StrokeKind::Outside);
+        choice_at(self.ui, rect, labels, chosen);
+    }
+
+    /// Text with a button on the right. True when pressed.
+    fn button(&mut self, label: &str, button: &str, kind: Kind, enabled: bool) -> bool {
+        let r = self.row(44.0);
+        line(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, r.width() - 150.0);
+        let rect = Rect::from_min_size(pos2(r.right() - 132.0, r.top() + 4.0), vec2(132.0, 36.0));
+        button_at(self.ui, rect, button, kind, enabled, 1.0)
+    }
+
+    fn themes(&mut self, chosen: &mut Option<usize>) {
+        let gap = 10.0;
+        let across = if self.ui.available_width() > 560.0 { 4 } else { 3 };
+        let all: Vec<Option<usize>> = std::iter::once(None).chain((0..THEMES.len()).map(Some)).collect();
+        for part in all.chunks(across) {
+            let r = self.row(112.0);
+            let width = (r.width() - gap * (across - 1) as f32) / across as f32;
+            for (i, &which) in part.iter().enumerate() {
+                let at = r.min + vec2(i as f32 * (width + gap), 0.0);
+                self.tile(Rect::from_min_size(at, vec2(width, 102.0)), which, chosen);
+            }
+        }
+    }
+
+    fn tile(&mut self, r: Rect, which: Option<usize>, chosen: &mut Option<usize>) {
+        let t = which.map_or(&THEMES[0], |i| &THEMES[i]);
+        let (name, about) = if which.is_some() { (t.name, t.about) } else { ("Automatic", "Like Windows") };
+        let hit = self.ui.interact(r, self.ui.scope_id().with(("theme", which)), Sense::click());
+        hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *chosen == which, name));
+        if hit.clicked() {
+            *chosen = which;
+        }
+        let p = self.ui.painter();
+        p.rect_filled(r, 10.0, t.bg);
+        if which.is_none()
+            && let Some(light) = THEMES.iter().find(|t| !t.dark)
+        {
+            // Half dark, half light, above the words.
+            let half = Rect::from_min_max(pos2(r.center().x, r.top()), pos2(r.right(), r.bottom() - 46.0));
+            p.rect_filled(half, egui::CornerRadius { nw: 0, ne: 10, sw: 0, se: 0 }, light.bg);
+        }
+        let chest = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(34.0, 34.0));
+        Chest::default().paint_as(p, chest, t);
+        centered(p, pos2(r.center().x, r.bottom() - 34.0), name, bold(13.5), t.ink, r.width());
+        centered(p, pos2(r.center().x, r.bottom() - 16.0), about, font(12.0), t.muted, r.width());
+        let (width, color) = match (*chosen == which, hit.hovered() || hit.has_focus()) {
+            (true, _) => (2.5, theme().accent_ink),
+            (_, true) => (1.5, theme().faint),
+            _ => (1.0, theme().line),
+        };
+        p.rect_stroke(r, 10.0, Stroke::new(width, color), StrokeKind::Inside);
+    }
+}
+
+/// Returns true when the page should close.
+pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) -> bool {
+    let full = ui.max_rect();
+    let width = (full.width() - 64.0).min(640.0);
+    let left = full.center().x - width / 2.0;
+    let head = pos2(left, full.top() + 36.0);
+    line(ui.painter(), head, "Settings", bold(24.0), theme().ink, 300.0);
+    let done = Rect::from_min_size(pos2(left + width - 92.0, head.y - 18.0), vec2(92.0, 36.0));
+    let mut close = button_at(ui, done, "Done", Kind::Primary, true, 1.0);
+    close |= active && ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+    let area = Rect::from_min_max(pos2(left, full.top() + 66.0), pos2(full.right() - 4.0, full.bottom()));
+    ui.scope_builder(UiBuilder::new().max_rect(area).id_salt("settings page"), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.set_max_width(width);
+            let mut p = Page { ui };
+            p.title("Theme");
+            p.themes(&mut s.theme);
+
+            p.title("Unpacking");
+            p.toggle("Keep loose files together in their own folder", &mut s.tidy);
+            p.toggle("Show the files when it's done", &mut s.reveal);
+
+            p.title("New archives");
+            p.choice("Format", &FORMATS, &mut s.pack);
+            p.choice("Aim for", &LEVELS, &mut s.level);
+            p.about("New archives start with these. The right-click Compress actions use \"Aim for\" too.");
+
+            p.title("Updates");
+            update_rows(&mut p, updates);
+            p.toggle("Check twice a day", &mut s.updates);
+            p.about("While Shoko is open, it asks GitHub for the newest version. Your files are never part of that.");
+
+            p.title("Privacy");
+            p.toggle("Remember recent archives", &mut s.recent);
+
+            p.title("Windows");
+            if p.button("Open archives with Shoko", "Default apps", Kind::Plain, true) {
+                shoko_shell::open(shoko_shell::DEFAULT_APPS);
+            }
+            let setup = setup();
+            if p.button("Right-click menu and shortcuts", "Change", Kind::Plain, setup.is_some())
+                && let Some(setup) = setup
+            {
+                let _ = std::process::Command::new(setup).arg("--change").spawn();
+            }
+            p.row(32.0);
+        });
+    });
+    close
+}
+
+fn update_rows(p: &mut Page, updates: &mut Updates) {
+    let mine = format!("Shoko {}", updates::VERSION);
+    let (text, button, kind, enabled) = match &updates.state {
+        State::Idle => (mine, "Check now", Kind::Plain, true),
+        State::Checking(_) => (format!("{mine}  ·  checking"), "Check now", Kind::Plain, false),
+        State::Newest => (format!("{mine}  ·  you have the newest version"), "Check now", Kind::Plain, true),
+        State::Nothing => (format!("{mine}  ·  no releases on GitHub yet"), "Check now", Kind::Plain, true),
+        State::Failed(why) => (why.clone(), "Try again", Kind::Plain, true),
+        State::Found(r) => {
+            (format!("Shoko {} is out. You have {}.", r.version, updates::VERSION), "Update now", Kind::Primary, true)
+        }
+        State::Loading(_) | State::Ready(_) => {
+            ("Downloading, then Shoko restarts".into(), "Update now", Kind::Primary, false)
+        }
+    };
+    if p.button(&text, button, kind, enabled) {
+        let ctx = p.ui.ctx().clone();
+        match &updates.state {
+            State::Found(_) => updates.download(&ctx),
+            _ => updates.check(&ctx),
+        }
+    }
+    if let State::Loading(_) = &updates.state {
+        let r = p.row(16.0);
+        progress(p.ui.painter(), Rect::from_min_size(r.min, vec2(r.width(), 6.0)), updates.progress(), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_saving_and_nonsense() {
+        let s = Settings {
+            theme: None,
+            tidy: false,
+            reveal: true,
+            pack: 2,
+            level: 0,
+            recent: false,
+            updates: false,
+            checked: 5,
+            skip: "1.2.3".into(),
+        };
+        assert_eq!(Settings::parse(&s.text()), s);
+        let named = Settings { theme: Some(3), ..Default::default() };
+        assert_eq!(Settings::parse(&named.text()), named);
+        assert_eq!(Settings::parse("theme=x\nlevel=9\nformat=-1\ntidy=maybe\nchecked=?\n=\n\0"), Settings::default());
+    }
+}

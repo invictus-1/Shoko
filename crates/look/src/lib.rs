@@ -1,27 +1,95 @@
 //! How Shoko looks: colours, fonts, the drawer chest, and the controls shared by the app and
-//! its installer. Storehouse at night: warm charcoal, paper, and one seal-ink red.
+//! its installer. The first theme is the storehouse at night: warm charcoal, paper, and one seal-ink red.
 
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Painter, Pos2, Rect, Response, Sense,
     Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-pub const BG: Color32 = Color32::from_rgb(0x13, 0x11, 0x10);
-pub const SURFACE: Color32 = Color32::from_rgb(0x1B, 0x18, 0x16);
-pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x23, 0x20);
-pub const HOVER: Color32 = Color32::from_rgb(0x31, 0x2C, 0x28);
-pub const LINE: Color32 = Color32::from_rgb(0x38, 0x32, 0x2D);
-pub const INK: Color32 = Color32::from_rgb(0xF5, 0xEE, 0xE5);
-pub const MUTED: Color32 = Color32::from_rgb(0xB5, 0xA9, 0x9C);
-pub const FAINT: Color32 = Color32::from_rgb(0x93, 0x87, 0x7A);
-/// Fill only, always with `INK` on top.
-pub const ACCENT: Color32 = Color32::from_rgb(0xC4, 0x3D, 0x1F);
-/// Accent for text, icons and thin lines.
-pub const ACCENT_INK: Color32 = Color32::from_rgb(0xFF, 0x8F, 0x6B);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(0x47, 0x23, 0x19);
-pub const PAPER: Color32 = Color32::from_rgb(0xF3, 0xE2, 0xCB);
-const IRON: Color32 = Color32::from_rgb(0x3A, 0x1B, 0x12);
+pub struct Theme {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub dark: bool,
+    pub bg: Color32,
+    pub surface: Color32,
+    pub raised: Color32,
+    pub hover: Color32,
+    pub line: Color32,
+    pub ink: Color32,
+    pub muted: Color32,
+    pub faint: Color32,
+    /// Fill only, always with white on top.
+    pub accent: Color32,
+    /// Accent for text, icons and thin lines.
+    pub accent_ink: Color32,
+    /// Behind selected things, with `ink` on top.
+    pub accent_soft: Color32,
+    /// The chest's drawers, and what is behind and on them.
+    pub paper: Color32,
+    pub iron: Color32,
+}
+
+const fn theme_of(name: &'static str, about: &'static str, dark: bool, c: [u32; 13]) -> Theme {
+    const fn rgb(c: u32) -> Color32 {
+        Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+    }
+    Theme {
+        name,
+        about,
+        dark,
+        bg: rgb(c[0]),
+        surface: rgb(c[1]),
+        raised: rgb(c[2]),
+        hover: rgb(c[3]),
+        line: rgb(c[4]),
+        ink: rgb(c[5]),
+        muted: rgb(c[6]),
+        faint: rgb(c[7]),
+        accent: rgb(c[8]),
+        accent_ink: rgb(c[9]),
+        accent_soft: rgb(c[10]),
+        paper: rgb(c[11]),
+        iron: rgb(c[12]),
+    }
+}
+
+/// The first dark and the first light one are used when following Windows.
+#[rustfmt::skip]
+pub static THEMES: [Theme; 6] = [
+    theme_of("Kura", "Warm dark", true, [
+        0x131110, 0x1B1816, 0x272320, 0x312C28, 0x38322D, 0xF5EEE5, 0xB5A99C, 0x93877A,
+        0xC43D1F, 0xFF8F6B, 0x472319, 0xF3E2CB, 0x3A1B12,
+    ]),
+    theme_of("Washi", "Paper light", false, [
+        0xF6F0E6, 0xFFFBF4, 0xEDE4D6, 0xE2D7C6, 0xD0C2AE, 0x2A211B, 0x5F5145, 0x716355,
+        0xB93618, 0xA32F13, 0xF3CFC0, 0xF8E9D5, 0x3A1B12,
+    ]),
+    theme_of("Sumi", "Pure black", true, [
+        0x000000, 0x101010, 0x1C1C1C, 0x292929, 0x363636, 0xF2F2F2, 0xABABAB, 0x8C8C8C,
+        0x5E5E5E, 0xD8D8D8, 0x333333, 0xEDEDED, 0x1C1C1C,
+    ]),
+    theme_of("Ai", "Indigo dark", true, [
+        0x0E1220, 0x151A2B, 0x1F263B, 0x2A324B, 0x343E5A, 0xECF0FA, 0xA5B0CB, 0x8390AF,
+        0x3D5BD0, 0x8FAAFF, 0x22305F, 0xE3E8F6, 0x131C44,
+    ]),
+    theme_of("Matcha", "Green dark", true, [
+        0x101410, 0x171D17, 0x212921, 0x2C362C, 0x374337, 0xEDF3E8, 0xA9B6A3, 0x88967F,
+        0x47752F, 0xA3D483, 0x26401C, 0xEEEFD6, 0x1B2E12,
+    ]),
+    theme_of("Sakura", "Pink light", false, [
+        0xFBF1F3, 0xFFFAFB, 0xF5E3E7, 0xECD3D9, 0xDCBDC5, 0x33202A, 0x684F5B, 0x79606C,
+        0xB83A66, 0xA52E58, 0xF6CBD8, 0xFFE9EE, 0x4A1428,
+    ]),
+];
+
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+
+/// The colours in use.
+pub fn theme() -> &'static Theme {
+    THEMES.get(CURRENT.load(Relaxed)).unwrap_or(&THEMES[0])
+}
 
 pub fn clamp01(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
@@ -48,8 +116,14 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+/// Sets up fonts and the theme.
+pub fn install(ctx: &egui::Context, theme: usize) {
+    fonts(ctx);
+    apply(ctx, theme);
+}
+
 /// Uses the fonts that come with Windows, so nothing is bundled or downloaded.
-pub fn install(ctx: &egui::Context) {
+fn fonts(ctx: &egui::Context) {
     let windows = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
     let mut fonts = FontDefinitions::empty();
     let mut load = |name: &str, files: &[&str]| {
@@ -83,7 +157,12 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Monospace, body);
     fonts.families.insert(FontFamily::Name("bold".into()), strong);
     ctx.set_fonts(fonts);
-    ctx.set_theme(egui::Theme::Dark);
+}
+
+/// Switches to a theme from `THEMES`.
+pub fn apply(ctx: &egui::Context, index: usize) {
+    CURRENT.store(index, Relaxed);
+    ctx.set_theme(if theme().dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|style| {
         use egui::TextStyle::*;
         style.text_styles = [
@@ -98,26 +177,26 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.interact_size = vec2(32.0, 32.0);
         style.spacing.button_padding = vec2(10.0, 6.0);
         let v = &mut style.visuals;
-        v.override_text_color = Some(INK);
-        v.panel_fill = BG;
-        v.window_fill = RAISED;
-        v.window_stroke = Stroke::new(1.0, LINE);
+        v.override_text_color = Some(theme().ink);
+        v.panel_fill = theme().bg;
+        v.window_fill = theme().raised;
+        v.window_stroke = Stroke::new(1.0, theme().line);
         v.menu_corner_radius = CornerRadius::same(8);
-        v.text_cursor.stroke.color = ACCENT_INK;
-        v.extreme_bg_color = BG;
-        v.selection.bg_fill = ACCENT_SOFT;
-        v.selection.stroke = Stroke::new(1.0, ACCENT_INK);
+        v.text_cursor.stroke.color = theme().accent_ink;
+        v.extreme_bg_color = theme().bg;
+        v.selection.bg_fill = theme().accent_soft;
+        v.selection.stroke = Stroke::new(1.0, theme().accent_ink);
         for (w, fill, line) in [
-            (&mut v.widgets.noninteractive, SURFACE, LINE),
-            (&mut v.widgets.inactive, RAISED, LINE),
-            (&mut v.widgets.hovered, HOVER, FAINT),
-            (&mut v.widgets.active, HOVER, ACCENT_INK),
-            (&mut v.widgets.open, HOVER, FAINT),
+            (&mut v.widgets.noninteractive, theme().surface, theme().line),
+            (&mut v.widgets.inactive, theme().raised, theme().line),
+            (&mut v.widgets.hovered, theme().hover, theme().faint),
+            (&mut v.widgets.active, theme().hover, theme().accent_ink),
+            (&mut v.widgets.open, theme().hover, theme().faint),
         ] {
             w.bg_fill = fill;
             w.weak_bg_fill = fill;
             w.bg_stroke = Stroke::new(1.0, line);
-            w.fg_stroke = Stroke::new(1.2, INK);
+            w.fg_stroke = Stroke::new(1.2, theme().ink);
             w.corner_radius = CornerRadius::same(8);
             w.expansion = 0.0;
         }
@@ -166,6 +245,10 @@ impl Default for Chest {
 
 impl Chest {
     pub fn paint(&self, p: &Painter, rect: Rect) {
+        self.paint_as(p, rect, theme());
+    }
+
+    pub fn paint_as(&self, p: &Painter, rect: Rect, theme: &Theme) {
         let s = rect.width() / 100.0;
         let a = self.alpha;
         let at =
@@ -173,13 +256,13 @@ impl Chest {
         let radius = |r: f32| CornerRadius::same((r * s).round().clamp(0.0, 250.0) as u8);
         // Feet, body, and a lighter top edge.
         for x in [14.0, 74.0] {
-            p.rect_filled(at(x, 92.0, 12.0, 8.0), radius(2.0), alpha(mix(ACCENT, IRON, 0.55), a));
+            p.rect_filled(at(x, 92.0, 12.0, 8.0), radius(2.0), alpha(mix(theme.accent, theme.iron, 0.55), a));
         }
-        p.rect_filled(at(2.0, 2.0, 96.0, 93.0), radius(12.0), alpha(ACCENT, a));
-        p.rect_filled(at(10.0, 5.0, 80.0, 2.0), radius(1.0), alpha(mix(ACCENT, INK, 0.35), a));
+        p.rect_filled(at(2.0, 2.0, 96.0, 93.0), radius(12.0), alpha(theme.accent, a));
+        p.rect_filled(at(10.0, 5.0, 80.0, 2.0), radius(1.0), alpha(mix(theme.accent, theme.paper, 0.35), a));
         for i in 0..3 {
             let slot = at(11.0, 12.0 + i as f32 * 26.5, 78.0, 22.5);
-            p.rect_filled(slot, radius(4.0), alpha(IRON, a));
+            p.rect_filled(slot, radius(4.0), alpha(theme.iron, a));
             let k = clamp01(self.fill * 3.0 - (2 - i) as f32);
             if k <= 0.0 {
                 continue;
@@ -196,8 +279,8 @@ impl Chest {
                     alpha(Color32::BLACK, 0.45 * seen),
                 );
             }
-            p.rect_filled(front, radius(4.0), alpha(mix(PAPER, Color32::WHITE, 0.25 * out), seen));
-            p.circle_filled(front.center(), 4.2 * s, alpha(IRON, seen));
+            p.rect_filled(front, radius(4.0), alpha(mix(theme.paper, Color32::WHITE, 0.25 * out), seen));
+            p.circle_filled(front.center(), 4.2 * s, alpha(theme.iron, seen));
         }
     }
 }
@@ -222,7 +305,7 @@ pub fn wall(p: &Painter, rect: Rect, strength: f32, sweep: f32) {
                 let (from, to) = (point(k), point(k + 1));
                 let light = 1.0 - clamp01(((from.x + to.x) / 2.0 - band).abs() / 190.0);
                 let fade = 1.0 - 0.75 * (k as f32 / pieces as f32);
-                p.line_segment([from, to], Stroke::new(2.0, alpha(PAPER, strength * fade * (0.35 + light))));
+                p.line_segment([from, to], Stroke::new(2.0, alpha(theme().ink, strength * fade * (0.35 + light))));
             }
         }
     }
@@ -239,7 +322,12 @@ pub enum Kind {
 
 fn focus_ring(ui: &Ui, r: &Response, rect: Rect, radius: f32) {
     if r.has_focus() {
-        ui.painter().rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(2.0, ACCENT_INK), StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            radius + 2.0,
+            Stroke::new(2.0, theme().accent_ink),
+            StrokeKind::Outside,
+        );
     }
 }
 
@@ -257,14 +345,19 @@ pub fn button_at(ui: &mut Ui, rect: Rect, label: &str, kind: Kind, enabled: bool
     let shape = if r.is_pointer_button_down_on() { rect.shrink(1.0) } else { rect };
     let p = ui.painter();
     let (fill, ink) = match kind {
-        _ if !enabled => (SURFACE, FAINT),
-        Kind::Primary => (mix(ACCENT, Color32::from_rgb(0xD4, 0x4A, 0x2A), hover), Color32::WHITE),
-        Kind::Plain => (mix(RAISED, HOVER, hover), INK),
-        Kind::Quiet => (alpha(RAISED, hover), mix(MUTED, INK, hover)),
+        _ if !enabled => (theme().surface, theme().faint),
+        Kind::Primary => (mix(theme().accent, Color32::WHITE, 0.08 * hover), Color32::WHITE),
+        Kind::Plain => (mix(theme().raised, theme().hover, hover), theme().ink),
+        Kind::Quiet => (alpha(theme().raised, hover), mix(theme().muted, theme().ink, hover)),
     };
     p.rect_filled(shape, 9.0, alpha(fill, a));
     if kind == Kind::Plain {
-        p.rect_stroke(shape, 9.0, Stroke::new(1.0, alpha(mix(LINE, FAINT, hover), a)), StrokeKind::Inside);
+        p.rect_stroke(
+            shape,
+            9.0,
+            Stroke::new(1.0, alpha(mix(theme().line, theme().faint, hover), a)),
+            StrokeKind::Inside,
+        );
     }
     let galley = p.layout_no_wrap(label.to_owned(), bold(14.0), alpha(ink, a));
     p.galley(shape.center() - galley.size() / 2.0, galley, ink);
@@ -294,12 +387,16 @@ pub fn toggle_at(ui: &mut Ui, row: Rect, label: &str, on: &mut bool, appear: f32
         pos2(row.left(), row.center().y),
         label,
         font(14.0),
-        alpha(mix(MUTED, INK, 0.5 + hover), a),
+        alpha(mix(theme().muted, theme().ink, 0.5 + hover), a),
         row.width() - 56.0,
     );
     let track = Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), vec2(40.0, 22.0));
-    p.rect_filled(track, 11.0, alpha(mix(HOVER, ACCENT, k), a));
-    p.circle_filled(pos2(track.left() + 11.0 + 18.0 * k, track.center().y), 7.5, alpha(INK, a));
+    p.rect_filled(track, 11.0, alpha(mix(theme().hover, theme().accent, k), a));
+    p.circle_filled(
+        pos2(track.left() + 11.0 + 18.0 * k, track.center().y),
+        7.5,
+        alpha(mix(theme().muted, Color32::WHITE, k), a),
+    );
     focus_ring(ui, &r, track, 11.0);
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -308,7 +405,7 @@ pub fn toggle_at(ui: &mut Ui, row: Rect, label: &str, on: &mut bool, appear: f32
 
 /// Side-by-side choices filling `rect`.
 pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
-    ui.painter().rect_filled(rect, 9.0, BG);
+    ui.painter().rect_filled(rect, 9.0, theme().bg);
     let width = rect.width() / labels.len() as f32;
     for (i, label) in labels.iter().enumerate() {
         let cell = Rect::from_min_size(rect.min + vec2(width * i as f32, 0.0), vec2(width, rect.height())).shrink(3.0);
@@ -319,20 +416,41 @@ pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *chosen == i, *label));
         let k = ui.ctx().animate_bool_with_time(r.id, *chosen == i, 0.12);
         let p = ui.painter();
-        p.rect_filled(cell, 7.0, if r.hovered() { mix(RAISED, ACCENT_SOFT, k) } else { alpha(ACCENT_SOFT, k) });
-        let galley = p.layout_no_wrap((*label).to_owned(), font(13.5), mix(MUTED, INK, k));
-        p.galley(cell.center() - galley.size() / 2.0, galley, INK);
+        p.rect_filled(
+            cell,
+            7.0,
+            if r.hovered() { mix(theme().raised, theme().accent_soft, k) } else { alpha(theme().accent_soft, k) },
+        );
+        let galley = p.layout_no_wrap((*label).to_owned(), font(13.5), mix(theme().muted, theme().ink, k));
+        p.galley(cell.center() - galley.size() / 2.0, galley, theme().ink);
         focus_ring(ui, &r, cell, 7.0);
     }
 }
 
 pub fn progress(p: &Painter, rect: Rect, done: f32, a: f32) {
-    p.rect_filled(rect, rect.height() / 2.0, alpha(HOVER, a));
+    p.rect_filled(rect, rect.height() / 2.0, alpha(theme().hover, a));
     let width = rect.width() * clamp01(done);
     if width >= 1.0 {
         let fill = Rect::from_min_size(rect.min, vec2(width.max(rect.height()), rect.height()));
-        p.rect_filled(fill, rect.height() / 2.0, alpha(mix(ACCENT, ACCENT_INK, 0.45), a));
+        p.rect_filled(fill, rect.height() / 2.0, alpha(mix(theme().accent, theme().accent_ink, 0.45), a));
     }
+}
+
+/// A quiet button with a gear on it.
+pub fn gear_at(ui: &mut Ui, center: Pos2) -> bool {
+    let rect = Rect::from_center_size(center, vec2(36.0, 36.0));
+    let r = ui.interact(rect, ui.scope_id().with("settings"), Sense::click()).on_hover_text("Settings");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings"));
+    let k = ui.ctx().animate_bool_with_time(r.id, r.hovered() || r.has_focus(), 0.15);
+    let (p, color) = (ui.painter(), mix(theme().muted, theme().ink, k));
+    p.rect_filled(rect, 9.0, alpha(theme().raised, k));
+    for i in 0..8 {
+        let way = egui::Vec2::angled((i as f32 + k) * std::f32::consts::TAU / 8.0);
+        p.line_segment([center + way * 6.0, center + way * 8.6], Stroke::new(2.8, color));
+    }
+    p.circle_stroke(center, 5.4, Stroke::new(2.0, color));
+    focus_ring(ui, &r, rect, 9.0);
+    r.clicked()
 }
 
 /// Enter was pressed and no text field or button wants it.
@@ -350,4 +468,38 @@ pub fn save_bmp(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Re
     }
     out.extend(image.pixels.iter().flat_map(|c| [c.b(), c.g(), c.r(), 255]));
     std::fs::write(path, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+        };
+        (light(a) / light(b)).max(light(b) / light(a))
+    }
+
+    #[test]
+    fn every_theme_is_readable() {
+        for t in &THEMES {
+            let pairs = [
+                (t.ink, t.bg),
+                (t.ink, t.hover),
+                (t.ink, t.accent_soft),
+                (t.muted, t.bg),
+                (t.muted, t.raised),
+                (t.faint, t.bg),
+                (t.faint, t.surface),
+                (t.accent_ink, t.bg),
+                (t.accent_ink, t.surface),
+                (Color32::WHITE, t.accent),
+            ];
+            for (i, (a, b)) in pairs.into_iter().enumerate() {
+                assert!(contrast(a, b) >= 4.5, "{} pair {i}: {}", t.name, contrast(a, b));
+            }
+        }
+    }
 }

@@ -3,6 +3,8 @@
 //! run as `Uninstall Shoko.exe`.
 //!
 //!     Shoko-Setup [--uninstall [--quiet]]
+//!     Shoko-Setup --update     update without asking, then open Shoko. Started by Shoko itself.
+//!     Shoko-Setup --change     straight to the options. Started from Shoko's settings.
 //!
 //! SHOKO_SETUP_SELFTEST=<dir> installs into that folder and a registry key of its own, checks
 //! everything, removes it again and saves a picture of each screen.
@@ -21,7 +23,13 @@ fn main() -> eframe::Result {
     let test = std::env::var_os("SHOKO_SETUP_SELFTEST").map(PathBuf::from);
     let exe = std::env::current_exe().unwrap_or_default();
     let installed_copy = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(install::UNINSTALLER));
-    let uninstall = test.is_none() && (has("--uninstall") || installed_copy);
+    let mode = match (has("--update"), has("--change")) {
+        _ if test.is_some() => app::Mode::Ask,
+        (true, _) => app::Mode::Update,
+        (_, true) => app::Mode::Change,
+        _ => app::Mode::Ask,
+    };
+    let uninstall = test.is_none() && mode == app::Mode::Ask && (has("--uninstall") || installed_copy);
     let (quiet, from_temp) = (has("--quiet"), has("--from-temp"));
 
     // The uninstaller lives in the folder it removes, so it continues from a temporary copy.
@@ -60,7 +68,7 @@ fn main() -> eframe::Result {
             height: 64,
         });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    let app = move |cc: &eframe::CreationContext| app::Setup::new(cc, uninstall, places, test);
+    let app = move |cc: &eframe::CreationContext| app::Setup::new(cc, uninstall, mode, places, test);
     let result = eframe::run_native("Shoko Setup", options, Box::new(|cc| Ok(Box::new(app(cc)))));
     remove_self(uninstall && from_temp, false);
     result

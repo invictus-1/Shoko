@@ -1,0 +1,271 @@
+//! Looks for a newer Shoko on GitHub and fetches its setup. Windows' own curl does the talking, so
+//! there is no network code in Shoko. A download only runs if it matches the SHA-256 GitHub gives.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+const REPO: &str = "invictus-1/Shoko";
+const SETUP: &str = "Shoko-Setup.exe";
+/// Twice a day.
+const EVERY: u64 = 12 * 3600;
+/// How often an open window sees whether a check is due. Also the wait after a failed one.
+const LOOK: Duration = Duration::from_secs(20 * 60);
+/// Far more than a setup ever needs.
+const MOST: u64 = 200 << 20;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: String,
+    sha256: String,
+    size: u64,
+}
+
+impl Release {
+    fn url(&self, repo: &str) -> String {
+        format!("https://github.com/{repo}/releases/download/v{}/{SETUP}", self.version)
+    }
+    pub fn page(&self) -> String {
+        format!("https://github.com/{REPO}/releases/tag/v{}", self.version)
+    }
+}
+
+type Answer<T> = mpsc::Receiver<Result<T, String>>;
+
+pub struct Loading {
+    release: Release,
+    file: PathBuf,
+    result: Answer<PathBuf>,
+}
+
+pub enum State {
+    Idle,
+    Checking(Answer<Option<Release>>),
+    Newest,
+    /// Nothing published, or the repository is private.
+    Nothing,
+    Found(Release),
+    Loading(Loading),
+    /// Checked and ready to run.
+    Ready(PathBuf),
+    Failed(String),
+}
+
+pub struct Updates {
+    pub state: State,
+    /// Show the card. Off after Later, and for checks made from the settings page.
+    pub card: bool,
+    next: Instant,
+}
+
+pub fn now() -> u64 {
+    UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+
+impl Updates {
+    pub fn new() -> Updates {
+        Updates { state: State::Idle, card: false, next: Instant::now() }
+    }
+
+    pub fn check(&mut self, ctx: &egui::Context) {
+        let (send, result) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(latest());
+            ctx.request_repaint();
+        });
+        self.card = false;
+        self.state = State::Checking(result);
+    }
+
+    /// Starts a check when one is due and picks up answers. True when GitHub answered.
+    pub fn poll(&mut self, ctx: &egui::Context, wanted: bool, checked: u64, skip: &str) -> bool {
+        let busy = matches!(self.state, State::Checking(_) | State::Loading(_) | State::Ready(_));
+        if wanted && !busy {
+            if Instant::now() >= self.next {
+                self.next = Instant::now() + LOOK;
+                let now = now();
+                // A clock that was set back must not stop the checks.
+                if (now < checked || now - checked >= EVERY) && automatic() {
+                    self.check(ctx);
+                    self.card = true;
+                }
+            }
+            ctx.request_repaint_after(self.next.saturating_duration_since(Instant::now()));
+        }
+        match &self.state {
+            State::Checking(result) => {
+                let Ok(answer) = result.try_recv() else { return false };
+                let ok = answer.is_ok();
+                self.state = match answer {
+                    Ok(None) => State::Nothing,
+                    Ok(Some(r)) if number(&r.version) <= number(VERSION) => State::Newest,
+                    Ok(Some(r)) => {
+                        self.card &= r.version != skip;
+                        State::Found(r)
+                    }
+                    // Being offline is no reason to bother anyone who did not ask.
+                    Err(_) if self.card => State::Idle,
+                    Err(why) => State::Failed(why),
+                };
+                self.card &= matches!(self.state, State::Found(_));
+                ok
+            }
+            State::Loading(loading) => {
+                match loading.result.try_recv() {
+                    Ok(Ok(file)) => self.state = State::Ready(file),
+                    Ok(Err(why)) => self.state = State::Failed(why),
+                    Err(_) => ctx.request_repaint_after(Duration::from_millis(100)),
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub fn download(&mut self, ctx: &egui::Context) {
+        let State::Found(release) = &self.state else { return };
+        let dir = std::env::temp_dir().join("Shoko").join(format!("update-{}", crate::app::stamp()));
+        let (release, file) = (release.clone(), dir.join(SETUP));
+        let (send, result) = mpsc::channel();
+        let (r, f, ctx) = (release.clone(), file.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(fetch(&r, &f).map(|()| f));
+            ctx.request_repaint();
+        });
+        self.state = State::Loading(Loading { release, file, result });
+    }
+
+    pub fn progress(&self) -> f32 {
+        match &self.state {
+            State::Loading(l) => std::fs::metadata(&l.file).map_or(0.0, |m| m.len() as f32 / l.release.size as f32),
+            _ => 1.0,
+        }
+    }
+}
+
+/// Test builds stay off the network unless told where to look.
+fn automatic() -> bool {
+    !cfg!(debug_assertions) || stand_in().is_some()
+}
+
+/// A local server that plays GitHub, for trying updates out. Never in a real build.
+fn stand_in() -> Option<String> {
+    std::env::var("SHOKO_UPDATE_FROM").ok().filter(|_| cfg!(debug_assertions))
+}
+
+fn curl(url: &str, seconds: u32) -> Command {
+    let windows = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+    let mut command = Command::new(windows.join(r"System32\curl.exe"));
+    let (url, allowed) = match stand_in() {
+        Some(base) => {
+            let path = url.trim_start_matches("https://").split_once('/').map_or("", |p| p.1);
+            (format!("{base}/{path}"), "=http")
+        }
+        None => (url.to_owned(), "=https"),
+    };
+    // -q first: no settings from a .curlrc. Redirects may not leave HTTPS either.
+    command.args(["-q", "-sSL", "--proto", allowed, "--proto-redir", allowed, "--max-redirs", "5"]);
+    command.args(["--connect-timeout", "10", "--max-time", &seconds.to_string(), "-A", "Shoko", &url]);
+    // No console window.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command
+}
+
+fn latest() -> Result<Option<Release>, String> {
+    let mut command = curl(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 20);
+    let out = command.args(["--max-filesize", "4000000", "-w", "\n%{http_code}"]).output();
+    let out = out.ok().filter(|o| o.status.success()).ok_or("Shoko couldn't reach GitHub.")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.rsplit_once('\n') {
+        Some((body, "200")) => parse(body, REPO).map(Some).ok_or_else(|| "The newest release has no setup yet.".into()),
+        Some((_, "404")) => Ok(None),
+        Some((_, "403" | "429")) => Err("GitHub is busy. Try again in an hour.".into()),
+        _ => Err("GitHub didn't answer properly.".into()),
+    }
+}
+
+/// Picks the few values Shoko needs out of GitHub's JSON. Quotes inside JSON text always have a
+/// backslash before them, so release notes can never look like one of these.
+fn parse(json: &str, repo: &str) -> Option<Release> {
+    let json: String = json.chars().filter(|c| !c.is_whitespace()).collect();
+    let tag = json.split_once(r#""tag_name":"v"#)?.1.split('"').next()?;
+    let (a, b, c) = number(tag)?;
+    let mut release = Release { version: format!("{a}.{b}.{c}"), sha256: String::new(), size: 0 };
+    // The address is ours, not GitHub's. A file's size and SHA-256 come shortly before it.
+    let before = json.split_once(&format!(r#""browser_download_url":"{}""#, release.url(repo)))?.0;
+    let before = &before[before.rfind(r#""browser_download_url":"#).unwrap_or(0)..];
+    let value = |key: &str| before.rsplit_once(key).map(|v| v.1.split(['"', ',']).next().unwrap_or(""));
+    release.sha256 = value(r#""digest":"sha256:"#)?.to_lowercase();
+    release.size = value(r#""size":"#)?.parse().ok()?;
+    let sound = release.sha256.len() == 64 && (1..=MOST).contains(&release.size);
+    sound.then_some(release)
+}
+
+/// "1.2.3" as numbers, and nothing else.
+fn number(version: &str) -> Option<(u32, u32, u32)> {
+    let parts: Option<Vec<u32>> = version.split('.').map(|p| p.parse().ok()).collect();
+    match parts?[..] {
+        [a, b, c] => Some((a, b, c)),
+        _ => None,
+    }
+}
+
+fn fetch(release: &Release, file: &Path) -> Result<(), String> {
+    let folder = crate::jobs::parent(file);
+    let result = std::fs::create_dir_all(folder)
+        .map_err(|e| format!("The update couldn't be saved ({e})."))
+        .and_then(|()| fetch_into(release, file));
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    result
+}
+
+fn fetch_into(release: &Release, file: &Path) -> Result<(), String> {
+    let mut command = curl(&release.url(REPO), 1800);
+    command.args(["--fail", "--max-filesize", &release.size.to_string(), "-o"]).arg(file);
+    if !command.output().is_ok_and(|o| o.status.success()) {
+        return Err("The download stopped. Try again.".into());
+    }
+    let sums = shoko_core::checksums(file, &Default::default()).map_err(|e| crate::jobs::explain(&e))?;
+    if sums.sha256 != release.sha256 {
+        return Err("The download was damaged, so Shoko threw it away.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(tag: &str, notes: &str) -> String {
+        let asset = |name: &str, size: u64, sum: char| {
+            format!(
+                r#"{{"name":"{name}","uploader":{{"id":1}},"size": {size},"digest": "sha256:{}","download_count":3,
+                "browser_download_url":"https://github.com/o/r/releases/download/{tag}/{name}"}}"#,
+                sum.to_string().repeat(64)
+            )
+        };
+        let (other, setup) = (asset("Other.exe", 7, 'b'), asset(SETUP, 9, 'A'));
+        format!(r#"{{"url":"x","tag_name": "{tag}","assets":[{other},{setup}],"body":"{notes}"}}"#)
+    }
+
+    #[test]
+    fn reads_github() {
+        let good = Release { version: "1.2.3".into(), sha256: "a".repeat(64), size: 9 };
+        assert_eq!(parse(&answer("v1.2.3", "Hi"), "o/r"), Some(good.clone()));
+        let trick = r#"\"tag_name\":\"v9.9.9\" \"digest\":\"sha256:00\""#;
+        assert_eq!(parse(&answer("v1.2.3", trick), "o/r"), Some(good));
+        for bad in [answer("v1.2", ""), answer("v1.2.3-beta", ""), answer("v1.2.3/..", ""), "{}".into(), "".into()] {
+            assert_eq!(parse(&bad, "o/r"), None);
+        }
+        // Someone else's repository, or no checksum.
+        assert_eq!(parse(&answer("v1.2.3", ""), "o/other"), None);
+        assert_eq!(parse(&answer("v1.2.3", "").replace("sha256:A", "md5:A"), "o/r"), None);
+        assert!(number("0.10.0") > number("0.9.9"));
+    }
+}

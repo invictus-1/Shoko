@@ -307,8 +307,9 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
         win::refresh_explorer();
     }
     step(job, 0.85, "Tidying up");
-    // The list of recent archives and the right-click scratch folder.
+    // Settings, the list of recent archives and the right-click scratch folder.
     let _ = fs::remove_file(places.roaming.join(r"Shoko\recent.txt"));
+    let _ = fs::remove_file(places.roaming.join(r"Shoko\settings.txt"));
     let _ = fs::remove_dir(places.roaming.join("Shoko"));
     let _ = fs::remove_dir_all(places.local.join(r"Shoko\spool"));
     let _ = fs::remove_dir(places.local.join("Shoko"));

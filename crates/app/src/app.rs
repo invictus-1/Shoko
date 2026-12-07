@@ -2,7 +2,9 @@
 
 use crate::browse::{Act, Browser, Loading};
 use crate::jobs::{self, Job, Outcome, Pack, Task, count};
+use crate::settings::{self, Settings};
 use crate::spool::data_dir;
+use crate::updates::{self, State, Updates};
 use egui::{Align2, Key, Rect, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use shoko_core::{
     Change, Checksums, Conflict, Control, CreateOptions, Destination, Error, ExtractOptions, Format, NameEncoding,
@@ -111,21 +113,22 @@ enum Dialog {
 
 impl Dialog {
     fn extract(
+        tidy: bool,
         archive: PathBuf,
         encoding: NameEncoding,
         password: Option<Password>,
         selection: Option<Selection>,
     ) -> Dialog {
         let into = jobs::parent(&archive).display().to_string();
-        Dialog::Extract(ExtractDialog { archive, into, smart: true, conflict: 0, encoding, password, selection })
+        Dialog::Extract(ExtractDialog { archive, into, smart: tidy, conflict: 0, encoding, password, selection })
     }
-    fn create(files: Vec<PathBuf>) -> Dialog {
+    fn create(s: &Settings, files: Vec<PathBuf>) -> Dialog {
         let mut dialog = CreateDialog {
             files: vec![],
             name: String::new(),
             folder: String::new(),
-            pack: 0,
-            level: 1,
+            pack: s.pack,
+            level: s.level,
             password: String::new(),
             hidden: false,
         };
@@ -186,6 +189,12 @@ enum Answer {
 pub struct App {
     /// A progress or dialog window from the right-click menu, not the main one.
     small: bool,
+    settings: Settings,
+    /// The settings page is open.
+    page: bool,
+    updates: Updates,
+    /// Whether Windows is in dark mode, as last heard.
+    windows_dark: bool,
     recent: Vec<PathBuf>,
     browser: Option<Browser>,
     loading: Option<(Loading, Instant)>,
@@ -205,10 +214,16 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, start: Start, small: bool) -> App {
-        install(&cc.egui_ctx);
+    pub fn new(cc: &eframe::CreationContext, start: Start, settings: Settings, small: bool) -> App {
+        let windows_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
+        install(&cc.egui_ctx, settings.look(windows_dark));
+        title_bar(&cc.egui_ctx, &settings);
         let mut app = App {
             small,
+            settings,
+            page: false,
+            updates: Updates::new(),
+            windows_dark,
             recent: if small { vec![] } else { read_recent() },
             browser: None,
             loading: None,
@@ -225,8 +240,10 @@ impl App {
         match start {
             Start::Home => {}
             Start::Browse(path) => app.load(path, NameEncoding::Auto, None, &cc.egui_ctx),
-            Start::AskExtract(path) => app.dialog = Some(Dialog::extract(path, NameEncoding::Auto, None, None)),
-            Start::AskCreate(files) => app.dialog = Some(Dialog::create(files)),
+            Start::AskExtract(path) => {
+                app.dialog = Some(Dialog::extract(app.settings.tidy, path, NameEncoding::Auto, None, None))
+            }
+            Start::AskCreate(files) => app.dialog = Some(Dialog::create(&app.settings, files)),
             Start::Job(job) => app.job = Some(*job),
         }
         if !small {
@@ -238,6 +255,7 @@ impl App {
     fn load(&mut self, path: PathBuf, encoding: NameEncoding, password: Option<Password>, ctx: &egui::Context) {
         // An empty path is the list of drives.
         let path = if path.as_os_str().is_empty() { path } else { std::path::absolute(&path).unwrap_or(path) };
+        self.page = false;
         self.message = None;
         self.ready = None;
         self.loading = Some((Loading::start(path, encoding, password, ctx), Instant::now()));
@@ -281,11 +299,11 @@ impl App {
         match (&mut self.dialog, &files[..]) {
             (Some(Dialog::Create(d)), _) => d.add(files),
             (Some(_), _) => {}
-            (None, _) if self.browser.as_ref().is_some_and(|b| b.editable) => self.ask_add(files),
+            (None, _) if !self.page && self.browser.as_ref().is_some_and(|b| b.editable) => self.ask_add(files),
             (None, [one]) if Format::is_known(one) && one.is_file() => {
                 self.load(one.clone(), NameEncoding::Auto, None, ui.ctx())
             }
-            (None, _) => self.dialog = Some(Dialog::create(files)),
+            (None, _) => self.dialog = Some(Dialog::create(&self.settings, files)),
         }
     }
 
@@ -464,21 +482,24 @@ impl App {
             }
             Act::Delete => self.ask_delete(),
             Act::Info => self.info(),
-            Act::Compress => self.dialog = Some(Dialog::create(browser.chosen())),
+            Act::Compress => self.dialog = Some(Dialog::create(&self.settings, browser.chosen())),
             Act::Extract(_) if browser.on_disk => match &browser.chosen()[..] {
-                [one] => self.dialog = Some(Dialog::extract(one.clone(), encoding, None, None)),
+                [one] => self.dialog = Some(Dialog::extract(self.settings.tidy, one.clone(), encoding, None, None)),
                 archives => {
-                    self.start(Task::ExtractHere { archives: archives.to_vec(), options: Default::default() });
+                    self.start(Task::ExtractHere { archives: archives.to_vec(), options: self.settings.extract() });
                 }
             },
             Act::Test if browser.on_disk => {
                 self.start(Task::Test { archives: browser.chosen(), options: Default::default() });
             }
+            Act::Settings => self.page = true,
             Act::Home => {
                 self.browser = None;
                 self.recent = read_recent();
             }
-            Act::Extract(selection) => self.dialog = Some(Dialog::extract(archive, encoding, password, selection)),
+            Act::Extract(selection) => {
+                self.dialog = Some(Dialog::extract(self.settings.tidy, archive, encoding, password, selection));
+            }
             Act::Test => {
                 let options = ExtractOptions { password, ..Default::default() };
                 self.start(Task::Test { archives: vec![archive], options });
@@ -514,9 +535,9 @@ impl App {
         let chest = Rect::from_center_size(pos2(x, top + 56.0), vec2(104.0, 104.0) * (1.0 + 0.08 * k));
         Chest { fill: clamp01(time * 2.2), open: [k, k * 0.65, k * 0.3], alpha: 1.0 }.paint(ui.painter(), chest);
         let title = if hovering { "Let go" } else { "Drop files here" };
-        centered(ui.painter(), pos2(x, top + 146.0), title, bold(26.0), INK, full.width() - 40.0);
+        centered(ui.painter(), pos2(x, top + 146.0), title, bold(26.0), theme().ink, full.width() - 40.0);
         let about = "Archives open. Anything else gets packed into one.";
-        centered(ui.painter(), pos2(x, top + 180.0), about, font(14.5), MUTED, full.width() - 40.0);
+        centered(ui.painter(), pos2(x, top + 180.0), about, font(14.5), theme().muted, full.width() - 40.0);
         let button = |dx: f32| Rect::from_min_size(pos2(x + dx, top + 214.0), vec2(148.0, 42.0));
         if button_at(ui, button(82.0), "Browse folders", Kind::Plain, true, 1.0) {
             let downloads = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"));
@@ -527,14 +548,17 @@ impl App {
             self.pick_archive(ui, frame);
         }
         if button_at(ui, button(-74.0), "New archive", Kind::Plain, true, 1.0) {
-            self.dialog = Some(Dialog::create(vec![]));
+            self.dialog = Some(Dialog::create(&self.settings, vec![]));
+        }
+        if gear_at(ui, pos2(full.right() - 34.0, full.top() + 32.0)) {
+            self.page = true;
         }
         if recent == 0 {
             return;
         }
         let width = (full.width() - 48.0).min(520.0);
         let mut row = Rect::from_min_size(pos2(x - width / 2.0, top + 300.0), vec2(width, 36.0));
-        line(ui.painter(), pos2(row.left() + 12.0, row.center().y), "Recent", font(12.5), MUTED, 200.0);
+        line(ui.painter(), pos2(row.left() + 12.0, row.center().y), "Recent", font(12.5), theme().muted, 200.0);
         let clear = Rect::from_min_size(pos2(row.right() - 64.0, row.top() + 4.0), vec2(64.0, 28.0));
         if button_at(ui, clear, "Clear", Kind::Quiet, true, 1.0) {
             self.recent.clear();
@@ -548,12 +572,26 @@ impl App {
             let hit = ui.interact(row, ui.scope_id().with(path), Sense::click());
             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_ref()));
             if hit.hovered() || hit.has_focus() {
-                ui.painter().rect_filled(row, 8.0, RAISED);
+                ui.painter().rect_filled(row, 8.0, theme().raised);
             }
-            let used = line(ui.painter(), pos2(row.left() + 12.0, row.center().y), &name, font(14.0), INK, width * 0.6);
+            let used = line(
+                ui.painter(),
+                pos2(row.left() + 12.0, row.center().y),
+                &name,
+                font(14.0),
+                theme().ink,
+                width * 0.6,
+            );
             let folder = jobs::parent(path).display().to_string();
             let left = row.left() + used + 26.0;
-            line(ui.painter(), pos2(left, row.center().y), &folder, font(12.5), FAINT, row.right() - left - 12.0);
+            line(
+                ui.painter(),
+                pos2(left, row.center().y),
+                &folder,
+                font(12.5),
+                theme().faint,
+                row.right() - left - 12.0,
+            );
             if hit.clicked() {
                 open = Some(path.clone());
             }
@@ -571,7 +609,7 @@ impl App {
             let rect = ui.max_rect().shrink(24.0);
             return ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id), |ui| content(ui, rect)).inner;
         }
-        let frame = egui::Frame::new().fill(SURFACE).corner_radius(14.0).inner_margin(24.0);
+        let frame = egui::Frame::new().fill(theme().surface).corner_radius(14.0).inner_margin(24.0);
         let modal =
             egui::Modal::new(egui::Id::unique(id)).frame(frame).backdrop_color(egui::Color32::from_black_alpha(150));
         let shown = modal.show(ui.ctx(), |ui| {
@@ -628,6 +666,7 @@ impl App {
             if outcome.cancelled || (peek && outcome.problems.is_empty()) {
                 return self.close_job(ui);
             }
+            reveal(&self.settings, &job.task, &outcome);
             self.outcome = Some((outcome, Instant::now()));
         }
         let time = ui.input(|i| i.time) as f32;
@@ -732,11 +771,11 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        theme().bg.to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        ui.painter().rect_filled(ui.max_rect(), 0.0, if self.small { SURFACE } else { BG });
+        ui.painter().rect_filled(ui.max_rect(), 0.0, if self.small { theme().surface } else { theme().bg });
         self.dropped(ui);
         if let Some((loading, _)) = &self.loading
             && let Ok(result) = loading.result.try_recv()
@@ -745,7 +784,7 @@ impl eframe::App for App {
             self.loading = None;
             match result {
                 Ok(mut browser) => {
-                    if !browser.on_disk {
+                    if !browser.on_disk && self.settings.recent {
                         remember(&path);
                     }
                     ui.ctx().send_viewport_cmd(ViewportCommand::Title(format!("{} - Shoko", browser.title())));
@@ -767,7 +806,13 @@ impl eframe::App for App {
             }
             // The list usually arrives within a frame or two; only show the wait if it is one.
             let waiting = self.loading.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(120));
-            if waiting {
+            if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
+                self.page = !self.page;
+            }
+            self.update(ui.ctx(), busy);
+            if self.page {
+                self.settings_ui(ui, !busy);
+            } else if waiting {
                 self.loading_ui(ui);
             } else if let Some(browser) = &mut self.browser {
                 if let Some(act) = browser.ui(ui, !busy) {
@@ -781,6 +826,7 @@ impl eframe::App for App {
             }
         }
         self.drop_hint(ui);
+        self.update_card(ui);
         self.dialog_ui(ui, frame);
         self.job_ui(ui);
         self.message_ui(ui);
@@ -805,6 +851,107 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn settings_ui(&mut self, ui: &mut Ui, active: bool) {
+        let mut new = self.settings.clone();
+        if settings::page(ui, &mut new, &mut self.updates, active) {
+            self.page = false;
+        }
+        if new == self.settings {
+            return;
+        }
+        if new.theme != self.settings.theme {
+            apply(ui.ctx(), new.look(self.windows_dark));
+            title_bar(ui.ctx(), &new);
+        }
+        if !new.recent {
+            self.recent.clear();
+            write_recent(&[]);
+        }
+        self.keep(new);
+    }
+
+    fn keep(&mut self, settings: Settings) {
+        if !settings.save() {
+            self.say("Your settings couldn't be saved.");
+        }
+        self.settings = settings;
+    }
+
+    /// Follows Windows' theme, looks for updates, and starts one once nothing else is going on.
+    fn update(&mut self, ctx: &egui::Context, busy: bool) {
+        if self.settings.theme.is_none()
+            && let Some(now) = ctx.system_theme()
+            && (now == egui::Theme::Dark) != self.windows_dark
+        {
+            self.windows_dark = !self.windows_dark;
+            apply(ctx, self.settings.look(self.windows_dark));
+        }
+        if self.updates.poll(ctx, self.settings.updates, self.settings.checked, &self.settings.skip) {
+            self.keep(Settings { checked: updates::now(), ..self.settings.clone() });
+        }
+        if let State::Ready(setup) = &self.updates.state
+            && !busy
+        {
+            match std::process::Command::new(setup).arg("--update").spawn() {
+                Ok(_) => {
+                    self.updates.state = State::Idle;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                Err(e) => self.updates.state = State::Failed(format!("The update didn't start ({e}).")),
+            }
+        }
+    }
+
+    /// Offers a new version in the corner.
+    fn update_card(&mut self, ui: &Ui) {
+        if !self.updates.card || self.small || self.page || self.dialog.is_some() || self.job.is_some() {
+            return;
+        }
+        let (title, about) = match &self.updates.state {
+            State::Found(r) => (format!("Shoko {} is out", r.version), format!("You have {}.", updates::VERSION)),
+            State::Loading(_) | State::Ready(_) => ("Updating Shoko".into(), "Shoko restarts when it's ready.".into()),
+            State::Failed(why) => ("The update didn't work".into(), why.clone()),
+            _ => return,
+        };
+        let area = egui::Area::new(egui::Id::unique("update")).order(egui::Order::Foreground);
+        area.anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -48.0)).show(ui.ctx(), |ui| {
+            let frame = egui::Frame::new().fill(theme().raised).corner_radius(12.0).inner_margin(18.0);
+            frame.stroke(egui::Stroke::new(1.0, theme().line)).show(ui, |ui| {
+                let r = ui.allocate_exact_size(vec2(344.0, 92.0), Sense::hover()).0;
+                line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(16.0), theme().ink, r.width());
+                line(ui.painter(), pos2(r.left(), r.top() + 34.0), &about, font(13.0), theme().muted, r.width());
+                let button = |x: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.bottom() - 36.0), vec2(w, 36.0));
+                match &self.updates.state {
+                    State::Found(release) => {
+                        let (page, version) = (release.page(), release.version.clone());
+                        if button_at(ui, button(0.0, 110.0), "Update now", Kind::Primary, true, 1.0) {
+                            self.updates.download(ui.ctx());
+                        }
+                        if button_at(ui, button(114.0, 102.0), "What's new", Kind::Quiet, true, 1.0) {
+                            shoko_shell::open(&page);
+                        }
+                        if button_at(ui, button(220.0, 62.0), "Later", Kind::Quiet, true, 1.0) {
+                            self.updates.card = false;
+                        }
+                        if button_at(ui, button(286.0, 58.0), "Skip", Kind::Quiet, true, 1.0) {
+                            self.updates.card = false;
+                            self.keep(Settings { skip: version, ..self.settings.clone() });
+                        }
+                    }
+                    State::Failed(_) => {
+                        if button_at(ui, button(0.0, 80.0), "Close", Kind::Plain, true, 1.0) {
+                            self.updates.card = false;
+                        }
+                    }
+                    _ => {
+                        let bar = Rect::from_min_size(pos2(r.left(), r.bottom() - 22.0), vec2(r.width(), 8.0));
+                        progress(ui.painter(), bar, self.updates.progress(), 1.0);
+                    }
+                }
+            });
+        });
+    }
+
     fn loading_ui(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
         let time = ui.input(|i| i.time) as f32;
@@ -813,9 +960,9 @@ impl App {
         Chest { open: searching(time), ..Default::default() }.paint(ui.painter(), chest);
         let name = loading.path.file_name().unwrap_or_default().to_string_lossy();
         let text = format!("Reading {name}");
-        centered(ui.painter(), full.center() + vec2(0.0, 20.0), &text, bold(17.0), INK, full.width() - 60.0);
+        centered(ui.painter(), full.center() + vec2(0.0, 20.0), &text, bold(17.0), theme().ink, full.width() - 60.0);
         let about = "This type has no file list, so Shoko has to read all of it.";
-        centered(ui.painter(), full.center() + vec2(0.0, 48.0), about, font(13.5), MUTED, full.width() - 60.0);
+        centered(ui.painter(), full.center() + vec2(0.0, 48.0), about, font(13.5), theme().muted, full.width() - 60.0);
         let rect = Rect::from_center_size(full.center() + vec2(0.0, 96.0), vec2(110.0, 38.0));
         if button_at(ui, rect, "Cancel", Kind::Plain, true, 1.0) {
             self.loading = None;
@@ -823,7 +970,9 @@ impl App {
     }
 
     fn drop_hint(&self, ui: &Ui) {
-        let Some(b) = self.browser.as_ref().filter(|b| b.editable && !self.small && self.dialog.is_none()) else {
+        let Some(b) =
+            self.browser.as_ref().filter(|b| b.editable && !self.small && !self.page && self.dialog.is_none())
+        else {
             return;
         };
         if ui.input(|i| i.raw.hovered_files.is_empty()) {
@@ -832,8 +981,8 @@ impl App {
         let r = ui.max_rect();
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint")));
         p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(170));
-        p.rect_stroke(r.shrink(12.0), 14.0, egui::Stroke::new(2.0, ACCENT_INK), egui::StrokeKind::Inside);
-        centered(&p, r.center(), &format!("Drop to add to {}", b.title()), bold(22.0), INK, r.width() - 80.0);
+        p.rect_stroke(r.shrink(12.0), 14.0, egui::Stroke::new(2.0, theme().accent_ink), egui::StrokeKind::Inside);
+        centered(&p, r.center(), &format!("Drop to add to {}", b.title()), bold(22.0), theme().ink, r.width() - 80.0);
     }
 
     fn message_ui(&mut self, ui: &mut Ui) {
@@ -846,12 +995,31 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_millis(if age < 0.3 { 16 } else { 200 }));
         let full = ui.max_rect();
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("message")));
-        let galley = p.layout(text.clone(), font(14.0), INK, (full.width() - 80.0).min(560.0));
+        let galley = p.layout(text.clone(), font(14.0), theme().ink, (full.width() - 80.0).min(560.0));
         let size = galley.size() + vec2(36.0, 24.0);
         let y = full.bottom() - 48.0 - size.y / 2.0 + (1.0 - ease_out(age * 5.0)) * 30.0;
         let rect = Rect::from_center_size(pos2(full.center().x, y), size);
-        p.rect_filled(rect, 10.0, HOVER);
-        p.galley(rect.min + vec2(18.0, 12.0), galley, INK);
+        p.rect_filled(rect, 10.0, theme().hover);
+        p.galley(rect.min + vec2(18.0, 12.0), galley, theme().ink);
+    }
+}
+
+/// The window's own title bar goes light or dark with the theme.
+fn title_bar(ctx: &egui::Context, settings: &Settings) {
+    ctx.send_viewport_cmd(ViewportCommand::SetTheme(match settings.theme.and_then(|i| THEMES.get(i)) {
+        None => egui::SystemTheme::SystemDefault,
+        Some(t) if t.dark => egui::SystemTheme::Dark,
+        Some(_) => egui::SystemTheme::Light,
+    }));
+}
+
+/// Opens the folder with what was just unpacked, for those who want that.
+pub fn reveal(settings: &Settings, task: &Task, outcome: &Outcome) {
+    if let (Task::Extract { .. } | Task::ExtractHere { .. }, Some(result)) = (task, &outcome.result)
+        && settings.reveal
+        && outcome.problems.is_empty()
+    {
+        jobs::reveal(result);
     }
 }
 
@@ -867,15 +1035,22 @@ fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
     Chest { fill: done.unwrap_or(1.0), open, alpha: 1.0 }.paint(ui.painter(), chest);
     let x = chest.right() + 18.0;
     let width = r.right() - x;
-    line(ui.painter(), pos2(x, r.top() + 18.0), &job.title(), bold(16.0), INK, width);
-    line(ui.painter(), pos2(x, r.top() + 44.0), &job.status(), font(13.0), MUTED, width);
+    line(ui.painter(), pos2(x, r.top() + 18.0), &job.title(), bold(16.0), theme().ink, width);
+    line(ui.painter(), pos2(x, r.top() + 44.0), &job.status(), font(13.0), theme().muted, width);
     let bar = Rect::from_min_size(pos2(r.left(), r.top() + 82.0), vec2(r.width(), 8.0));
     progress(ui.painter(), bar, done.unwrap_or(0.0), 1.0);
     if done.is_none() {
         let at = bar.left() + (bar.width() - 80.0) * (0.5 - 0.5 * (time * 2.2).cos());
         progress(ui.painter(), Rect::from_min_size(pos2(at, bar.top()), vec2(80.0, 8.0)), 1.0, 1.0);
     }
-    line(ui.painter(), pos2(r.left(), bar.bottom() + 20.0), &job.control.current(), font(12.5), FAINT, r.width());
+    line(
+        ui.painter(),
+        pos2(r.left(), bar.bottom() + 20.0),
+        &job.control.current(),
+        font(12.5),
+        theme().faint,
+        r.width(),
+    );
     let button = |i: f32| Rect::from_min_size(pos2(r.right() - 110.0 * i + 8.0, r.bottom() - 38.0), vec2(102.0, 38.0));
     let paused = job.control.is_paused();
     if button_at(ui, button(2.0), if paused { "Resume" } else { "Pause" }, Kind::Plain, true, 1.0) {
@@ -896,12 +1071,12 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
         // A small stamp: done.
         let k = ease_out(age * 5.0);
         let c = chest.right_bottom() - vec2(4.0, 4.0);
-        ui.painter().circle_filled(c, 11.0 * (1.6 - 0.6 * k), alpha(PAPER, k));
+        ui.painter().circle_filled(c, 11.0 * (1.6 - 0.6 * k), alpha(theme().paper, k));
         let mark = vec![c + vec2(-4.5, 0.5), c + vec2(-1.2, 3.8), c + vec2(4.8, -3.2)];
-        ui.painter().line(mark, egui::Stroke::new(2.2, alpha(ACCENT, k)));
+        ui.painter().line(mark, egui::Stroke::new(2.2, alpha(theme().accent, k)));
     }
     let x = chest.right() + 22.0;
-    line(ui.painter(), pos2(x, r.top() + 18.0), &outcome.title, bold(16.0), INK, r.right() - x);
+    line(ui.painter(), pos2(x, r.top() + 18.0), &outcome.title, bold(16.0), theme().ink, r.right() - x);
     let detail = match (good, outcome.detail.is_empty()) {
         (true, _) => outcome.detail.clone(),
         (false, true) => "Here is why:".into(),
@@ -909,10 +1084,10 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
             format!("{}  ·  {}", count(outcome.problems.len() as u64, "problem"), outcome.detail)
         }
     };
-    line(ui.painter(), pos2(x, r.top() + 44.0), &detail, font(13.0), MUTED, r.right() - x);
+    line(ui.painter(), pos2(x, r.top() + 44.0), &detail, font(13.0), theme().muted, r.right() - x);
     if !lines.is_empty() {
         let area = Rect::from_min_max(pos2(r.left(), r.top() + 76.0), pos2(r.right(), r.bottom() - 54.0));
-        ui.painter().rect_filled(area, 9.0, BG);
+        ui.painter().rect_filled(area, 9.0, theme().bg);
         ui.scope_builder(UiBuilder::new().max_rect(area.shrink(12.0)), |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for text in lines.iter().take(500) {
@@ -981,10 +1156,10 @@ fn locked_title(path: &Path) -> String {
 }
 
 fn password_ui(ui: &mut Ui, r: Rect, d: &mut PasswordDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), INK, r.width());
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let (text, color) = match d.wrong {
-        true => ("That password didn't work, or the archive is damaged.", ACCENT_INK),
-        false => ("Type the password to continue.", MUTED),
+        true => ("That password didn't work, or the archive is damaged.", theme().accent_ink),
+        false => ("Type the password to continue.", theme().muted),
     };
     line(ui.painter(), pos2(r.left(), r.top() + 42.0), text, font(14.0), color, r.width());
     let rect = Rect::from_min_size(pos2(r.left(), r.top() + 72.0), vec2(r.width(), 36.0));
@@ -998,7 +1173,7 @@ fn password_ui(ui: &mut Ui, r: Rect, d: &mut PasswordDialog) -> Option<Answer> {
 }
 
 fn label(ui: &Ui, r: Rect, y: f32, text: &str) {
-    line(ui.painter(), pos2(r.left(), y), text, font(13.5), MUTED, 120.0);
+    line(ui.painter(), pos2(r.left(), y), text, font(13.5), theme().muted, 120.0);
 }
 
 fn pick_folder(frame: &eframe::Frame, now: &mut String) {
@@ -1033,9 +1208,9 @@ fn exact(bytes: u64) -> String {
 }
 
 fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), INK, r.width());
-    let text = ui.painter().layout(d.text.clone(), font(14.0), MUTED, r.width());
-    ui.painter().galley(pos2(r.left(), r.top() + 36.0), text, MUTED);
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
+    let text = ui.painter().layout(d.text.clone(), font(14.0), theme().muted, r.width());
+    ui.painter().galley(pos2(r.left(), r.top() + 36.0), text, theme().muted);
     if let Some(path) = &d.open {
         let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(142.0, 40.0));
         if button_at(ui, rect, "Open it instead", Kind::Plain, true, 1.0) {
@@ -1046,12 +1221,12 @@ fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
 }
 
 fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), INK, r.width());
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let (x, w) = (r.left() + 92.0, r.width() - 92.0);
     let mut y = r.top() + 48.0;
     for (name, value) in &d.rows {
         label(ui, r, y, name);
-        line(ui.painter(), pos2(x, y), value, font(14.0), INK, w);
+        line(ui.painter(), pos2(x, y), value, font(14.0), theme().ink, w);
         y += 26.0;
     }
     if let Some(sums) = &mut d.sums {
@@ -1069,19 +1244,19 @@ fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
         };
         let ready = matches!(sums.done, Some(Ok(_)));
         label(ui, r, y, "SHA-256");
-        line(ui.painter(), pos2(x, y), &sha, font(if ready { 11.5 } else { 14.0 }), INK, w);
+        line(ui.painter(), pos2(x, y), &sha, font(if ready { 11.5 } else { 14.0 }), theme().ink, w);
         label(ui, r, y + 26.0, "CRC-32");
-        line(ui.painter(), pos2(x, y + 26.0), &crc, font(13.0), INK, w);
+        line(ui.painter(), pos2(x, y + 26.0), &crc, font(13.0), theme().ink, w);
         y += 46.0;
         label(ui, r, y + 18.0, "Compare");
         field(ui, Rect::from_min_size(pos2(x, y), vec2(w - 150.0, 36.0)), "Compare", &mut d.compare);
         let typed: String = d.compare.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
         let (text, color) = match typed.as_str() {
-            "" => ("Paste a checksum", FAINT),
-            _ if !ready => ("", FAINT),
-            t if t == sha || t == crc => ("It matches", INK),
-            t if t.len() == 64 || t.len() == 8 => ("Does not match", ACCENT_INK),
-            _ => ("Not a full checksum", ACCENT_INK),
+            "" => ("Paste a checksum", theme().faint),
+            _ if !ready => ("", theme().faint),
+            t if t == sha || t == crc => ("It matches", theme().ink),
+            t if t.len() == 64 || t.len() == 8 => ("Does not match", theme().accent_ink),
+            _ => ("Not a full checksum", theme().accent_ink),
         };
         line(ui.painter(), pos2(x + w - 138.0, y + 18.0), text, font(13.5), color, 138.0);
         let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(136.0, 40.0));
@@ -1100,7 +1275,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
         Some(s) => format!("Extract {}", count(s.names.len() as u64, "selected item")),
         None => format!("Extract {name}"),
     };
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), INK, r.width());
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
     let (x, w) = (r.left() + 92.0, r.width() - 92.0);
     let y = r.top() + 42.0;
     label(ui, r, y + 18.0, "Into");
@@ -1130,7 +1305,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
 }
 
 fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), "New archive", bold(18.0), INK, r.width());
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), "New archive", bold(18.0), theme().ink, r.width());
     let (x, w) = (r.left() + 92.0, r.width() - 92.0);
     let mut y = r.top() + 38.0;
     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, 36.0));
@@ -1144,7 +1319,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
             format!("{first} and {} more", d.files.len() - 1)
         }
     };
-    line(ui.painter(), pos2(x + 2.0, y + 18.0), &contents, font(14.0), INK, w - 216.0);
+    line(ui.painter(), pos2(x + 2.0, y + 18.0), &contents, font(14.0), theme().ink, w - 216.0);
     if button_at(ui, at(x + w - 204.0, y, 92.0), "Add files", Kind::Plain, true, 1.0) {
         d.add(rfd::FileDialog::new().set_parent(frame).pick_files().unwrap_or_default());
     }
@@ -1155,7 +1330,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     label(ui, r, y + 18.0, "Name");
     field(ui, at(x, y, w - 76.0), "Name", &mut d.name);
     let ext = format!(".{}", Pack::ALL[d.pack].extension());
-    ui.painter().text(pos2(x + w - 66.0, y + 18.0), Align2::LEFT_CENTER, ext, font(14.0), MUTED);
+    ui.painter().text(pos2(x + w - 66.0, y + 18.0), Align2::LEFT_CENTER, ext, font(14.0), theme().muted);
     y += 46.0;
     label(ui, r, y + 18.0, "Save in");
     field(ui, at(x, y, w - 92.0), "Save in folder", &mut d.folder);
@@ -1164,16 +1339,16 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     }
     y += 46.0;
     label(ui, r, y + 18.0, "Format");
-    choice_at(ui, at(x, y, w), &["Zip, for anyone", "7z, smallest", "Fast, for you"], &mut d.pack);
+    choice_at(ui, at(x, y, w), &settings::FORMATS, &mut d.pack);
     y += 46.0;
     label(ui, r, y + 18.0, "Aim for");
-    choice_at(ui, at(x, y, w), &["Speed", "Balance", "Small size"], &mut d.level);
+    choice_at(ui, at(x, y, w), &settings::LEVELS, &mut d.level);
     y += 46.0;
     label(ui, r, y + 18.0, "Password");
     let pack = Pack::ALL[d.pack];
     let typed = !d.password.is_empty();
     if pack == Pack::Fast {
-        let color = if typed { ACCENT_INK } else { FAINT };
+        let color = if typed { theme().accent_ink } else { theme().faint };
         line(ui.painter(), pos2(x + 2.0, y + 18.0), "Only Zip and 7z can have a password", font(14.0), color, w);
     } else {
         password_field(ui, at(x, y, w), &mut d.password, &mut d.hidden, "None");
@@ -1182,7 +1357,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
             Pack::Zip => "No way back in without it. File names stay visible.",
             _ => "No way back in without it. File names are hidden too.",
         };
-        line(ui.painter(), pos2(x + 2.0, y + 50.0), about, font(12.5), MUTED, w);
+        line(ui.painter(), pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
     }
 
     let objection = d.objection().or_else(|| {
@@ -1190,17 +1365,14 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
         (!ok).then(|| "Choose a folder to save in".into())
     });
     if let Some(text) = &objection {
-        line(ui.painter(), pos2(r.left(), r.bottom() - 20.0), text, font(13.0), ACCENT_INK, r.width() - 236.0);
+        line(ui.painter(), pos2(r.left(), r.bottom() - 20.0), text, font(13.0), theme().accent_ink, r.width() - 236.0);
     }
     if !answers(ui, r, "Create", objection.is_none())? {
         return Some(Answer::Cancel);
     }
     let options = CreateOptions {
-        zip_level: [1, 6, 9][d.level],
-        zstd_level: [1, 3, 15][d.level],
-        lzma_level: [3, 5, 9][d.level],
         password: if pack == Pack::Fast { None } else { Password::new(&d.password) },
-        ..Default::default()
+        ..settings::effort(d.level)
     };
     Some(Answer::Go(Box::new(Task::Create { files: d.files.clone(), output: d.output(), pack, options })))
 }
@@ -1230,7 +1402,7 @@ fn remember(path: &Path) {
 }
 
 /// A folder name nothing else has used.
-fn stamp() -> String {
+pub fn stamp() -> String {
     format!("{:x}", std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos()))
 }
 
@@ -1238,15 +1410,16 @@ fn peek_dir() -> PathBuf {
     std::env::temp_dir().join("Shoko")
 }
 
-/// Files opened from inside an archive are temporary copies. Those go after a week, and ones that
-/// were dragged or copied elsewhere after a day.
+/// Files opened from inside an archive are temporary copies. Those go after a week. Ones that were
+/// dragged or copied elsewhere, and downloaded updates, go after a day.
 fn tidy() {
     // An update leaves the previous exe behind if it was running.
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_file_name("Shoko.exe.old"));
     }
     for entry in std::fs::read_dir(peek_dir()).into_iter().flatten().flatten() {
-        let days = if entry.file_name().to_string_lossy().starts_with("take-") { 1 } else { 7 };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let days = if name.starts_with("take-") || name.starts_with("update-") { 1 } else { 7 };
         let limit = Duration::from_secs(days * 24 * 3600);
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > limit));
         if old && entry.file_type().is_ok_and(|t| t.is_dir()) {

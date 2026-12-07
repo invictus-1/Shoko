@@ -1,4 +1,4 @@
-//! Hands files to other programs by dragging or copying. Like `setup/src/win.rs`, this file may make
+//! Hands files to other programs by dragging or copying, and opens web and settings pages. Like `setup/src/win.rs`, this file may make
 //! Windows calls that Rust cannot check. It only ever passes on names of files that already exist.
 #![cfg(windows)]
 #![allow(unsafe_code)]
@@ -10,8 +10,20 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::UI::Shell::{
     BHID_DataObject, Common::ITEMIDLIST, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
+    ShellExecuteW,
 };
-use windows::core::{HSTRING, Result};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{HSTRING, Result, w};
+
+/// Shoko's page under Default apps. Windows only lets people change that themselves.
+pub const DEFAULT_APPS: &str = "ms-settings:defaultapps?registeredAppUser=Shoko";
+
+/// Opens a page. Not through explorer.exe, which splits addresses at an equals sign. Only for
+/// addresses Shoko makes itself, since this would start a program just as happily.
+pub fn open(page: &str) -> bool {
+    // SAFETY: the text outlives the call. Above 32 means it worked.
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(page), None, None, SW_SHOWNORMAL).0 as usize > 32 }
+}
 
 /// Windows' own name for a file. Freed once, when dropped.
 struct Item(*const ITEMIDLIST);

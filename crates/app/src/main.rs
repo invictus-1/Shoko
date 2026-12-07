@@ -17,7 +17,9 @@ mod jobs;
 mod model;
 #[cfg(debug_assertions)]
 mod robot;
+mod settings;
 mod spool;
+mod updates;
 
 use jobs::{Job, Pack, Task};
 use std::path::PathBuf;
@@ -40,16 +42,17 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    let settings = settings::Settings::load();
     let job = |task| app::Start::Job(Box::new(Job::start(task)));
     let start = match verb.as_deref() {
-        Some("extract-here") => job(Task::ExtractHere { archives: args, options: Default::default() }),
+        Some("extract-here") => job(Task::ExtractHere { archives: args, options: settings.extract() }),
         Some("test") => job(Task::Test { archives: args, options: Default::default() }),
         Some("add") => app::Start::AskCreate(args),
         Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
         verb => match verb.and_then(Pack::from_verb) {
             Some(pack) => {
                 let output = jobs::default_output(&args, pack);
-                job(Task::Create { output, files: args, pack, options: Default::default() })
+                job(Task::Create { output, files: args, pack, options: settings::effort(settings.level) })
             }
             None => args.into_iter().next().map_or(app::Start::Home, app::Start::Browse),
         },
@@ -59,6 +62,7 @@ fn main() -> eframe::Result {
         && !matches!(job.task, Task::Test { .. })
         && job.finishes_cleanly_within(PATIENCE)
     {
+        app::reveal(&settings, &job.task, &job.outcome().unwrap_or_default());
         return Ok(());
     }
 
@@ -79,5 +83,5 @@ fn main() -> eframe::Result {
         .with_drag_and_drop(true)
         .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    eframe::run_native("Shoko", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start, small)))))
+    eframe::run_native("Shoko", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start, settings, small)))))
 }

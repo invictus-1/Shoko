@@ -26,7 +26,10 @@ of the window, or copy and paste them.
 
 The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 
-`build-support/make-setup.ps1` builds `dist/Shoko-Setup.exe`.
+Settings (the gear, or Ctrl+comma) has themes, defaults for new archives, and updates.
+
+`build-support/make-setup.ps1` builds `dist/Shoko-Setup.exe`. To release, raise the version in `Cargo.toml`, build, and
+publish a GitHub release tagged `v1.2.3` with that file attached. Shoko looks for exactly that name.
 
 - `crates/core`: the engine, no UI code
 - `crates/app`: the window and the right-click actions

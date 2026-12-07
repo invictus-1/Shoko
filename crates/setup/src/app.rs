@@ -24,8 +24,17 @@ enum Screen {
     Failed(String),
 }
 
+/// Who started the setup, and what for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Ask,
+    Update,
+    Change,
+}
+
 pub struct Setup {
     uninstall: bool,
+    mode: Mode,
     places: Places,
     options: Options,
     existing: Option<Installed>,
@@ -46,10 +55,17 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(cc: &eframe::CreationContext, uninstall: bool, places: Places, test: Option<PathBuf>) -> Setup {
-        shoko_look::install(&cc.egui_ctx);
-        Setup {
+    pub fn new(
+        cc: &eframe::CreationContext,
+        uninstall: bool,
+        mode: Mode,
+        places: Places,
+        test: Option<PathBuf>,
+    ) -> Setup {
+        shoko_look::install(&cc.egui_ctx, 0);
+        let mut setup = Setup {
             uninstall,
+            mode,
             options: Options::current(&places),
             existing: install::installed(&places),
             places,
@@ -71,7 +87,15 @@ impl Setup {
                 log: vec![],
                 taken: None,
             }),
+        };
+        match mode {
+            // Nothing to update: an ordinary install, with its questions.
+            _ if setup.existing.is_none() => setup.mode = Mode::Ask,
+            Mode::Update => setup.start(),
+            Mode::Change => setup.screen = Screen::Options,
+            Mode::Ask => {}
         }
+        setup
     }
 
     fn now(&self) -> f32 {
@@ -184,7 +208,7 @@ impl Setup {
 
     fn title_bar(&mut self, ui: &mut Ui, full: Rect) {
         let text = if self.uninstall { "Uninstall Shoko".to_owned() } else { format!("Shoko Setup  ·  {VERSION}") };
-        line(ui.painter(), pos2(full.left() + 18.0, 20.0), &text, font(12.5), MUTED, 300.0);
+        line(ui.painter(), pos2(full.left() + 18.0, 20.0), &text, font(12.5), theme().muted, 300.0);
         let busy = self.screen == Screen::Working;
         for (i, label) in ["Close", "Minimize"].into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(full.right() - 46.0 * (i as f32 + 1.0), full.top()), vec2(46.0, 36.0));
@@ -193,8 +217,8 @@ impl Setup {
             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, label));
             let hover = ui.ctx().animate_bool_with_time(hit.id, on && (hit.hovered() || hit.has_focus()), 0.1);
             let p = ui.painter();
-            p.rect_filled(r, 0.0, alpha(if i == 0 { ACCENT } else { HOVER }, hover));
-            let (c, ink) = (r.center(), Stroke::new(1.2, alpha(INK, if on { 0.9 } else { 0.3 })));
+            p.rect_filled(r, 0.0, alpha(if i == 0 { theme().accent } else { theme().hover }, hover));
+            let (c, ink) = (r.center(), Stroke::new(1.2, alpha(theme().ink, if on { 0.9 } else { 0.3 })));
             if i == 0 {
                 p.line_segment([c - vec2(5.0, 5.0), c + vec2(5.0, 5.0)], ink);
                 p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], ink);
@@ -219,9 +243,9 @@ impl Setup {
     fn words(&self, p: &Painter, full: Rect, age: f32, title: &str, about: &str) {
         let x = full.center().x;
         let k = ease_out(age / 0.5);
-        centered(p, pos2(x, 276.0 + 12.0 * (1.0 - k)), title, bold(32.0), alpha(INK, k), 700.0);
+        centered(p, pos2(x, 276.0 + 12.0 * (1.0 - k)), title, bold(32.0), alpha(theme().ink, k), 700.0);
         let k = ease_out((age - 0.12) / 0.5);
-        centered(p, pos2(x, 320.0 + 10.0 * (1.0 - k)), about, font(15.0), alpha(MUTED, k), 560.0);
+        centered(p, pos2(x, 320.0 + 10.0 * (1.0 - k)), about, font(15.0), alpha(theme().muted, k), 560.0);
     }
 
     fn welcome(&mut self, ui: &mut Ui, full: Rect, age: f32) {
@@ -257,22 +281,23 @@ impl Setup {
     fn options(&mut self, ui: &mut Ui, full: Rect, age: f32) {
         let k = |i: f32| ease_out((age - 0.05 * i) / 0.4);
         let x = full.center().x;
-        centered(ui.painter(), pos2(x, 130.0), "Options", bold(24.0), alpha(INK, k(0.0)), 600.0);
+        centered(ui.painter(), pos2(x, 130.0), "Options", bold(24.0), alpha(theme().ink, k(0.0)), 600.0);
         let row = |y: f32, h: f32| Rect::from_center_size(pos2(x, y), vec2(500.0, h));
         let folder = row(186.0, 48.0);
         let p = ui.painter();
-        p.rect_filled(folder, 10.0, alpha(BG, k(1.0)));
-        p.rect_stroke(folder, 10.0, Stroke::new(1.0, alpha(LINE, k(1.0))), StrokeKind::Inside);
-        line(p, folder.left_top() + vec2(14.0, 14.0), "Install in", font(12.0), alpha(FAINT, k(1.0)), 200.0);
+        p.rect_filled(folder, 10.0, alpha(theme().bg, k(1.0)));
+        p.rect_stroke(folder, 10.0, Stroke::new(1.0, alpha(theme().line, k(1.0))), StrokeKind::Inside);
+        line(p, folder.left_top() + vec2(14.0, 14.0), "Install in", font(12.0), alpha(theme().faint, k(1.0)), 200.0);
         // Pictures of the self-test show an ordinary folder.
         let dir = if self.test.is_some() {
             r"C:\Users\you\AppData\Local\Programs\Shoko".into()
         } else {
             self.places.dir.display().to_string()
         };
-        line(p, folder.left_top() + vec2(14.0, 33.0), &dir, font(13.5), alpha(INK, k(1.0)), 380.0);
+        line(p, folder.left_top() + vec2(14.0, 33.0), &dir, font(13.5), alpha(theme().ink, k(1.0)), 380.0);
         let change = Rect::from_center_size(folder.right_center() - vec2(50.0, 0.0), vec2(84.0, 34.0));
-        if button_at(ui, change, "Change", Kind::Plain, true, k(1.0)) {
+        // The copy in Shoko's own folder cannot move itself.
+        if self.mode != Mode::Change && button_at(ui, change, "Change", Kind::Plain, true, k(1.0)) {
             let picker = rfd::FileDialog::new().set_title("Install Shoko in");
             if let Some(dir) = picker.pick_folder() {
                 // Always a folder of its own.
@@ -290,9 +315,16 @@ impl Setup {
         for (i, (label, on)) in toggles.into_iter().enumerate() {
             toggle_at(ui, row(240.0 + 36.0 * i as f32, 34.0), label, on, k(2.0 + i as f32));
         }
-        let action = if self.existing.is_some() { "Update" } else { "Install" };
-        if button_at(ui, pair(full, 0), "Back", Kind::Plain, true, k(4.0)) {
-            self.go(Screen::Welcome);
+        let (back, action) = match (self.mode, &self.existing) {
+            (Mode::Change, _) => ("Cancel", "Save"),
+            (_, Some(_)) => ("Back", "Update"),
+            _ => ("Back", "Install"),
+        };
+        if button_at(ui, pair(full, 0), back, Kind::Plain, true, k(4.0)) {
+            match self.mode {
+                Mode::Change => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                _ => self.go(Screen::Welcome),
+            }
         } else if button_at(ui, pair(full, 1), action, Kind::Primary, true, k(5.0)) {
             self.start();
         }
@@ -319,6 +351,14 @@ impl Setup {
             }
             return;
         }
+        if self.mode == Mode::Update {
+            self.words(ui.painter(), full, age - 0.2, "Shoko is up to date", &format!("This is Shoko {VERSION}."));
+            if age > 1.6 {
+                self.mode = Mode::Ask;
+                self.open_shoko(ui);
+            }
+            return;
+        }
         let about = match (self.options.menu, self.options.open_with) {
             (true, _) => "Right-click a file and choose \"Show more options\" to find it.",
             _ => "Open it and drop some files on the window.",
@@ -336,15 +376,18 @@ impl Setup {
             self.options.open_with,
             buttons - 0.1,
         ) {
-            // Windows only lets people change this themselves, on this page of its settings.
-            win::open_default_apps();
+            shoko_shell::open(shoko_shell::DEFAULT_APPS);
         }
         let open = button_at(ui, button(176.0, 148.0), "Open Shoko", Kind::Primary, true, buttons - 0.2);
         if open || (buttons > 1.2 && enter(ui) && self.test.is_none()) {
-            match std::process::Command::new(self.places.exe()).current_dir(&self.places.dir).spawn() {
-                Ok(_) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-                Err(e) => self.go(Screen::Failed(format!("{EXE} didn't start ({e})."))),
-            }
+            self.open_shoko(ui);
+        }
+    }
+
+    fn open_shoko(&mut self, ui: &Ui) {
+        match std::process::Command::new(self.places.exe()).current_dir(&self.places.dir).spawn() {
+            Ok(_) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            Err(e) => self.go(Screen::Failed(format!("{EXE} didn't start ({e})."))),
         }
     }
 
@@ -383,11 +426,11 @@ fn sheet(p: &Painter, full: Rect, chest: Rect, i: usize, k: f32, drawer: usize) 
         vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)]
     };
     p.add(Shape::convex_polygon(quad(5.0), Color32::from_black_alpha((70.0 * seen) as u8), Stroke::NONE));
-    p.add(Shape::convex_polygon(quad(0.0), alpha(mix(PAPER, Color32::WHITE, 0.3), seen), Stroke::NONE));
+    p.add(Shape::convex_polygon(quad(0.0), alpha(mix(theme().paper, Color32::WHITE, 0.3), seen), Stroke::NONE));
     for y in [-0.5, -0.1, 0.3] {
         let end = if y > 0.2 { 0.1 } else { 0.6 };
         let mark = [at + turn * vec2(-0.6 * half.x, y * half.y), at + turn * vec2(end * half.x, y * half.y)];
-        p.line_segment(mark, Stroke::new(1.5, alpha(FAINT, 0.7 * seen)));
+        p.line_segment(mark, Stroke::new(1.5, alpha(theme().faint, 0.7 * seen)));
     }
 }
 
@@ -403,23 +446,23 @@ fn seal(p: &Painter, center: Pos2, age: f32) {
         p.circle_stroke(
             center,
             30.0 + 46.0 * ease_out(ring),
-            Stroke::new(3.0 * (1.0 - ring), alpha(ACCENT_INK, 0.8 * (1.0 - ring))),
+            Stroke::new(3.0 * (1.0 - ring), alpha(theme().accent_ink, 0.8 * (1.0 - ring))),
         );
     }
     p.circle_filled(center + vec2(0.0, 3.0), 30.0 * size, alpha(Color32::BLACK, 0.4 * k));
-    p.circle_filled(center, 30.0 * size, alpha(PAPER, k));
-    p.circle_stroke(center, 25.5 * size, Stroke::new(2.6 * size, alpha(ACCENT, k)));
-    let galley = p.layout_no_wrap("済".into(), bold(27.0 * size), alpha(ACCENT, k));
+    p.circle_filled(center, 30.0 * size, alpha(theme().paper, k));
+    p.circle_stroke(center, 25.5 * size, Stroke::new(2.6 * size, alpha(theme().accent, k)));
+    let galley = p.layout_no_wrap("済".into(), bold(27.0 * size), alpha(theme().accent, k));
     let angle = -0.2f32;
     // Centred on the ink itself, since fonts leave uneven space around it.
     let ink = galley.mesh_bounds.center().to_vec2();
     let at = center - egui::emath::Rot2::from_angle(angle) * ink;
-    p.add(TextShape::new(at, galley, ACCENT).with_angle(angle));
+    p.add(TextShape::new(at, galley, theme().accent).with_angle(angle));
 }
 
 impl eframe::App for Setup {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        BG.to_normalized_gamma_f32()
+        theme().bg.to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -434,7 +477,7 @@ impl eframe::App for Setup {
         self.last = now;
         self.tick(now, dt);
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, BG);
+        ui.painter().rect_filled(full, 0.0, theme().bg);
         // Anywhere without a control moves the window.
         if ui.interact(full, ui.scope_id().with("drag"), Sense::drag()).drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);

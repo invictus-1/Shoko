@@ -28,6 +28,14 @@ Opening, dragging or copying a file out of an archive puts a normal, unencrypted
 Changing a locked 7z does the same beside the archive while it works. Copies are deleted when the change is done, when
 a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week).
 
+## Updates
+
+- While its main window is open, Shoko asks GitHub for its newest release twice a day. This can be turned off in
+  Settings. It is the only thing Shoko uses the network for, and nothing is downloaded or installed until you agree.
+- Windows' own `curl.exe` does the talking, over HTTPS only. The address is fixed in the program, and the download runs
+  only if it matches the SHA-256 that GitHub lists for it.
+- Updates are not signed separately, so they are as safe as the GitHub account that publishes them.
+
 ## Passwords
 
 - New zip and 7z archives use AES-256, with fresh random values for every archive. The old, breakable zip
@@ -43,7 +51,8 @@ a drag is cancelled, or by Shoko the next time it starts after one day (opened f
 
 - Our own code contains no `unsafe` (`forbid(unsafe_code)`), with two written exceptions for Windows calls that Rust
   cannot check. `crates/setup/src/win.rs` makes shortcuts and registry entries for the installer and never touches
-  archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs.
+  archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs, and
+  opens Windows' settings and the release page.
 - The only C code is libzstd. Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for
   longer: `cargo +nightly fuzz run zip`.
 - `cargo audit` and `cargo deny` run on every change and weekly.

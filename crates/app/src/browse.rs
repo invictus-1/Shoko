@@ -86,6 +86,7 @@ impl Drop for Loading {
 
 pub enum Act {
     Home,
+    Settings,
     Open(usize),
     Extract(Option<Selection>),
     Test,
@@ -465,7 +466,10 @@ impl Browser {
             *act = Some(Act::Home);
         }
         let x = logo.right() + 16.0;
-        let mut right = r.right() - 16.0;
+        if gear_at(ui, pos2(r.right() - 34.0, r.center().y)) {
+            *act = Some(Act::Settings);
+        }
+        let mut right = r.right() - 60.0;
         // Whatever does not fit is still in the right-click menu.
         let mut button = |ui: &mut Ui, label: &str, width: f32, kind| {
             if right - width < x + 130.0 {
@@ -520,13 +524,13 @@ impl Browser {
         if let Some(pick) = pick {
             self.run(pick, act);
         }
-        line(ui.painter(), pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), INK, right - x - 12.0);
+        line(ui.painter(), pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), theme().ink, right - x - 12.0);
         let root = &self.tree.nodes[0];
         let about = match self.on_disk {
             true => self.path.display().to_string(),
             false => format!("{}  ·  {}  ·  {}", self.format, count(root.files, "file"), size(root.size)),
         };
-        line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), MUTED, right - x - 12.0);
+        line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), theme().muted, right - x - 12.0);
     }
 
     fn path_bar(&mut self, ui: &mut Ui, r: Rect, search: egui::Id, act: &mut Option<Act>) {
@@ -548,9 +552,9 @@ impl Browser {
         let hit = ui.interact(up, ui.scope_id().with("up"), if at_top { Sense::hover() } else { Sense::click() });
         hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !at_top, "Up"));
         if !at_top && (hit.hovered() || hit.has_focus()) {
-            ui.painter().rect_filled(up, 8.0, HOVER);
+            ui.painter().rect_filled(up, 8.0, theme().hover);
         }
-        let (c, stroke) = (up.center(), Stroke::new(1.6, if at_top { LINE } else { INK }));
+        let (c, stroke) = (up.center(), Stroke::new(1.6, if at_top { theme().line } else { theme().ink }));
         ui.painter().line_segment([c + vec2(0.0, 6.0), c - vec2(0.0, 6.0)], stroke);
         ui.painter().line(vec![c + vec2(-5.0, -1.0), c - vec2(0.0, 6.0), c + vec2(5.0, -1.0)], stroke);
         if hit.on_hover_text("Up one folder (Backspace)").clicked() {
@@ -559,7 +563,14 @@ impl Browser {
         let mut x = up.right() + 6.0;
         if !self.search.is_empty() {
             let text = format!("{} for \"{}\"", count(self.rows.len() as u64, "result"), self.search);
-            line(ui.painter(), pos2(x + 6.0, r.center().y - 2.0), &text, font(13.5), MUTED, field.left() - x - 20.0);
+            line(
+                ui.painter(),
+                pos2(x + 6.0, r.center().y - 2.0),
+                &text,
+                font(13.5),
+                theme().muted,
+                field.left() - x - 20.0,
+            );
             return;
         }
         enum To {
@@ -593,20 +604,21 @@ impl Browser {
         let last = trail.len() - 1;
         for (i, (label, to)) in trail.into_iter().enumerate() {
             let at = pos2(x + 6.0, r.center().y - 2.0);
-            let width = line(ui.painter(), at, &label, font(13.5), if i == last { INK } else { MUTED }, each);
+            let width =
+                line(ui.painter(), at, &label, font(13.5), if i == last { theme().ink } else { theme().muted }, each);
             let cell = Rect::from_min_size(pos2(x, at.y - 14.0), vec2(width + 12.0, 28.0));
             x = cell.right() + 12.0;
             if i == last {
                 break;
             }
-            line(ui.painter(), pos2(x - 9.0, at.y), "›", font(14.0), FAINT, 12.0);
+            line(ui.painter(), pos2(x - 9.0, at.y), "›", font(14.0), theme().faint, 12.0);
             if matches!(to, To::Skipped) {
                 continue;
             }
             let hit = ui.interact(cell, ui.scope_id().with(("crumb", i)), Sense::click());
             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             if hit.hovered() || hit.has_focus() {
-                ui.painter().rect_stroke(cell, 7.0, Stroke::new(1.0, FAINT), StrokeKind::Inside);
+                ui.painter().rect_stroke(cell, 7.0, Stroke::new(1.0, theme().faint), StrokeKind::Inside);
             }
             if hit.clicked() {
                 match to {
@@ -621,14 +633,14 @@ impl Browser {
     }
 
     fn status_bar(&mut self, ui: &mut Ui, r: Rect, act: &mut Option<Act>) {
-        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, LINE));
+        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, theme().line));
         let text = if self.selected.is_empty() {
             count(self.rows.len() as u64, "item")
         } else {
             let total = self.selected.iter().fold(0u64, |t, &i| t.saturating_add(self.tree.nodes[i].size));
             format!("{} selected  ·  {}", count(self.selected.len() as u64, "item"), size(total))
         };
-        line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), MUTED, r.width() / 2.0);
+        line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
         if self.on_disk || self.format != Format::Zip {
             return;
         }
@@ -640,7 +652,7 @@ impl Browser {
                 let text = |t: String| egui::RichText::new(t).size(12.5);
                 ui.spacing_mut().interact_size.y = 24.0;
                 ui.spacing_mut().button_padding = vec2(8.0, 2.0);
-                ui.menu_button(text(format!("File names: {current}")).color(MUTED), |ui| {
+                ui.menu_button(text(format!("File names: {current}")).color(theme().muted), |ui| {
                     for (encoding, label) in ENCODINGS {
                         if ui.selectable_label(encoding == self.encoding, text(label.into())).clicked() {
                             *act = Some(Act::Encoding(encoding));
@@ -670,7 +682,7 @@ impl Browser {
                 }
             }
         }
-        ui.painter().vline(r.right() - 1.0, r.y_range(), Stroke::new(1.0, LINE));
+        ui.painter().vline(r.right() - 1.0, r.y_range(), Stroke::new(1.0, theme().line));
         let (mut go, mut flip) = (None, None);
         ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(8.0, 4.0))).id_salt("side"), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -695,7 +707,7 @@ impl Browser {
                     }
                     folder_icon(ui.painter(), pos2(x + 22.0, row.center().y), 1.0);
                     let width = row.right() - x - 42.0;
-                    line(ui.painter(), pos2(x + 36.0, row.center().y), label, font(13.0), INK, width);
+                    line(ui.painter(), pos2(x + 36.0, row.center().y), label, font(13.0), theme().ink, width);
                     if hit.clicked() && flip.is_none() {
                         go = Some(id);
                     }
@@ -738,13 +750,18 @@ impl Browser {
                     " ↑"
                 }
             );
-            let galley = ui.painter().layout_no_wrap(text, font(12.5), if on { INK } else { MUTED });
+            let galley = ui.painter().layout_no_wrap(text, font(12.5), if on { theme().ink } else { theme().muted });
             let rect = align.anchor_size(at, galley.size());
-            ui.painter().galley(rect.min, galley, INK);
+            ui.painter().galley(rect.min, galley, theme().ink);
             let hit = ui.interact(rect.expand2(vec2(10.0, 6.0)), ui.scope_id().with(("sort", label)), Sense::click());
             hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Sort by {label}")));
             if hit.has_focus() {
-                ui.painter().rect_stroke(rect.expand(4.0), 4.0, Stroke::new(1.0, ACCENT_INK), StrokeKind::Outside);
+                ui.painter().rect_stroke(
+                    rect.expand(4.0),
+                    4.0,
+                    Stroke::new(1.0, theme().accent_ink),
+                    StrokeKind::Outside,
+                );
             }
             if hit.clicked() {
                 // Big and new first is what people look for.
@@ -755,7 +772,7 @@ impl Browser {
         let body = Rect::from_min_max(head.left_bottom(), r.max);
         if self.rows.is_empty() {
             let text = if self.search.is_empty() { "This folder is empty" } else { "Nothing matches" };
-            centered(ui.painter(), body.center(), text, font(14.0), MUTED, body.width());
+            centered(ui.painter(), body.center(), text, font(14.0), theme().muted, body.width());
             return;
         }
         let (mut click, mut open, mut pick, mut drag) = (None, None, None, false);
@@ -799,14 +816,20 @@ impl Browser {
                     if !tag.is_empty() {
                         room -= 64.0;
                     }
-                    let used =
-                        line(p, pos2(x, y), &node.name, font(14.0), if node.blocked { FAINT } else { INK }, room);
+                    let used = line(
+                        p,
+                        pos2(x, y),
+                        &node.name,
+                        font(14.0),
+                        if node.blocked { theme().faint } else { theme().ink },
+                        room,
+                    );
                     if !tag.is_empty() {
-                        line(p, pos2(x + used + 10.0, y), tag, font(12.0), ACCENT_INK, 60.0);
+                        line(p, pos2(x + used + 10.0, y), tag, font(12.0), theme().accent_ink, 60.0);
                     } else if !self.search.is_empty() && node.parent != 0 {
                         let at = self.tree.path(node.parent);
                         if room - used > 60.0 {
-                            line(p, pos2(x + used + 12.0, y), &at, font(12.0), FAINT, room - used - 12.0);
+                            line(p, pos2(x + used + 12.0, y), &at, font(12.0), theme().faint, room - used - 12.0);
                         }
                     }
                     p.text(
@@ -814,10 +837,16 @@ impl Browser {
                         Align2::RIGHT_CENTER,
                         if self.on_disk && node.is_dir { String::new() } else { size(node.size) },
                         font(13.0),
-                        MUTED,
+                        theme().muted,
                     );
                     if dates {
-                        p.text(pos2(size_right + 32.0, y), Align2::LEFT_CENTER, &node.modified, font(13.0), MUTED);
+                        p.text(
+                            pos2(size_right + 32.0, y),
+                            Align2::LEFT_CENTER,
+                            &node.modified,
+                            font(13.0),
+                            theme().muted,
+                        );
                     }
                     if hit.double_clicked() {
                         open = Some(id);
@@ -867,29 +896,29 @@ impl Browser {
 fn background(p: &Painter, rect: Rect, chosen: bool, hover: bool, focus: bool) {
     let rect = rect.shrink2(vec2(0.0, 1.0));
     if chosen || hover {
-        p.rect_filled(rect, 7.0, if chosen { ACCENT_SOFT } else { SURFACE });
+        p.rect_filled(rect, 7.0, if chosen { theme().accent_soft } else { theme().surface });
     }
     if focus {
-        p.rect_stroke(rect, 7.0, Stroke::new(1.0, ACCENT_INK), StrokeKind::Inside);
+        p.rect_stroke(rect, 7.0, Stroke::new(1.0, theme().accent_ink), StrokeKind::Inside);
     }
 }
 
 fn chevron(p: &Painter, c: egui::Pos2, open: bool) {
     let turn = |x: f32, y: f32| if open { c + vec2(-y, x) } else { c + vec2(x, y) };
-    p.line(vec![turn(-1.5, -3.5), turn(2.0, 0.0), turn(-1.5, 3.5)], Stroke::new(1.4, MUTED));
+    p.line(vec![turn(-1.5, -3.5), turn(2.0, 0.0), turn(-1.5, 3.5)], Stroke::new(1.4, theme().muted));
 }
 
 fn folder_icon(p: &Painter, c: egui::Pos2, s: f32) {
-    let color = mix(PAPER, ACCENT, 0.28);
-    p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -6.5) * s, vec2(7.5, 4.0) * s), 1.5, mix(color, BG, 0.25));
+    let color = mix(theme().paper, theme().accent, if theme().dark { 0.28 } else { 0.6 });
+    p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -6.5) * s, vec2(7.5, 4.0) * s), 1.5, mix(color, theme().bg, 0.25));
     p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -4.5) * s, vec2(16.0, 11.0) * s), 2.0, color);
 }
 
 fn file_icon(p: &Painter, c: egui::Pos2) {
     let page = Rect::from_center_size(c, vec2(12.0, 16.0));
-    p.rect_filled(page, 2.0, mix(BG, PAPER, 0.2));
-    p.rect_stroke(page, 2.0, Stroke::new(1.0, FAINT), StrokeKind::Inside);
+    p.rect_filled(page, 2.0, mix(theme().bg, theme().paper, 0.2));
+    p.rect_stroke(page, 2.0, Stroke::new(1.0, theme().faint), StrokeKind::Inside);
     for y in [-2.5, 0.5, 3.5] {
-        p.hline(c.x - 3.0..=c.x + 3.0, c.y + y, Stroke::new(1.0, MUTED));
+        p.hline(c.x - 3.0..=c.x + 3.0, c.y + y, Stroke::new(1.0, theme().muted));
     }
 }

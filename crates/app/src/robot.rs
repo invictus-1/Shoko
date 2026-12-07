@@ -1,6 +1,6 @@
 //! Debug builds only: plays keys and clicks, then saves a picture of the window and quits.
 //!
-//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,drop:file,text:abc,wait"
+//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,drop:file,scroll:-300,text:abc,wait"
 
 use egui::{Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2};
 
@@ -43,6 +43,12 @@ impl Robot {
             self.next = time + 1.0;
         } else if let Some(text) = step.strip_prefix("text:") {
             input.events.push(Event::Text(text.into()));
+        } else if let Some(by) = step.strip_prefix("scroll:") {
+            input.events.push(egui::Event::PointerMoved(egui::pos2(300.0, 300.0)));
+            let delta = egui::vec2(0.0, by.parse().expect("a number"));
+            let (unit, phase, source) =
+                (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Wheel);
+            input.events.push(egui::Event::MouseWheel { unit, delta, phase, source, modifiers: Default::default() });
         } else if let Some(path) = step.strip_prefix("drop:") {
             input.dropped_files.push(std::sync::Arc::new(Dropped(std::path::absolute(path).expect("a path"))));
         } else if let Some((kind @ ("click" | "rclick"), at)) = step.split_once(':') {

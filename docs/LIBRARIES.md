@@ -22,7 +22,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `egui`, `eframe` 0.37 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Same version as Shorui and Ongaku. Default features are off. |
 | `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
 | `rfd` 0.18 | Windows' own file pickers | Rust, calls Windows | Same version as Shorui and Ongaku. |
-| `windows` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
+| `windows` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out, opening settings pages | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
 
 Fonts are the ones that come with Windows. After changing dependencies, run `python build-support/notices.py`.
 

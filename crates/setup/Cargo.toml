@@ -11,6 +11,7 @@ egui = "0.37.0"
 raw-window-handle = "0.6"
 rfd = { version = "0.18.0", default-features = false }
 shoko-look = { path = "../look" }
+shoko-shell = { path = "../shell" }
 zstd = { version = "0.14.5", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
