@@ -42,4 +42,40 @@ path = "fuzz_targets/sevenz.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "rar"
+path = "fuzz_targets/rar.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "iso"
+path = "fuzz_targets/iso.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cab"
+path = "fuzz_targets/cab.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "lzh"
+path = "fuzz_targets/lzh.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tar_xz"
+path = "fuzz_targets/tar_xz.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tar_bz2"
+path = "fuzz_targets/tar_bz2.rs"
+test = false
+doc = false
+
 [workspace]

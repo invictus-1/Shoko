@@ -12,7 +12,7 @@ use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as 
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -31,6 +31,20 @@ const MAX_DICTIONARY: u64 = 2048 * MB;
 /// cores, because computers with many cores have the memory to match.
 pub(crate) fn memory_budget() -> u64 {
     pipeline::threads() as u64 * 256 * MB
+}
+
+static ROOM: AtomicU64 = AtomicU64::new(0);
+
+/// Tells Shoko how much memory is free right now. Making a 7z may use half of it, which keeps more
+/// cores busy.
+pub fn set_free_memory(bytes: u64) {
+    ROOM.store(bytes / 2, Relaxed);
+}
+
+/// Like `workers_for`, for packing.
+pub(crate) fn packers_for(each: u64) -> usize {
+    let budget = memory_budget().max(ROOM.load(Relaxed));
+    ((budget / each.max(1)) as usize).clamp(1, pipeline::threads())
 }
 
 /// How many jobs of `each` bytes may run at once.

@@ -1,5 +1,5 @@
 //! Hands files to other programs by dragging or copying, sends them to the Recycle Bin, and opens web
-//! and settings pages. Like `setup/src/win.rs`, this file may make Windows calls that Rust cannot
+//! and settings pages. Also asks Windows how much memory is free. Like `setup/src/win.rs`, this file may make Windows calls that Rust cannot
 //! check. It only ever passes on names of files that already exist.
 #![cfg(windows)]
 #![allow(unsafe_code)]
@@ -17,6 +17,7 @@ use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropSource, IDropSource_Impl, OleFlushClipboard,
     OleInitialize, OleSetClipboard,
 };
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{
@@ -38,6 +39,14 @@ pub const DEFAULT_APPS: &str = "ms-settings:defaultapps?registeredAppUser=Shoko"
 pub fn open(page: &str) -> bool {
     // SAFETY: the text outlives the call. Above 32 means it worked.
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(page), None, None, SW_SHOWNORMAL).0 as usize > 32 }
+}
+
+/// Memory no program is using, in bytes. 0 if Windows doesn't say.
+pub fn free_memory() -> u64 {
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: Windows fills in `status`, whose size is set as it asks.
+    let asked = unsafe { GlobalMemoryStatusEx(&mut status) };
+    asked.map_or(0, |()| status.ullAvailPhys)
 }
 
 /// Windows' own name for a file. Freed once, when dropped.

@@ -99,6 +99,8 @@ fn run() -> std::result::Result<bool, String> {
     let (first, rest) = paths.split_first().ok_or(USAGE)?;
     let control = Control::default();
     let started = Instant::now();
+    #[cfg(windows)]
+    shoko_core::set_free_memory(shoko_shell::free_memory());
     let say = |e: Error| e.to_string();
     match command.as_str() {
         "list" => {

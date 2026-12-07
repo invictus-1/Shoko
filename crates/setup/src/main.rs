@@ -2,7 +2,7 @@
 //! Shoko's setup. Installs for the current user without admin rights, and removes it again when
 //! run as `Uninstall Shoko.exe`.
 //!
-//!     Shoko-Setup [--uninstall [--quiet]]
+//!     Shoko-Setup [--uninstall] [--quiet]     --quiet shows no window, for winget and scripts.
 //!     Shoko-Setup --update     update without asking, then open Shoko. Started by Shoko itself.
 //!     Shoko-Setup --change     straight to the options. Started from Shoko's settings.
 //!
@@ -50,9 +50,12 @@ fn main() -> eframe::Result {
         }
     }
     let places = test.as_deref().map_or_else(install::Places::real, install::Places::test);
-    if uninstall && quiet {
-        let result = install::uninstall(&places, &Default::default());
-        remove_self(from_temp, false);
+    if quiet && test.is_none() && mode == app::Mode::Ask {
+        let result = match uninstall {
+            true => install::uninstall(&places, &Default::default()),
+            false => install::install(&places, install::Options::current(&places), &Default::default()),
+        };
+        remove_self(uninstall && from_temp, false);
         std::process::exit(i32::from(result.is_err()));
     }
 

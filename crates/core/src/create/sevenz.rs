@@ -1,7 +1,7 @@
 //! 7z writing.
 
 use super::{CreateOptions, CreateReport, Problems, Source, looks_compressible, note, read_small, write_output};
-use crate::sevenz::workers_for;
+use crate::sevenz::packers_for;
 use crate::{Control, Error, Result, pipeline};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options, PpmdOptions};
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
@@ -211,13 +211,16 @@ pub fn create_7z(
     write_output(output, inputs, options, control, |sources, writer, problems| {
         let (big, small): (Vec<_>, Vec<_>) = sources.into_iter().partition(|s| s.size > block);
         let most = big.iter().chain(&small).map(|s| s.size).sum::<u64>().min(block);
-        let workers = workers_for(u64::from(fitting(most, dictionary)) * 12 + most);
+        let workers = packers_for(u64::from(fitting(most, dictionary)) * 12 + most);
+        // Smaller blocks keep more cores busy. Below three dictionaries the archive starts to grow.
+        let total: u64 = small.iter().map(|s| s.size).sum();
+        let solid_size = (total / workers as u64).clamp(block.min(u64::from(dictionary) * 3), block);
         let mut files = 0;
         let mut archive = ArchiveWriter::new(writer).map_err(failed)?;
         pipeline::run(
             workers,
             true,
-            |send| group_7z(small, block, send),
+            |send| group_7z(small, solid_size, send),
             Vec::new,
             |buf, group| solid(buf, group, problems),
             |next| {

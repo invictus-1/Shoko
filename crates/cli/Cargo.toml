@@ -12,5 +12,8 @@ path = "src/main.rs"
 [dependencies]
 shoko-core = { path = "../core" }
 
+[target.'cfg(windows)'.dependencies]
+shoko-shell = { path = "../shell" }
+
 [lints]
 workspace = true

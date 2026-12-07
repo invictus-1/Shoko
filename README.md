@@ -1,6 +1,6 @@
 # Shoko 書庫
 
-A fast, modern archiver for Windows. Early development.
+A fast, modern archiver for Windows.
 
 **[Download Shoko-Setup.exe](https://github.com/invictus-1/Shoko/releases/latest/download/Shoko-Setup.exe)**. It installs
 for your account only, no admin needed. It isn't code-signed, so Windows may warn the first time: choose *More info*, then
@@ -11,8 +11,27 @@ for your account only, no admin needed. It isn't code-signed, so Windows may war
 | zip | yes, also with a password | yes, also splits single big files across all cores. Optional password (AES-256) |
 | 7z | yes, unpacks on all cores, also with a password | yes. Optional password (AES-256) that hides file names too |
 | tar.zst | yes | yes, with an index for instant listing and all-core unpacking |
-| tar, tar.gz, gz, zst | yes | |
-| rar, xz, bz2, lzh, iso, cab | planned | |
+| rar | yes, also in parts and with a password | |
+| tar, tar.gz, tar.xz, tar.bz2, gz, xz, bz2, zst | yes | |
+| iso, cab, lzh | yes | |
+| split archives (.7z.001, .zip.001) | yes | yes, zip, 7z and tar.zst in parts of any size |
+
+## Speed
+
+Seconds to pack / unpack, lower is better. NanaZip 7.0 at its default settings, size in brackets.
+
+| | One 3 GB file | 120 videos (3 GB) | 30,000 small files (300 MB) |
+|---|---|---|---|
+| **Shoko Fast** | 1.1 / 1.2 (71%) | 1.3 / 0.8 | 1.2 / 4.5 (29%) |
+| **Shoko zip** | 2.2 / 4.0 (78%) | 1.5 / 1.3 | 1.2 / 5.4 (59%) |
+| NanaZip zip | 109 / 8.0 (77%) | 4.1 / 2.3 | 5.1 / 72 (63%) |
+| **Shoko 7z** | 78 / 2.2 (68%) | 4.4 / 0.6 | 34 / 5.1 (1%) |
+| NanaZip 7z | 97 / 2.5 (68%) | 40 / 3.3 | 23 / 63 (1%) |
+
+One run on a Ryzen 9 9950X3D (16 cores, 94 GB) with Bitdefender on, using made-up test files. Packing many small files
+as 7z is the one place NanaZip is quicker. Try it yourself: `bench/run.ps1 -Scale 0.3`.
+
+## More
 
 The command-line tool (`cargo build --release -p shoko-cli`):
 
@@ -25,10 +44,16 @@ shoko list    photos.zip
 shoko test    photos.zip
 shoko add     photos.zip more.jpg
 shoko delete  photos.zip photos/old.jpg
+shoko rename  photos.zip photos/a.jpg photos/b.jpg
+shoko mkdir   photos.zip photos/new
+shoko convert photos.rar photos.7z
 ```
 
-Zip, 7z and indexed `.tar.zst` archives can be changed: drop files on an open archive, or delete them. Drag files out
-of the window, or copy and paste them.
+Zip, 7z and indexed `.tar.zst` archives can be changed: drop files on an open archive, rename or delete them,
+and make folders. Drag files out of the window, or copy and paste them.
+
+Space shows a picture or text file without unpacking it. Archives inside archives open with a click. Drop several
+archives to unpack them all, each into its own folder. One click turns a rar or zip into a 7z.
 
 The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 

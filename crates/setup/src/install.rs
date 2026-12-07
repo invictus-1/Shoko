@@ -15,14 +15,19 @@ const NOTICES: [(&str, &str); 2] = [
     ("License.txt", include_str!("../../../LICENSE")),
     ("Third-party licenses.txt", include_str!("../../../assets/third-party.txt")),
 ];
-const EXTENSIONS: [&str; 8] = [".zip", ".7z", ".cbz", ".tar", ".tgz", ".gz", ".tzst", ".zst"];
+const EXTENSIONS: [&str; 21] = [
+    ".zip", ".7z", ".rar", ".iso", ".tar", ".gz", ".xz", ".bz2", ".zst", ".cab", ".lzh", ".lha", ".cbz", ".cbr",
+    ".cb7", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst", ".001",
+];
 
-const ARCHIVE_MENU: [(&str, &str); 5] = [
+/// The last one makes no sense for files that are a 7z already.
+const ARCHIVE_MENU: [(&str, &str); 6] = [
     ("Open", ""),
     ("Extract here", "--extract-here"),
     ("Extract to...", "--extract"),
     ("Check for damage", "--test"),
     ("Add to new archive...", "--add"),
+    ("Convert to 7z", "--convert"),
 ];
 const FILE_MENU: [(&str, &str); 4] = [
     ("Compress to zip", "--zip"),
@@ -87,7 +92,10 @@ impl Places {
     /// The "Shoko" submenu on archives, and on other files and folders. An archive matches both its
     /// own type and `*`. Both use the same key name, so Explorer should show only the first.
     pub fn menus(&self) -> Vec<(String, &'static [(&'static str, &'static str)])> {
-        let archive = |e: &&str| (self.class(&format!(r"SystemFileAssociations\{e}\shell\Shoko")), &ARCHIVE_MENU[..]);
+        let archive = |e: &&str| {
+            let items = if matches!(*e, ".7z" | ".cb7") { &ARCHIVE_MENU[..5] } else { &ARCHIVE_MENU[..] };
+            (self.class(&format!(r"SystemFileAssociations\{e}\shell\Shoko")), items)
+        };
         let mut menus: Vec<_> = EXTENSIONS.iter().map(archive).collect();
         menus.push((self.class(r"*\shell\Shoko"), &FILE_MENU[..]));
         menus.push((self.class(r"Directory\shell\Shoko"), &FILE_MENU[..]));

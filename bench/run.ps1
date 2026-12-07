@@ -82,6 +82,7 @@ $results = foreach ($set in $Sets) {
         @{ Tool = 'NanaZip zip'; File = 'b.zip'; Exe = '7z'; Make = @('a', '-tzip', '-bso0', '-bsp0') }
         @{ Tool = 'Shoko fast'; File = 'a.tar.zst'; Exe = $Shoko; Make = @('fast', '--quiet'); Ours = $true }
         @{ Tool = 'NanaZip 7z+zstd'; File = 'z.7z'; Exe = '7z'; Make = @('a', '-t7z', '-m0=zstd', '-mx3', '-mmt32', '-bso0', '-bsp0') }
+        @{ Tool = 'Shoko 7z'; File = 'a.7z'; Exe = $Shoko; Make = @('7z', '--quiet'); Ours = $true }
         @{ Tool = 'NanaZip 7z'; File = 'b.7z'; Exe = '7z'; Make = @('a', '-t7z', '-bso0', '-bsp0') }
     )
     foreach ($r in $runs) {

@@ -20,13 +20,23 @@ Not covered: another program on the same PC swapping folders for links while Sho
 
 - A complete new archive is written beside the old one and only then takes its place. If anything fails, the old one
   is untouched. The window always asks before adding or deleting.
+- Converting makes a new archive and never touches the old one. A password is kept. If anything would be lost, Shoko
+  refuses.
 - Unchanged zip entries are copied byte for byte. Other types are unpacked and packed again; if anything would be lost
   that way, Shoko refuses. Hidden and read-only marks on files in a 7z are not kept.
 - A downloaded archive keeps its "downloaded" marker.
 
+## The Recycle Bin
+
+Off unless you turn it on. An archive only goes there after everything in it was unpacked without a problem, and never
+if files were skipped. On drives without a Recycle Bin it stays where it is.
+
+## Copies
+
 Opening, dragging or copying a file out of an archive puts a normal, unencrypted copy in Windows' temporary folder.
-Changing a locked 7z does the same beside the archive while it works. Copies are deleted when the change is done, when
-a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week).
+Opening an archive inside another one does too, until you leave it. Changing a locked 7z, or converting any archive,
+does the same beside the archive while it works. Quick look only uses memory. Copies are deleted when the change is
+done, when a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week).
 
 ## Updates
 
@@ -51,8 +61,9 @@ a drag is cancelled, or by Shoko the next time it starts after one day (opened f
 
 - Our own code contains no `unsafe` (`forbid(unsafe_code)`), with two written exceptions for Windows calls that Rust
   cannot check. `crates/setup/src/win.rs` makes shortcuts and registry entries for the installer and never touches
-  archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs, and
-  opens Windows' settings and the release page.
-- The only C code is libzstd. Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for
-  longer: `cargo +nightly fuzz run zip`.
+  archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs or
+  the Recycle Bin, opens Windows' settings and the release page, and asks how much memory is free.
+- The only C code is libzstd. RAR files are read by a Rust library inside Shoko, not in a separate process: it has
+  limits for memory, and a crash in it only fails that archive.
+- Every reader has a fuzz target in `fuzz/`, run in CI. Before a release, run each for longer: `cargo +nightly fuzz run zip`.
 - `cargo audit` and `cargo deny` run on every change and weekly.

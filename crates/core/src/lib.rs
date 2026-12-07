@@ -36,3 +36,4 @@ pub use format::Format;
 pub use names::NameEncoding;
 pub use output::{Conflict, Report, Selection};
 pub use secret::Password;
+pub use sevenz::set_free_memory;

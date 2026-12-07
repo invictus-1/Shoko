@@ -12,17 +12,22 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `zstd` 0.14 | Zstandard | **C** (Meta's libzstd) | The reference implementation. The Rust version, `ruzstd`, was passed over for speed (not measured here). |
 | `tar` 0.4.46 | Tar headers | Rust | Past vulnerabilities were mostly in its unpack functions, which we never call. 0.4.45 and 0.4.46 fixed header-parsing bugs, so never go below 0.4.46. |
 | `sevenz-rust2` 0.27, `lzma-rust2` 0.26 | 7z, LZMA | Rust, a little unsafe in `lzma-rust2` | Active, can write 7z. A path-escape bug (fixed in 0.21.1) was in its extract helper, which we never call. Its multi-threaded reader can be made to use unlimited memory, so we split the stream ourselves. |
-| `bzip2`, `libbz2-rs-sys`, `ppmd-rust` | Older 7z files | Rust ports, with unsafe inside | Come with `sevenz-rust2`. |
+| `bzip2`, `libbz2-rs-sys`, `ppmd-rust` | bz2, older 7z files | Rust ports, with unsafe inside | Come with `sevenz-rust2`. |
+| `rars` 0.13.2 | Opening RAR | Rust, unsafe only in one small module for fast math | Reads every RAR version, has limits for memory and headers, and never creates files for us. It is young (April 2026), large, and from one maintainer, so its version is pinned exactly, it runs behind crash catching, and it is fuzzed. The official RAR code is C++ with a history of serious holes. |
+| `chrono` | Comes with `rars` | Rust | Flagged unmaintained (RUSTSEC-2026-0543), no known hole. `rars` only uses it for local time. Goes as soon as `rars` drops it. |
+| `delharc` 0.8 | LZH decoding | Rust | Small. Its `chrono` feature is off. |
+| `lzxd` 0.2 | LZX in CAB files | Rust | Small. We read the CAB container ourselves, like ISO and UDF, which have no compression. |
 | `aes`, `ctr`, `hmac`, `sha1`, `pbkdf2` | Zip passwords | Rust, with unsafe inside for the processor's AES instructions | RustCrypto, the standard choice. SHA-1 is what the zip standard demands; its known weakness does not affect this use. |
 | `cbc`, `sha2` | 7z passwords, SHA-256 checksums | Rust, with unsafe inside | RustCrypto. Come with `sevenz-rust2`. Its default makes passwords quick to guess, so we set the same slowness as 7-Zip. |
 | `getrandom` 0.4 | Random numbers for encryption | Rust, calls Windows | Uses Windows' own generator. |
 | `encoding_rs` | Shift-JIS names | Rust | Firefox's decoder. |
 | `crc32fast` | Checksums | Rust | Hardware-accelerated, no known issues found. |
 | `jiff` 1.1 | ZIP local times | Rust | Replaced `chrono`, flagged unmaintained (RUSTSEC-2026-0543). |
-| `egui`, `eframe` 0.37 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Same version as Shorui and Ongaku. Default features are off. |
+| `egui`, `eframe` 0.38 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Default features are off. |
 | `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
+| `image` 0.25, with `png`, `zune-jpeg`, `gif`, `image-webp` | Quick look at pictures | Rust | The standard choice, and partly there already for copy and paste. Only six common formats are on, and it refuses pictures that need more than 512 MB. |
 | `rfd` 0.18 | Windows' own file pickers | Rust, calls Windows | Same version as Shorui and Ongaku. |
-| `windows` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out, opening settings pages | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
+| `windows` 0.62, `windows-core` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out, the Recycle Bin, opening settings pages, free memory | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
 
 Fonts are the ones that come with Windows. After changing dependencies, run `python build-support/notices.py`.
 
@@ -32,15 +37,7 @@ Fonts are the ones that come with Windows. After changing dependencies, run `pyt
 |---|---|
 | `zip` | 15 advisory entries in OSV, most from 2026, and a much bigger dependency tree. |
 | `xz2` | No release since 2022. |
-| `chrono` | Unmaintained (RUSTSEC-2026-0543). |
+| `chrono` | Unmaintained (RUSTSEC-2026-0543). Only tolerated inside `rars`, see above. |
+| `unrar` | The official C++ code, the kind this project avoids. |
+| `cab`, `hadris-iso` | Not needed: both containers are simple enough to read ourselves, with the same limits and reports as everywhere else. |
 
-## Planned, not added yet
-
-| Format | Candidate | Verdict |
-|---|---|---|
-| xz | `lzma-rust2` 0.26 | Go. Already in use for 7z. |
-| bz2 | `bzip2` with `libbz2-rs-sys` | Go. Already in use for 7z. |
-| LZH | `delharc` 0.8 | Go, with a check: it lists `chrono` as a dependency. See if that can be turned off. |
-| CAB | `cab` 0.6 | Go, with fuzzing. Last release 2024, but the repository is still active. |
-| ISO | `hadris-iso` 2.5 | Test first against real discs, including Shift-JIS names. |
-| RAR | `rars` 0.13 or `unrar` | Undecided. `rars` is Rust but only dates from April 2026 and is very large. `unrar` is the official C++ code, the kind of code this project avoids; if used, it should run in a separate restricted process. |

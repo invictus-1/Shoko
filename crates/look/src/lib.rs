@@ -129,12 +129,7 @@ fn fonts(ctx: &egui::Context) {
     let mut load = |name: &str, files: &[&str]| {
         let found = files.iter().find_map(|f| std::fs::read(windows.join("Fonts").join(f)).ok());
         if let Some(bytes) = found {
-            let mut data = FontData::from_owned(bytes);
-            if name == "japanese" {
-                // Sits high beside Segoe UI otherwise.
-                data.tweak.y_offset_factor = 0.32;
-            }
-            fonts.font_data.insert(name.into(), Arc::new(data));
+            fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
             return Some(name.to_owned());
         }
         None

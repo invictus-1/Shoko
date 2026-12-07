@@ -306,6 +306,7 @@ impl Job {
         let done = Arc::new(Done::default());
         let (c, d, t, b) = (control.clone(), done.clone(), task.clone(), batch.clone());
         std::thread::spawn(move || {
+            shoko_core::set_free_memory(shoko_shell::free_memory());
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(t, &b, &c)));
             let outcome = run.unwrap_or_else(|_| Outcome {
                 title: "Something went wrong".into(),

@@ -19,7 +19,7 @@ jobs:
           - { os: ubuntu-latest, packages: -p shoko-core -p shoko-cli }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets ${{ matrix.packages }}
@@ -29,7 +29,7 @@ jobs:
     env:
       RUSTFLAGS: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo install --locked cargo-audit cargo-deny
       - run: cargo audit
       - run: cargo deny check
@@ -38,7 +38,14 @@ jobs:
     env:
       RUSTFLAGS: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install --locked cargo-fuzz
-      - run: for t in sanitize zip sevenz tar tar_zst; do cargo +nightly fuzz run $t -- -max_total_time=60 -rss_limit_mb=4096; done
+      - run: |
+          mkdir -p fuzz/corpus/iso
+          for f in crates/core/tests/files/*.iso.gz; do gunzip -c $f > fuzz/corpus/iso/$(basename $f .gz); done
+          for t in sanitize zip sevenz tar tar_zst tar_xz tar_bz2 rar iso cab lzh; do
+            # The test archives give the fuzzer something real to start from.
+            mkdir -p fuzz/corpus/$t
+            cargo +nightly fuzz run $t fuzz/corpus/$t crates/core/tests/files -- -max_total_time=60 -rss_limit_mb=4096
+          done
