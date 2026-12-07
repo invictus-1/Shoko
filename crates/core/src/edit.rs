@@ -163,8 +163,12 @@ fn repack(
     let base = create.base.as_ref().map_or(work, |b| b.0.as_path());
     if let Some((from, to)) = &change.rename {
         let place = |p: &str| base.join(p.split('/').collect::<PathBuf>());
-        // Only the case may change in a name that is there.
-        if from.to_lowercase() != to.to_lowercase() && fs::symlink_metadata(place(to)).is_ok() {
+        // Only the case may change in a name that is there. Linux would take "A" beside "a".
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let beside = place(to).parent().and_then(|p| fs::read_dir(p).ok()).into_iter().flatten().flatten();
+        let taken =
+            fs::symlink_metadata(place(to)).is_ok() || beside.map(|f| name(&f.path())).any(|n| n == name(&place(to)));
+        if from.to_lowercase() != to.to_lowercase() && taken {
             return Err(name_taken(to));
         }
         fs::rename(place(from), place(to)).map_err(|e| Error::io(&place(from), e))?;
