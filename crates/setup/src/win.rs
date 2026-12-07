@@ -12,12 +12,12 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT,
-    SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, ShellLink,
+    SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
-use windows::core::{HSTRING, Interface, PCWSTR};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 pub enum Folder {
     StartMenu,
@@ -69,6 +69,14 @@ pub fn shortcut_target(link: &Path) -> Option<PathBuf> {
 
 fn until_zero(text: &[u16]) -> String {
     String::from_utf16_lossy(text.split(|&c| c == 0).next().unwrap_or_default())
+}
+
+/// Opens Shoko's page under Default apps. Not through explorer.exe, which splits the address at its
+/// equals sign and opens a folder instead.
+pub fn open_default_apps() -> bool {
+    let page = w!("ms-settings:defaultapps?registeredAppUser=Shoko");
+    // SAFETY: the texts are constants. Above 32 means it worked.
+    unsafe { ShellExecuteW(None, w!("open"), page, None, None, SW_SHOWNORMAL).0 as usize > 32 }
 }
 
 /// Tells Explorer to reload file types and menus.

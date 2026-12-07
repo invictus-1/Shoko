@@ -43,12 +43,13 @@ impl Robot {
             self.next = time + 1.0;
         } else if let Some(text) = step.strip_prefix("text:") {
             input.events.push(Event::Text(text.into()));
-        } else if let Some(at) = step.strip_prefix("click:") {
+        } else if let Some((kind @ ("click" | "rclick"), at)) = step.split_once(':') {
             let at: Vec<f32> = at.split(':').filter_map(|n| n.parse().ok()).collect();
             let pos = pos2(at[0], at[1]);
             input.events.push(Event::PointerMoved(pos));
             for pressed in [true, false] {
-                let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+                let button = if kind == "click" { PointerButton::Primary } else { PointerButton::Secondary };
+                let modifiers = Modifiers::NONE;
                 input.events.push(Event::PointerButton { pos, button, pressed, modifiers });
             }
         } else {

@@ -635,10 +635,29 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
     close
 }
 
+/// Cut, Copy and Paste on right-click. Hidden text can only be pasted over.
+pub fn edit_menu(field: &egui::Response, hidden: bool) {
+    field.context_menu(|ui| {
+        ui.set_min_width(110.0);
+        for (name, command) in [
+            ("Cut", ViewportCommand::RequestCut),
+            ("Copy", ViewportCommand::RequestCopy),
+            ("Paste", ViewportCommand::RequestPaste),
+        ] {
+            if ui.add_enabled(!hidden || name == "Paste", egui::Button::new(name)).clicked() {
+                field.request_focus();
+                ui.ctx().send_viewport_cmd(command);
+                ui.close();
+            }
+        }
+    });
+}
+
 fn field(ui: &mut Ui, rect: Rect, label: &str, text: &mut String) -> egui::Response {
     let edit = egui::TextEdit::singleline(text).font(font(14.0)).align(Align2::LEFT_CENTER);
     let r = ui.put(rect, edit.margin(egui::Margin::symmetric(10, 6)).id_salt(label));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+    edit_menu(&r, false);
     r
 }
 
@@ -647,6 +666,7 @@ fn password_field(ui: &mut Ui, rect: Rect, text: &mut String, hidden: &mut bool,
     let edit = edit.align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(10, 6)).id_salt("Password");
     let r = ui.put(rect.with_max_x(rect.right() - 84.0), edit);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Password"));
+    edit_menu(&r, *hidden);
     let show = rect.with_min_x(rect.right() - 76.0);
     if button_at(ui, show, if *hidden { "Show" } else { "Hide" }, Kind::Plain, true, 1.0) {
         *hidden = !*hidden;

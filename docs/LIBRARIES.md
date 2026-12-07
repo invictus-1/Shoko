@@ -20,6 +20,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `crc32fast` | Checksums | Rust | Hardware-accelerated, no known issues found. |
 | `jiff` 1.1 | ZIP local times | Rust | Replaced `chrono`, flagged unmaintained (RUSTSEC-2026-0543). |
 | `egui`, `eframe` 0.37 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Same version as Shorui and Ongaku. Default features are off. |
+| `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
 | `rfd` 0.18 | Windows' own file pickers | Rust, calls Windows | Same version as Shorui and Ongaku. |
 | `windows` 0.62, `raw-window-handle` 0.6 | Installer only: shortcuts, registry, rounded corners | Rust, calls Windows | Microsoft's own bindings. Used in one file, see SECURITY.md. |
 

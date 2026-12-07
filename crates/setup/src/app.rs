@@ -337,9 +337,7 @@ impl Setup {
             buttons - 0.1,
         ) {
             // Windows only lets people change this themselves, on this page of its settings.
-            let _ = std::process::Command::new("explorer.exe")
-                .arg("ms-settings:defaultapps?registeredAppUser=Shoko")
-                .spawn();
+            win::open_default_apps();
         }
         let open = button_at(ui, button(176.0, 148.0), "Open Shoko", Kind::Primary, true, buttons - 0.2);
         if open || (buttons > 1.2 && enter(ui) && self.test.is_none()) {

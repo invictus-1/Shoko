@@ -314,7 +314,9 @@ impl Browser {
         );
         let edit = egui::TextEdit::singleline(&mut self.search).id(search).hint_text("Search").font(font(13.5));
         let edit = edit.align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(10, 4));
-        if ui.put(field, edit).changed() {
+        let edited = ui.put(field, edit);
+        crate::app::edit_menu(&edited, false);
+        if edited.changed() {
             self.stale = true;
             self.selected.clear();
             (self.cursor, self.anchor, self.reveal) = (0, 0, true);
