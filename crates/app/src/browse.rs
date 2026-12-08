@@ -1069,16 +1069,42 @@ impl Browser {
         (into.join(&node.name), Selection { names, skip })
     }
 
-    /// What `selection` has at its top: names, and whether each is a folder.
+    /// What `selection` has at its top: names, and whether each is a folder. Not what is blocked: such a
+    /// name can point anywhere on the PC, and these become files.
     pub fn tops(&self, selection: &Selection) -> HashMap<String, bool> {
         let mut tops = HashMap::new();
         for id in &self.selected {
             let trail = self.tree.trail(*id);
-            if let Some(&top) = trail.get(selection.skip) {
+            if let Some(&top) = trail.get(selection.skip).filter(|&&top| !self.tree.nodes[top].blocked) {
                 tops.insert(self.tree.nodes[top].name.clone(), self.tree.nodes[top].is_dir);
             }
         }
         tops
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A zip with `../evil` in it: dragging everything out must not touch that name.
+    #[test]
+    fn blocked_names_are_never_dragged_out() {
+        let entry = |name: &str| EntryInfo {
+            name: name.into(),
+            size: 1,
+            packed: None,
+            modified: None,
+            is_dir: false,
+            encrypted: false,
+        };
+        let mut b = Browser::folder(
+            PathBuf::new(),
+            Tree::new(&[entry("good.txt"), entry("../evil"), entry("C:/evil"), entry("//host/evil")]),
+        );
+        b.selected = (1..b.tree.nodes.len()).collect();
+        let tops = b.tops(&Selection { names: HashSet::new(), skip: 0 });
+        assert_eq!(tops.into_keys().collect::<Vec<_>>(), ["good.txt"]);
     }
 }
 
