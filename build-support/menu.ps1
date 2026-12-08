@@ -2,8 +2,11 @@
 Puts Shoko, and Saihai's "What's locking this?", in Windows 11's own right-click menu on this PC.
 
     pwsh build-support/menu.ps1             build and sign the two packages into dist\menu
-    pwsh build-support/menu.ps1 -Install    trust them (Windows asks for an administrator) and install them
+    pwsh build-support/menu.ps1 -Install    trust them and install them
     pwsh build-support/menu.ps1 -Remove     undo all of it, including the trust
+
+-Install and -Remove need a terminal opened as administrator. The script doesn't open one by itself: malware does that,
+so antivirus programs react to it.
 
 Windows only takes signed packages there. This makes a certificate, signs with it and deletes its private key right
 away, so nobody can ever sign anything else with it. Only PCs that were told to trust it accept the packages.
@@ -18,12 +21,11 @@ $apps = @(
     @{ Name = 'Shoko'; Id = '7C1F0F0E-5A39-4F0B-9D57-2F6F7F0A5B01'; Icon = "$root\assets\icon" }
     @{ Name = 'Saihai'; Id = '7C1F0F0E-5A39-4F0B-9D57-2F6F7F0A5B02'; Icon = "$root\..\采配\docs\icon.png" }
 )
-function Invoke-Admin([string]$script) {
-    # Encoded, so nothing in a path can be read as a command.
-    $code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ErrorActionPreference='Stop'; try { $script; exit 0 } catch { exit 1 }"))
-    $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-    $run = Start-Process $shell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-EncodedCommand', $code
-    if ($run.ExitCode) { throw 'Windows did not accept the certificate change.' }
+if ($Install -or $Remove) {
+    $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Right-click the Start button, choose "Terminal (Admin)" and run this there.'
+    }
 }
 function Remove-Packages {
     foreach ($app in $apps) { Get-AppxPackage "invictus1.$($app.Name)Menu" | Remove-AppxPackage }
@@ -31,8 +33,7 @@ function Remove-Packages {
 
 if ($Remove) {
     Remove-Packages
-    $trusted = Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -EQ $subject
-    if ($trusted) { Invoke-Admin "Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -EQ '$subject' | Remove-Item" }
+    Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -EQ $subject | Remove-Item
     if (Test-Path $home_) { Get-ChildItem $home_ -File | Where-Object Name -Match '^shoko[_-]menu' | Remove-Item -Force -ErrorAction SilentlyContinue }
     'Removed.'
     return
@@ -42,10 +43,10 @@ if ($Install) {
     $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$dist\menu.cer")
     if ($cert.Subject -ne $subject) { throw 'dist\menu\menu.cer is not the one this script makes.' }
     if (-not (Test-Path "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)")) {
-        # The certificate itself is in the command, so no file can be swapped while Windows asks.
-        $bytes = [Convert]::ToBase64String($cert.RawData)
-        Invoke-Admin ("`$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 (,[Convert]::FromBase64String('$bytes')); " +
-            "`$s = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPeople', 'LocalMachine'; `$s.Open('ReadWrite'); `$s.Add(`$c); `$s.Close()")
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
+        $store.Open('ReadWrite')
+        $store.Add($cert)
+        $store.Close()
     }
     Remove-Packages
     New-Item -ItemType Directory -Force $home_ | Out-Null

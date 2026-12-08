@@ -11,8 +11,8 @@ use crate::spool::data_dir;
 use crate::updates::{self, State, Updates};
 use egui::{Align2, Key, Rect, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use shoko_core::{
-    Change, Checksums, Conflict, Control, CreateOptions, Destination, Error, ExtractOptions, Format, NameEncoding,
-    Password, Selection,
+    Change, Checksums, Clash, Conflict, Control, CreateOptions, Destination, EntryInfo, Error, ExtractOptions, Format,
+    NameEncoding, Password, Selection,
 };
 use shoko_look::*;
 use std::cell::{Cell, RefCell};
@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, atomic::Ordering::Relaxed, mpsc};
 use std::time::{Duration, Instant};
 
-pub const EXTRACT_SIZE: egui::Vec2 = vec2(520.0, 326.0);
+pub const EXTRACT_SIZE: egui::Vec2 = vec2(580.0, 326.0);
 pub const CREATE_SIZE: egui::Vec2 = vec2(520.0, 492.0);
 
 pub fn job_size(job: &Job) -> egui::Vec2 {
@@ -259,6 +259,10 @@ pub struct App {
     /// What a small window was last told to be.
     size: Cell<egui::Vec2>,
     job: Option<Job>,
+    /// What was picked so far for files that are already there, while the job waits for that.
+    picks: Vec<usize>,
+    /// Since when it waits.
+    asked: Instant,
     /// The finished job's outcome and when it arrived.
     outcome: Option<(Outcome, Instant)>,
     /// How the other archives went, while the locked ones get another try.
@@ -292,6 +296,8 @@ impl App {
             preview: None,
             size: Cell::default(),
             job: None,
+            picks: vec![],
+            asked: Instant::now(),
             outcome: None,
             earlier: None,
             ready: None,
@@ -981,6 +987,27 @@ impl App {
         }
         let time = ui.input(|i| i.time) as f32;
         let Some((outcome, at)) = self.outcome.clone() else {
+            if let Some(clashes) = job.control.question() {
+                let mut picks = std::mem::take(&mut self.picks);
+                if picks.len() != clashes.len() {
+                    letters(ui.ctx(), clashes.iter().map(|c| c.name.as_str()));
+                    picks = vec![0; clashes.len()];
+                    self.asked = Instant::now();
+                }
+                let rows = clashes.len().min(6) as f32;
+                let size = vec2(720.0, 252.0 + rows * CLASH_ROW);
+                // A key that is still held down from before is no answer.
+                let sure = self.asked.elapsed() > Duration::from_millis(600);
+                match self.card(ui, "clashes", size, |ui, r| clashes_ui(ui, r, &clashes, &mut picks, sure)) {
+                    Some(true) => job.control.answer(picks.drain(..).map(|p| CLASH[p].1).collect()),
+                    Some(false) => job.control.cancel(),
+                    None => {}
+                }
+                self.picks = picks;
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+                self.job = Some(job);
+                return;
+            }
             ui.ctx().request_repaint_after(Duration::from_millis(16));
             // Quick jobs never flash a card.
             if self.small || job.started.elapsed() > Duration::from_millis(200) {
@@ -1419,6 +1446,53 @@ fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
     }
 }
 
+const CLASH: [(&str, Conflict); 3] =
+    [("Replace", Conflict::Overwrite), ("Skip", Conflict::Skip), ("Keep both", Conflict::Rename)];
+const CLASH_ROW: f32 = 52.0;
+
+/// One row for each file that is already there, and one on top that sets them all.
+fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure: bool) -> Option<bool> {
+    const CHOICE: f32 = 264.0;
+    let labels = CLASH.map(|c| c.0);
+    let title = match clashes.len() {
+        1 => "1 file is already there".into(),
+        n => format!("{} are already there", count(n as u64, "file")),
+    };
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
+    let text = "Keep both gives the new one a number. Skip keeps yours.";
+    line(ui.painter(), pos2(r.left(), r.top() + 36.0), text, font(13.5), theme().muted, r.width());
+    let row = Rect::from_min_size(pos2(r.left(), r.top() + 58.0), vec2(r.width(), 36.0));
+    let right = |row: Rect| Rect::from_min_max(pos2(row.right() - 12.0 - CHOICE, row.top()), row.max - vec2(12.0, 0.0));
+    line(ui.painter(), row.left_center() + vec2(12.0, 0.0), "All of them", bold(14.0), theme().ink, 200.0);
+    // Nothing is marked while they differ.
+    let same = picks.iter().all(|p| *p == picks[0]);
+    let mut all = if same { picks[0] } else { usize::MAX };
+    let before = all;
+    ui.push_id("all", |ui| choice_at(ui, right(row), &labels, &mut all));
+    if all != before {
+        picks.fill(all);
+    }
+    let area = Rect::from_min_max(pos2(r.left(), row.bottom() + 8.0), pos2(r.right(), r.bottom() - 54.0));
+    ui.painter().rect_filled(area, 9.0, theme().raised);
+    ui.scope_builder(UiBuilder::new().max_rect(area.shrink2(vec2(0.0, 4.0))), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, CLASH_ROW, clashes.len(), |ui, range| {
+            for i in range {
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), CLASH_ROW), Sense::hover());
+                let (clash, width) = (&clashes[i], row.width() - CHOICE - 40.0);
+                let at = row.left_center() + vec2(12.0, 0.0);
+                line(ui.painter(), at - vec2(0.0, 10.0), &clash.name, font(14.0), theme().ink, width);
+                let say = |e: &EntryInfo| format!("{}, {}", jobs::size(e.size), e.modified_text());
+                let about = format!("Yours {}  ·  New {}", say(&clash.old), say(&clash.new));
+                line(ui.painter(), at + vec2(0.0, 11.0), &about, font(12.0), theme().muted, width);
+                let choice = right(row).shrink2(vec2(0.0, 9.0));
+                ui.push_id(i, |ui| choice_at(ui, choice, &labels, &mut picks[i]));
+            }
+        });
+    });
+    answers(ui, r, "Continue", sure)
+}
+
 /// Every archive of a big job and how it went. Follows the one being worked on.
 fn batch_list(ui: &mut Ui, area: Rect, job: &Job) {
     const ROW: f32 = 26.0;
@@ -1716,7 +1790,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
     }
     label(ui, r, y + 66.0, "If it exists");
     let rect = Rect::from_min_size(pos2(x, y + 48.0), vec2(w, 36.0));
-    choice_at(ui, rect, &["Keep both", "Skip", "Replace"], &mut d.conflict);
+    choice_at(ui, rect, &["Keep both", "Skip", "Replace", "Let me choose"], &mut d.conflict);
     let row = Rect::from_min_size(pos2(r.left(), y + 100.0), vec2(r.width(), 32.0));
     toggle_at(ui, row, "Keep loose files together in their own folder", &mut d.smart, 1.0);
     if let Some(bin) = &mut d.bin {
@@ -1730,7 +1804,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
     }
     let options = ExtractOptions {
         destination: if d.smart { Destination::Smart } else { Destination::Direct },
-        conflict: [Conflict::Rename, Conflict::Skip, Conflict::Overwrite][d.conflict],
+        conflict: [Conflict::Rename, Conflict::Skip, Conflict::Overwrite, Conflict::Ask][d.conflict],
         encoding: d.encoding,
         password: d.password.clone(),
         selection: d.selection.clone(),

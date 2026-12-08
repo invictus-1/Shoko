@@ -14,6 +14,7 @@ Free · No ads · No administrator needed
 - 🗄️ **Opens nearly everything:** zip, 7z, rar, tar, iso, cab, lzh and split archives.
 - 👀 **Look before you unpack.** Press Space to see a picture or text file inside an archive.
 - 🖱️ **Works like a folder.** Drop files in, drag them out, rename, delete, copy and paste.
+- 🗂️ **Already have some of the files?** Replace, skip or keep both, for all of them or file by file.
 
 | Browse an archive | Press Space to look inside |
 |:---:|:---:|

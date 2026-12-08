@@ -1,10 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
-use crate::{Error, Result};
+use crate::{Conflict, EntryInfo, Error, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+
+/// A file that is already there, and the one that would take its place.
+#[derive(Debug, Clone)]
+pub struct Clash {
+    /// Where it is, seen from the folder everything goes to.
+    pub name: String,
+    pub old: EntryInfo,
+    pub new: EntryInfo,
+}
+
+#[derive(Debug, Default)]
+enum Question {
+    #[default]
+    None,
+    Asked(Arc<Vec<Clash>>),
+    Answered(Vec<Conflict>),
+}
 
 /// Shared between a running job and whoever is watching it. The UI polls the counters.
 #[derive(Debug, Default)]
@@ -16,6 +33,7 @@ pub struct Control {
     pub bytes_total: AtomicU64,
     pub files_done: AtomicU64,
     current: Mutex<String>,
+    question: Mutex<Question>,
 }
 
 impl Control {
@@ -31,6 +49,36 @@ impl Control {
     /// The file most recently started.
     pub fn current(&self) -> String {
         self.current.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+    /// What the job waits for (`Conflict::Ask`). The same list until it is answered.
+    pub fn question(&self) -> Option<Arc<Vec<Clash>>> {
+        match &*self.question.lock().unwrap_or_else(PoisonError::into_inner) {
+            Question::Asked(clashes) => Some(clashes.clone()),
+            _ => None,
+        }
+    }
+    /// One answer for each file, in the same order.
+    pub fn answer(&self, answers: Vec<Conflict>) {
+        *self.question.lock().unwrap_or_else(PoisonError::into_inner) = Question::Answered(answers);
+    }
+    /// Waits for the answers.
+    pub(crate) fn ask(&self, clashes: Vec<Clash>) -> Result<Vec<Conflict>> {
+        let slot = || self.question.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot() = Question::Asked(Arc::new(clashes));
+        loop {
+            if self.cancel.load(Relaxed) {
+                *slot() = Question::None;
+                return Err(Error::Cancelled);
+            }
+            let mut now = slot();
+            if let Question::Answered(answers) = &mut *now {
+                let answers = std::mem::take(answers);
+                *now = Question::None;
+                return Ok(answers);
+            }
+            drop(now);
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
     pub(crate) fn set_current(&self, name: &str) {
         // Only for display: skip it rather than make workers wait for each other.

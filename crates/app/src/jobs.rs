@@ -432,7 +432,8 @@ impl Job {
 /// Sends an archive to the Recycle Bin after a spotless result.
 fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> bool {
     // Skipped files are only in the archive.
-    if !report.problems.is_empty() || options.selection.is_some() || options.conflict == Conflict::Skip {
+    let skipped = report.skipped || options.conflict == Conflict::Skip;
+    if !report.problems.is_empty() || options.selection.is_some() || skipped {
         return false;
     }
     let binned = shoko_shell::recycle(&Format::all_parts(&Format::first_part(archive)));
@@ -477,7 +478,8 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                 let before = Format::all_parts(a).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
                 let change = format!("{} before, {} as 7z", size(before), size(r.bytes_out));
                 let notes = std::iter::once(change).chain(r.notes).collect();
-                Ok(Report { files: r.files, bytes: r.bytes_in, output: r.output, problems: r.problems, notes })
+                let (files, bytes) = (r.files, r.bytes_in);
+                Ok(Report { files, bytes, output: r.output, problems: r.problems, notes, ..Default::default() })
             });
             if outcome.title == FAILED {
                 outcome.title = "The archive was not converted".into();

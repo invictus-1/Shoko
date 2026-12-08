@@ -31,7 +31,7 @@ mod udf;
 mod zip;
 
 pub use checksum::{Checksums, checksums};
-pub use control::{Control, Limits};
+pub use control::{Clash, Control, Limits};
 pub use create::{CreateOptions, CreateReport, create_7z, create_fast, create_zip};
 pub use edit::{Change, convert, edit};
 pub use error::{Error, Result};

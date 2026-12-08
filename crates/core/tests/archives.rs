@@ -914,6 +914,75 @@ fn converts_to_parts_and_misses_nothing() {
     assert!(edit(&t.join("a.zip"), &rename, &direct(), &Control::default()).is_err());
 }
 
+/// Unpacks with `Conflict::Ask` and answers for each file by name.
+fn choose(
+    archive: &Path,
+    into: &Path,
+    options: &ExtractOptions,
+    pick: fn(&str) -> Conflict,
+) -> (Result<Report>, usize) {
+    let control = Control::default();
+    let options = ExtractOptions { conflict: Conflict::Ask, ..options.clone() };
+    std::thread::scope(|s| {
+        let job = s.spawn(|| extract(archive, into, &options, &control));
+        let mut asked = 0;
+        while !job.is_finished() {
+            if let Some(clashes) = control.question() {
+                asked = clashes.len();
+                control.answer(clashes.iter().map(|c| pick(&c.name)).collect());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        (job.join().unwrap(), asked)
+    })
+}
+
+#[test]
+fn each_file_can_be_chosen() {
+    let t = Temp::new();
+    fs::create_dir_all(t.join("in/docs/deep")).unwrap();
+    for name in ["a.txt", "b.txt", "deep/c.txt", "new.txt"] {
+        fs::write(t.join("in/docs").join(name), "new").unwrap();
+    }
+    create_zip(&t.join("docs.zip"), &[t.join("in/docs")], &Default::default(), &Control::default()).unwrap();
+    for options in [ExtractOptions::default(), direct()] {
+        let out = t.join(&format!("{:?}", options.destination));
+        fs::create_dir_all(out.join("docs/deep")).unwrap();
+        for name in ["a.txt", "b.txt", "deep/c.txt", "mine.txt"] {
+            fs::write(out.join("docs").join(name), "old").unwrap();
+        }
+        let pick = |name: &str| match name {
+            n if n.ends_with("a.txt") => Conflict::Skip,
+            n if n.ends_with("b.txt") => Conflict::Rename,
+            _ => Conflict::Overwrite,
+        };
+        let (report, asked) = choose(&t.join("docs.zip"), &out, &options, pick);
+        let report = report.unwrap();
+        assert_eq!((asked, report.files, report.skipped, report.problems.len()), (3, 3, true, 0));
+        let read = |name: &str| fs::read_to_string(out.join("docs").join(name)).unwrap();
+        assert_eq!(["a.txt", "b.txt", "b (2).txt", "deep/c.txt"].map(read), ["old", "old", "new", "new"]);
+        assert_eq!(["mine.txt", "new.txt"].map(read), ["old", "new"]);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "no leftovers");
+    }
+    // Cancelled at the question: nothing changed, nothing left behind.
+    let (out, control) = (t.join("Smart"), Control::default());
+    let options = ExtractOptions { conflict: Conflict::Ask, ..Default::default() };
+    std::thread::scope(|s| {
+        let job = s.spawn(|| extract(&t.join("docs.zip"), &out, &options, &control));
+        while control.question().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        control.cancel();
+        assert!(matches!(job.join().unwrap(), Err(Error::Cancelled)));
+    });
+    assert_eq!(
+        (fs::read_to_string(out.join("docs/a.txt")).unwrap().as_str(), fs::read_dir(&out).unwrap().count()),
+        ("old", 1)
+    );
+    // Nothing in the way, nothing to ask.
+    assert_eq!(choose(&t.join("docs.zip"), &t.join("fresh"), &direct(), |_| Conflict::Skip).1, 0);
+}
+
 #[test]
 fn own_folders_follow_the_conflict_rule() {
     let t = Temp::new();

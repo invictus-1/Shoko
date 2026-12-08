@@ -23,6 +23,9 @@ pub enum Conflict {
     Rename,
     Skip,
     Overwrite,
+    /// Unpack everything first, then ask about each file that is already there (`Control::question`).
+    /// Only for a program that answers.
+    Ask,
 }
 
 /// Part of an archive. Names are cleaned paths with forward slashes; a folder includes its contents.
@@ -58,6 +61,8 @@ pub struct Report {
     pub problems: Vec<String>,
     /// Harmless changes, such as a name Windows does not allow being adjusted.
     pub notes: Vec<String>,
+    /// Someone chose to leave some files in the archive.
+    pub skipped: bool,
 }
 
 /// Keeps one file in memory instead of writing it.
@@ -380,6 +385,7 @@ impl<'a> Output<'a> {
             output: PathBuf::new(),
             problems: self.problems.into_inner().unwrap_or_else(PoisonError::into_inner),
             notes: self.notes.into_inner().unwrap_or_else(PoisonError::into_inner),
+            skipped: false,
         }
     }
 }
