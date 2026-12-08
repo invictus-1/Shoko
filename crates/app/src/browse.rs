@@ -107,6 +107,10 @@ impl Drop for Loading {
 pub enum Act {
     Home,
     Settings,
+    PickArchive,
+    NewArchive,
+    /// The folder on disk, in File Explorer.
+    Explorer,
     Open(usize),
     /// A quick look.
     Preview(usize),
@@ -539,6 +543,8 @@ impl Browser {
         if active {
             self.keyboard(ui, search, page, &mut act);
         }
+        // Under everything else, so it only gets what nothing else takes.
+        self.empty_menu(&crate::app::empty_space(ui, full), &mut act);
 
         let top = Rect::from_min_size(full.min, vec2(full.width(), 64.0));
         shade(ui.painter(), top.with_max_y(top.max.y + 44.0), theme().raised, theme().bg);
@@ -558,6 +564,50 @@ impl Browser {
         }
         self.list(ui, full, list.shrink2(vec2(8.0, 0.0)), &mut act);
         act
+    }
+
+    /// Right-click on nothing: what can be done with the whole archive or folder.
+    fn empty_menu(&mut self, empty: &egui::Response, act: &mut Option<Act>) {
+        if empty.secondary_clicked() {
+            self.selected.clear();
+        }
+        empty.context_menu(|ui| {
+            let drives = self.on_disk && self.path.as_os_str().is_empty();
+            if self.on_disk {
+                menu_item(ui, "Open archive", "Ctrl+O", act, Act::PickArchive);
+                menu_item(ui, "New archive", "", act, Act::NewArchive);
+                if !drives {
+                    menu_item(ui, "Open in File Explorer", "", act, Act::Explorer);
+                }
+            } else {
+                menu_item(ui, "Extract all", "", act, Act::Extract(None));
+                menu_item(ui, "Test", "", act, Act::Test);
+                if !Format::is_7z(&self.path) {
+                    menu_item(ui, "Convert to 7z", "", act, Act::Convert);
+                }
+                menu_item(ui, "Info", "", act, Act::Info);
+                if self.editable {
+                    ui.separator();
+                    menu_item(ui, "Add files", "", act, Act::Add);
+                    menu_item(ui, "New folder", "Ctrl+Shift+N", act, Act::NewFolder);
+                }
+            }
+            ui.separator();
+            if !self.rows.is_empty() && ui.add(egui::Button::new("Select all").shortcut_text("Ctrl+A")).clicked() {
+                self.selected = self.rows.iter().copied().collect();
+                ui.close();
+            }
+            if !drives && ui.add(egui::Button::new("Up one folder").shortcut_text("Backspace")).clicked() {
+                self.up(act);
+                ui.close();
+            }
+            ui.separator();
+            if !self.on_disk {
+                menu_item(ui, "Open another archive", "Ctrl+O", act, Act::PickArchive);
+            }
+            menu_item(ui, "Home", "", act, Act::Home);
+            menu_item(ui, "Settings", "Ctrl+,", act, Act::Settings);
+        });
     }
 
     fn top_bar(&mut self, ui: &mut Ui, r: Rect, act: &mut Option<Act>) {
@@ -1029,6 +1079,15 @@ impl Browser {
             }
         }
         tops
+    }
+}
+
+/// A line in a right-click menu. `keys` does the same without the menu.
+pub fn menu_item<T>(ui: &mut Ui, label: &str, keys: &str, picked: &mut Option<T>, what: T) {
+    ui.set_min_width(170.0);
+    if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
+        *picked = Some(what);
+        ui.close();
     }
 }
 

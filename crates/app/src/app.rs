@@ -3,7 +3,7 @@
 
 //! The window: home screen, dialogs and the progress card.
 
-use crate::browse::{Act, Browser, Loading, TempDir};
+use crate::browse::{Act, Browser, Loading, TempDir, menu_item};
 use crate::jobs::{self, Job, Outcome, Pack, Stage, Task, count};
 use crate::preview::{Preview, Source, Wish};
 use crate::settings::{self, Settings};
@@ -737,6 +737,9 @@ impl App {
                 self.start(Task::Test { archives: browser.chosen(), options: Default::default() });
             }
             Act::Settings => self.page = true,
+            Act::PickArchive => self.pick_archive(ui, frame),
+            Act::NewArchive => self.dialog = Some(Dialog::create(&self.settings, vec![])),
+            Act::Explorer => jobs::open(&archive),
             Act::Home => {
                 self.browser = None;
                 self.recent = read_recent();
@@ -776,6 +779,25 @@ impl App {
         if time < SETTLED {
             ui.ctx().request_repaint();
         }
+        #[derive(Clone, Copy, PartialEq)]
+        enum Menu {
+            Open,
+            New,
+            Browse,
+            Clear,
+            Settings,
+        }
+        let mut menu = None;
+        empty_space(ui, full).context_menu(|ui| {
+            menu_item(ui, "Open archive", "Ctrl+O", &mut menu, Menu::Open);
+            menu_item(ui, "New archive", "", &mut menu, Menu::New);
+            menu_item(ui, "Browse folders", "", &mut menu, Menu::Browse);
+            ui.separator();
+            if !self.recent.is_empty() {
+                menu_item(ui, "Clear recent", "", &mut menu, Menu::Clear);
+            }
+            menu_item(ui, "Settings", "Ctrl+,", &mut menu, Menu::Settings);
+        });
         let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         let recent = self.recent.len().min(5).min(((full.height() - 400.0) / 36.0).max(0.0) as usize);
         let height = 300.0 + if recent > 0 { 50.0 + recent as f32 * 36.0 } else { 0.0 };
@@ -790,19 +812,24 @@ impl App {
         let about = "Archives open. Anything else gets packed into one.";
         centered(ui.painter(), pos2(x, top + 180.0), about, font(14.5), theme().muted, full.width() - 40.0);
         let button = |dx: f32| Rect::from_min_size(pos2(x + dx, top + 214.0), vec2(148.0, 42.0));
-        if button_at(ui, button(82.0), "Browse folders", Kind::Plain, true, 1.0) {
+        if button_at(ui, button(82.0), "Browse folders", Kind::Plain, true, 1.0) || menu == Some(Menu::Browse) {
             let downloads = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"));
             let start = downloads.filter(|d| d.is_dir()).unwrap_or_default();
             self.load(start, NameEncoding::Auto, None, ui.ctx());
         }
-        if button_at(ui, button(-230.0), "Open archive", Kind::Primary, true, 1.0) {
+        if button_at(ui, button(-230.0), "Open archive", Kind::Primary, true, 1.0) || menu == Some(Menu::Open) {
             self.pick_archive(ui, frame);
         }
-        if button_at(ui, button(-74.0), "New archive", Kind::Plain, true, 1.0) {
+        if button_at(ui, button(-74.0), "New archive", Kind::Plain, true, 1.0) || menu == Some(Menu::New) {
             self.dialog = Some(Dialog::create(&self.settings, vec![]));
         }
-        if gear_at(ui, pos2(full.right() - 34.0, full.top() + 32.0)) {
+        if gear_at(ui, pos2(full.right() - 34.0, full.top() + 32.0)) || menu == Some(Menu::Settings) {
             self.page = true;
+        }
+        if menu == Some(Menu::Clear) {
+            self.recent.clear();
+            write_recent(&[]);
+            return;
         }
         if recent == 0 {
             return;
@@ -1485,6 +1512,11 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
         }
     }
     close.then_some(Finish::Close)
+}
+
+/// The background of a page. Ask for it before drawing anything else, and it only gets the clicks nothing else takes.
+pub fn empty_space(ui: &Ui, full: Rect) -> egui::Response {
+    ui.interact(full, ui.scope_id().with("empty"), Sense::CLICK)
 }
 
 /// Cut, Copy and Paste on right-click. Hidden text can only be pasted over.

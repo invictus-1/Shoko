@@ -473,6 +473,7 @@ impl eframe::App for Setup {
             && let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(frame)
             && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
         {
+            win::leave_a_row_free(window.hwnd.get());
             win::round_corners(window.hwnd.get());
         }
         let now = self.now();

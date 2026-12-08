@@ -7,7 +7,7 @@
 #![allow(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile,
@@ -16,11 +16,13 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT,
-    SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, ShellLink,
+    DefSubclassProc, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW,
+    KF_FLAG_DEFAULT, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath, SetWindowSubclass,
+    ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW, WM_NCCALCSIZE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR};
 
@@ -97,6 +99,29 @@ pub fn animations() -> bool {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), none)
     };
     asked.is_err() || on != 0
+}
+
+/// AMD's OpenGL driver can show nothing at all in a window that is all content and no frame, so one row of
+/// pixels at the bottom counts as frame.
+pub fn leave_a_row_free(window: isize) {
+    let window = HWND(window as _);
+    // SAFETY: called on the window's own thread, and `leave_a_row` lives as long as the program.
+    unsafe {
+        let _ = SetWindowSubclass(window, Some(leave_a_row), 1, 0);
+        let same = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
+        let _ = SetWindowPos(window, None, 0, 0, 0, 0, same);
+    }
+}
+
+extern "system" fn leave_a_row(h: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    // SAFETY: with a true `w`, Windows passes a structure that starts with the window's RECT and may be written to.
+    unsafe {
+        if message == WM_NCCALCSIZE && w.0 != 0 {
+            (*(l.0 as *mut RECT)).bottom -= 1;
+            return LRESULT(0);
+        }
+        DefSubclassProc(h, message, w, l)
+    }
 }
 
 /// Windows 11's rounded corners and shadow, which a borderless window does not get by itself.
