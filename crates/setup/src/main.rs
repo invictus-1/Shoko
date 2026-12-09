@@ -17,7 +17,6 @@ mod install;
 mod items;
 mod win;
 
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -48,7 +47,7 @@ fn main() -> eframe::Result {
                 // A script waits for the answer, so this one has to stay and clean up after itself.
                 if let Ok(status) = command.arg("--quiet").status() {
                     // Still needed if it did not work.
-                    remove_self(installed_copy && status.success(), true);
+                    step_aside(installed_copy && status.success(), true);
                     std::process::exit(status.code().unwrap_or(1));
                 }
             } else if command.spawn().is_ok() {
@@ -62,7 +61,7 @@ fn main() -> eframe::Result {
             true => install::uninstall(&places, &Default::default()),
             false => install::install(&places, install::Options::current(&places), &Default::default()),
         };
-        remove_self(uninstall && from_temp, false);
+        step_aside(uninstall && from_temp, false);
         std::process::exit(i32::from(result.is_err()));
     }
 
@@ -86,7 +85,7 @@ fn main() -> eframe::Result {
     {
         without_window(uninstall, &blind, e);
     }
-    remove_self(uninstall && from_temp, false);
+    step_aside(uninstall && from_temp, false);
     result
 }
 
@@ -107,24 +106,13 @@ fn without_window(uninstall: bool, places: &install::Places, e: &eframe::Error) 
     MessageDialog::new().set_title("Shoko Setup").set_description(text).show();
 }
 
-/// Deletes this exe shortly after it closes, then its folder if that is empty by then.
-fn remove_self(on: bool, folder: bool) {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Some(mut exe) = std::env::current_exe().ok().filter(|_| on) else { return };
-    if folder {
-        // Someone may install again within those seconds, and that uninstaller has to stay.
-        let gone = exe.with_file_name(format!("uninstalled-{}.exe", std::process::id()));
-        if std::fs::rename(&exe, &gone).is_ok() {
-            exe = gone;
-        }
-    }
-    let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from).join("System32");
-    let ping = system.join("ping.exe");
-    let mut script = format!("/C {} 127.0.0.1 -n 3 > nul & del /f /q \"{}\"", ping.display(), exe.display());
+/// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'
+/// folder for temporary files, where Seikatsu or Windows' own cleaning takes it, and its folder goes
+/// if `folder` and it's empty.
+fn step_aside(on: bool, folder: bool) {
+    let Some(exe) = std::env::current_exe().ok().filter(|_| on) else { return };
+    let _ = std::fs::rename(&exe, std::env::temp_dir().join(format!("shoko-uninstalled-{}.tmp", std::process::id())));
     if let Some(dir) = exe.parent().filter(|_| folder) {
-        script += &format!(" & rmdir \"{}\"", dir.display());
+        let _ = std::fs::remove_dir(dir);
     }
-    let temp = std::env::temp_dir();
-    let _ =
-        Command::new(system.join("cmd.exe")).raw_arg(script).current_dir(temp).creation_flags(CREATE_NO_WINDOW).spawn();
 }
