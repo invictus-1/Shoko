@@ -531,6 +531,103 @@ pub fn gear_at(ui: &mut Ui, center: Pos2) -> bool {
     r.clicked()
 }
 
+/// Small drawings for what people do with files every day.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Bin,
+    /// Out of the archive, so it can't be mistaken for the bin.
+    TakeOut,
+    Pencil,
+    NewFolder,
+    Refresh,
+    Copy,
+    Info,
+    Outside,
+}
+
+impl Icon {
+    /// Drawn around `c`, about 16 points wide.
+    pub fn paint(self, p: &Painter, c: Pos2, color: Color32) {
+        let stroke = Stroke::new(1.5, color);
+        let at = |x: f32, y: f32| c + vec2(x, y);
+        let path = |points: &[(f32, f32)]| {
+            p.line(points.iter().map(|&(x, y)| at(x, y)).collect(), stroke);
+        };
+        let round = |from: f32, to: f32, r: f32| {
+            let turn = |i: i32| c + egui::Vec2::angled((from + (to - from) * i as f32 / 20.0).to_radians()) * r;
+            p.line((0..=20).map(turn).collect(), stroke);
+        };
+        match self {
+            Icon::Bin => {
+                path(&[(-7.0, -4.5), (7.0, -4.5)]);
+                path(&[(-2.5, -4.5), (-2.5, -7.0), (2.5, -7.0), (2.5, -4.5)]);
+                path(&[(-5.2, -4.5), (-4.4, 7.0), (4.4, 7.0), (5.2, -4.5)]);
+                path(&[(-1.6, -1.5), (-1.6, 4.0)]);
+                path(&[(1.6, -1.5), (1.6, 4.0)]);
+            }
+            Icon::TakeOut => {
+                path(&[(-0.5, 7.0), (-5.5, 7.0), (-5.5, -7.0), (1.0, -7.0), (4.5, -3.5), (4.5, 0.5)]);
+                path(&[(1.0, -7.0), (1.0, -3.5), (4.5, -3.5)]);
+                path(&[(1.5, 4.5), (7.5, 4.5)]);
+            }
+            Icon::Pencil => {
+                path(&[(-6.5, 6.5), (-5.5, 2.5), (3.5, -6.5), (6.5, -3.5), (-2.5, 5.5), (-6.5, 6.5)]);
+                path(&[(1.3, -4.3), (4.3, -1.3)]);
+            }
+            Icon::NewFolder => {
+                path(&[(0.5, 5.5), (-7.5, 5.5), (-7.5, -5.5), (-2.5, -5.5), (-0.5, -3.5), (6.5, -3.5), (6.5, -0.5)]);
+                path(&[(5.0, 2.0), (5.0, 8.0)]);
+                path(&[(2.0, 5.0), (8.0, 5.0)]);
+            }
+            Icon::Refresh => {
+                round(-30.0, -330.0, 6.2);
+                path(&[(6.6, -7.0), (6.2, -2.8), (2.0, -3.2)]);
+            }
+            Icon::Copy => {
+                let sheet = |x, y| Rect::from_min_size(at(x, y), vec2(9.0, 10.5));
+                p.rect_stroke(sheet(-2.5, -3.5), 2.0, stroke, StrokeKind::Middle);
+                path(&[(-4.8, 3.5), (-6.5, 3.5), (-6.5, -7.0), (2.5, -7.0), (2.5, -5.6)]);
+            }
+            Icon::Info => {
+                p.circle_stroke(c, 7.0, stroke);
+                path(&[(0.0, -0.8), (0.0, 3.6)]);
+                p.circle_filled(at(0.0, -3.4), 1.1, color);
+            }
+            Icon::Outside => {
+                path(&[(-0.5, -5.5), (-6.5, -5.5), (-6.5, 6.5), (5.5, 6.5), (5.5, 0.5)]);
+                path(&[(-0.5, 0.5), (6.5, -6.5)]);
+                path(&[(2.2, -6.5), (6.5, -6.5), (6.5, -2.2)]);
+            }
+        }
+    }
+}
+
+/// A button with a drawing. `label` stands beside it, or shows up as a hint when `words` is off.
+pub fn tool_at(ui: &mut Ui, rect: Rect, icon: Icon, label: &str, words: bool) -> bool {
+    let mut r = ui.interact(rect, ui.scope_id().with(("tool", label)), Sense::click());
+    if !words {
+        r = r.on_hover_text(label);
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered() || r.has_focus(), 0.1);
+    let shape = if r.is_pointer_button_down_on() { rect.shrink(1.0) } else { rect };
+    let (p, color) = (ui.painter(), mix(theme().muted, theme().ink, hover));
+    p.rect_filled(shape, 9.0, alpha(theme().raised, hover));
+    if words {
+        let galley = p.layout_no_wrap(label.to_owned(), bold(14.0), color);
+        let left = shape.center().x - (galley.size().x + 24.0) / 2.0;
+        icon.paint(p, pos2(left + 8.0, shape.center().y), color);
+        p.galley(pos2(left + 24.0, shape.center().y - galley.size().y / 2.0), galley, color);
+    } else {
+        icon.paint(p, shape.center(), color);
+    }
+    focus_ring(ui, &r, shape, 9.0);
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r.clicked()
+}
+
 /// Enter was pressed and no text field or button wants it.
 pub fn enter(ui: &Ui) -> bool {
     ui.input(|i| i.key_pressed(Key::Enter)) && ui.memory(|m| m.focused().is_none())

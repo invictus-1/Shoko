@@ -428,9 +428,16 @@ impl App {
         }));
     }
 
-    fn named(&mut self, d: &NameDialog) {
+    fn named(&mut self, d: &NameDialog, ctx: &egui::Context) {
         let Some(b) = &self.browser else { return };
         let name = d.text.trim().to_owned();
+        if b.on_disk {
+            let (folder, old) = (b.path.clone(), d.old.clone());
+            return match jobs::name_on_disk(&folder, old.as_deref(), &name) {
+                Ok(()) => self.load_at(folder, name, None, ctx),
+                Err(text) => self.say(text),
+            };
+        }
         let (change, done) = match &d.old {
             None => {
                 let done = format!("Made the folder {name}");
@@ -524,8 +531,33 @@ impl App {
         self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Add", task, other })));
     }
 
+    /// To the Recycle Bin. One file goes right away, since it can be put back. More than that could be a
+    /// slip of the hand, so Shoko asks.
+    fn throw_away(&mut self) {
+        let Some(b) = &self.browser else { return };
+        let files = b.chosen();
+        let folder = b.selected.iter().any(|&i| b.tree.nodes[i].is_dir);
+        let task = Task::Bin { files: files.clone(), open: false };
+        let what = match &files[..] {
+            [] => return,
+            [_] if !folder => return self.start(task),
+            [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            all => count(all.len() as u64, "item"),
+        };
+        let title = format!("Delete {what}?");
+        let text = match &files[..] {
+            [_] => "The folder and everything in it goes to the Recycle Bin.",
+            _ => "They go to the Recycle Bin.",
+        };
+        let text = text.to_owned();
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task, other: None })));
+    }
+
     fn ask_delete(&mut self) {
         let Some(b) = &self.browser else { return };
+        if b.on_disk {
+            return self.throw_away();
+        }
         let remove = b.take().names;
         let what = match remove.iter().next() {
             Some(one) if remove.len() == 1 => one.rsplit('/').next().unwrap_or(one).to_owned(),
@@ -730,6 +762,18 @@ impl App {
                 }
             }
             Act::Delete => self.ask_delete(),
+            Act::DeleteArchive => {
+                if browser.deletable() {
+                    let files = Format::all_parts(&Format::first_part(&archive));
+                    self.start(Task::Bin { files, open: true });
+                }
+            }
+            Act::Refresh => self.load(archive, NameEncoding::Auto, None, ui.ctx()),
+            Act::Show => {
+                if let [one] = &browser.chosen()[..] {
+                    jobs::reveal(one);
+                }
+            }
             Act::Info => self.info(),
             Act::Compress => self.dialog = Some(Dialog::create(&self.settings, browser.chosen())),
             Act::Extract(_) if browser.on_disk => match &jobs::whole(&browser.chosen())[..] {
@@ -963,6 +1007,18 @@ impl App {
                         }
                     }
                 }
+                Task::Bin { open, .. } => {
+                    let (open, path) = (*open, self.browser.as_ref().map(|b| b.path.clone()));
+                    match path {
+                        Some(path) if !open => self.load(path, NameEncoding::Auto, None, ui.ctx()),
+                        Some(path) if !path.exists() => self.leave(1, ui.ctx()),
+                        _ => {}
+                    }
+                    if outcome.problems.is_empty() {
+                        self.say(outcome.title);
+                        return self.close_job(ui);
+                    }
+                }
                 // The open archive may be in the Recycle Bin now.
                 Task::Extract { .. } => {
                     let gone = |b: &&Browser| !b.on_disk && b.outer.is_none() && !b.path.exists();
@@ -1068,7 +1124,7 @@ impl App {
             Some(Answer::Go(task)) => self.start(*task),
             Some(Answer::Name) => {
                 if let Dialog::Name(d) = &dialog {
-                    self.named(d);
+                    self.named(d, ui.ctx());
                 }
             }
             Some(Answer::Other(Other::Open(path))) => self.load(path, NameEncoding::Auto, None, ui.ctx()),
@@ -1138,6 +1194,9 @@ impl eframe::App for App {
             self.loading = None;
             match result {
                 Ok(mut browser) => {
+                    if let Some(old) = &self.browser {
+                        browser.look_like(old);
+                    }
                     letters(ui.ctx(), browser.tree.nodes.iter().map(|n| n.name.as_str()));
                     if !browser.on_disk && self.settings.recent && !path.starts_with(peek_dir()) {
                         remember(&path);

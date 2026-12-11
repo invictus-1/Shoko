@@ -128,11 +128,17 @@ pub enum Act {
     },
     Add,
     Delete,
+    /// The open archive itself, to the Recycle Bin.
+    DeleteArchive,
     Rename,
     NewFolder,
     Convert,
     Info,
     Compress,
+    /// Read the folder on disk again.
+    Refresh,
+    /// The selected file, in File Explorer.
+    Show,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +152,48 @@ enum Pick {
     Test,
     Rename,
     Delete,
+    Show,
     Info,
+}
+
+/// A button along the top.
+struct Button {
+    label: &'static str,
+    width: f32,
+    look: Look,
+    /// In a narrow window the highest goes first.
+    rank: u8,
+    press: Press,
+}
+
+enum Look {
+    Words(Kind),
+    Icon(Icon),
+    Both(Icon),
+}
+
+/// The buttons there is room for. The rest is still in the right-click menu.
+fn fitting(mut buttons: Vec<Button>, room: f32) -> Vec<Button> {
+    while buttons.iter().map(|b| b.width + 4.0).sum::<f32>() > room {
+        let Some(last) = (0..buttons.len()).max_by_key(|&i| buttons[i].rank) else { break };
+        buttons.remove(last);
+    }
+    buttons
+}
+
+/// What a button along the top does.
+#[derive(Clone, Copy)]
+enum Press {
+    Pick(Pick),
+    ExtractAll,
+    Test,
+    Info,
+    Add,
+    NewFolder,
+    Convert,
+    DeleteArchive,
+    Refresh,
+    Explorer,
 }
 
 pub struct Browser {
@@ -256,9 +303,32 @@ impl Browser {
         }
     }
 
+    /// A real folder, not the list of drives.
+    fn real_folder(&self) -> bool {
+        self.on_disk && !self.path.as_os_str().is_empty()
+    }
+
+    /// Files here can be renamed and deleted, and folders made.
+    fn changeable(&self) -> bool {
+        self.editable || self.real_folder()
+    }
+
+    /// The archive on screen is a file on disk, not a copy out of another archive.
+    pub fn deletable(&self) -> bool {
+        !self.on_disk && self.outer.is_none()
+    }
+
+    /// The same folder read again keeps its order and search.
+    pub fn look_like(&mut self, old: &Browser) {
+        if self.on_disk && old.on_disk && self.path == old.path {
+            (self.sort, self.reverse, self.search) = (old.sort, old.reverse, old.search.clone());
+            self.stale = true;
+        }
+    }
+
     /// The one selected thing, if it can be renamed.
     pub fn renamable(&self) -> Option<usize> {
-        let one = self.selected.iter().next().filter(|_| self.editable && self.selected.len() == 1);
+        let one = self.selected.iter().next().filter(|_| self.changeable() && self.selected.len() == 1);
         one.copied().filter(|&i| !self.tree.nodes[i].blocked)
     }
 
@@ -278,10 +348,13 @@ impl Browser {
         if !self.on_disk {
             return self.go(id);
         }
-        self.rows = self.tree.rows(0, "", self.sort, self.reverse);
+        self.rows = self.tree.rows(0, &self.search, self.sort, self.reverse);
         self.stale = false;
-        self.select(self.rows.iter().position(|&r| r == id).unwrap_or(0), false, false);
-        self.reveal = true;
+        // A search may not find the new name of a file.
+        if let Some(row) = self.rows.iter().position(|&r| r == id) {
+            self.select(row, false, false);
+            self.reveal = true;
+        }
     }
 
     /// The selected files on disk.
@@ -324,15 +397,18 @@ impl Browser {
                 picks.push(("Convert to 7z", Pick::Convert));
             }
         }
-        if self.on_disk && !self.path.as_os_str().is_empty() {
+        if self.real_folder() {
             picks.push(("Compress", Pick::Compress));
         }
         picks.push(("Copy", Pick::Copy));
         if self.renamable().is_some() {
             picks.push(("Rename", Pick::Rename));
         }
-        if self.editable {
+        if self.changeable() {
             picks.push(("Delete", Pick::Delete));
+        }
+        if self.real_folder() && self.selected.len() == 1 {
+            picks.push(("Show in File Explorer", Pick::Show));
         }
         if self.selected.len() == 1 {
             picks.push(("Info", Pick::Info));
@@ -359,6 +435,7 @@ impl Browser {
             Pick::Compress => Act::Compress,
             Pick::Test => Act::Test,
             Pick::Delete => Act::Delete,
+            Pick::Show => Act::Show,
             Pick::Info => Act::Info,
         });
     }
@@ -448,6 +525,7 @@ impl Browser {
                 Key::E,
                 Key::N,
                 Key::F2,
+                Key::F5,
                 Key::Space,
                 Key::Delete,
             ];
@@ -490,7 +568,11 @@ impl Browser {
                     return;
                 }
                 Key::Backspace if !typing => return self.up(act),
-                Key::Delete if !typing && self.editable && !self.selected.is_empty() => {
+                Key::F5 if self.on_disk => {
+                    *act = Some(Act::Refresh);
+                    return;
+                }
+                Key::Delete if !typing && self.changeable() && !self.selected.is_empty() => {
                     *act = Some(Act::Delete);
                     return;
                 }
@@ -502,7 +584,7 @@ impl Browser {
                     *act = Some(Act::Rename);
                     return;
                 }
-                Key::N if ctrl && shift && self.editable => {
+                Key::N if ctrl && shift && self.changeable() => {
                     *act = Some(Act::NewFolder);
                     return;
                 }
@@ -576,9 +658,12 @@ impl Browser {
             if self.on_disk {
                 menu_item(ui, "Open archive", "Ctrl+O", act, Act::PickArchive);
                 menu_item(ui, "New archive", "", act, Act::NewArchive);
+                ui.separator();
                 if !drives {
+                    menu_item(ui, "New folder", "Ctrl+Shift+N", act, Act::NewFolder);
                     menu_item(ui, "Open in File Explorer", "", act, Act::Explorer);
                 }
+                menu_item(ui, "Refresh", "F5", act, Act::Refresh);
             } else {
                 menu_item(ui, "Extract all", "", act, Act::Extract(None));
                 menu_item(ui, "Test", "", act, Act::Test);
@@ -590,6 +675,10 @@ impl Browser {
                     ui.separator();
                     menu_item(ui, "Add files", "", act, Act::Add);
                     menu_item(ui, "New folder", "Ctrl+Shift+N", act, Act::NewFolder);
+                }
+                if self.deletable() {
+                    ui.separator();
+                    menu_item(ui, "Delete this archive", "", act, Act::DeleteArchive);
                 }
             }
             ui.separator();
@@ -623,66 +712,33 @@ impl Browser {
         if gear_at(ui, pos2(r.right() - 34.0, r.center().y)) {
             *act = Some(Act::Settings);
         }
+        let buttons = fitting(self.buttons(), r.right() - 60.0 - x - 130.0);
         let mut right = r.right() - 60.0;
-        // Whatever does not fit is still in the right-click menu.
-        let mut button = |ui: &mut Ui, label: &str, width: f32, kind| {
-            if right - width < x + 130.0 {
-                return false;
-            }
-            let rect = Rect::from_min_size(pos2(right - width, r.center().y - 18.0), vec2(width, 36.0));
-            right -= width + 4.0;
-            button_at(ui, rect, label, kind, true, 1.0)
-        };
-        let some = !self.selected.is_empty();
-        let picks = self.picks();
-        let mut pick = None;
-        if !self.on_disk {
-            if button(ui, "Extract all", 112.0, if some { Kind::Plain } else { Kind::Primary }) {
-                *act = Some(Act::Extract(None));
-            }
-            if some && button(ui, "Extract selected", 148.0, Kind::Primary) {
-                pick = Some(Pick::Extract);
-            }
-            if button(ui, "Test", 60.0, Kind::Quiet) {
-                *act = Some(Act::Test);
-            }
-            if button(ui, "Info", 58.0, Kind::Quiet) {
-                *act = Some(Act::Info);
-            }
-            if self.editable && button(ui, "Add", 56.0, Kind::Quiet) {
-                *act = Some(Act::Add);
-            }
-            if self.editable && !some && button(ui, "New folder", 98.0, Kind::Quiet) {
-                *act = Some(Act::NewFolder);
-            }
-            if !Format::is_7z(&self.path) && !some && button(ui, "Convert to 7z", 118.0, Kind::Quiet) {
-                *act = Some(Act::Convert);
-            }
-            for (label, width, p) in [("Delete", 72.0, Pick::Delete), ("Copy", 62.0, Pick::Copy)] {
-                if some && picks.iter().any(|q| q.1 == p) && button(ui, label, width, Kind::Quiet) {
-                    pick = Some(p);
-                }
-            }
-        } else if some {
-            let mut kind = Kind::Primary;
-            for (label, width, p) in [
-                ("Extract", 92.0, Pick::Extract),
-                ("Compress", 106.0, Pick::Compress),
-                ("Test", 60.0, Pick::Test),
-                ("Info", 58.0, Pick::Info),
-                ("Copy", 62.0, Pick::Copy),
-            ] {
-                if !picks.iter().any(|q| q.1 == p) {
-                    continue;
-                }
-                if button(ui, label, width, kind) {
-                    pick = Some(p);
-                }
-                kind = Kind::Quiet;
+        let mut press = None;
+        for b in buttons.iter().rev() {
+            let rect = Rect::from_min_size(pos2(right - b.width, r.center().y - 18.0), vec2(b.width, 36.0));
+            right -= b.width + 4.0;
+            let hit = match b.look {
+                Look::Words(kind) => button_at(ui, rect, b.label, kind, true, 1.0),
+                Look::Icon(icon) => tool_at(ui, rect, icon, b.label, false),
+                Look::Both(icon) => tool_at(ui, rect, icon, b.label, true),
+            };
+            if hit {
+                press = Some(b.press);
             }
         }
-        if let Some(pick) = pick {
-            self.run(pick, act);
+        match press {
+            None => {}
+            Some(Press::Pick(pick)) => self.run(pick, act),
+            Some(Press::ExtractAll) => *act = Some(Act::Extract(None)),
+            Some(Press::Test) => *act = Some(Act::Test),
+            Some(Press::Info) => *act = Some(Act::Info),
+            Some(Press::Add) => *act = Some(Act::Add),
+            Some(Press::NewFolder) => *act = Some(Act::NewFolder),
+            Some(Press::Convert) => *act = Some(Act::Convert),
+            Some(Press::DeleteArchive) => *act = Some(Act::DeleteArchive),
+            Some(Press::Refresh) => *act = Some(Act::Refresh),
+            Some(Press::Explorer) => *act = Some(Act::Explorer),
         }
         line(ui.painter(), pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), theme().ink, right - x - 12.0);
         let root = &self.tree.nodes[0];
@@ -691,6 +747,76 @@ impl Browser {
             false => format!("{}  ·  {}  ·  {}", self.format, count(root.files, "file"), size(root.size)),
         };
         line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), theme().muted, right - x - 12.0);
+    }
+
+    /// The buttons along the top, left to right: words for what Shoko does with archives, drawings for
+    /// what every file manager has.
+    fn buttons(&self) -> Vec<Button> {
+        let some = !self.selected.is_empty();
+        let picks = self.picks();
+        let can = |p: Pick| some && picks.iter().any(|q| q.1 == p);
+        let words = |label, width, kind, rank, press| Button { label, width, look: Look::Words(kind), rank, press };
+        let icon = |label, icon, rank, press| Button { label, width: 36.0, look: Look::Icon(icon), rank, press };
+        let mut all = Vec::new();
+        let delete = match self.on_disk {
+            true => ("Delete (Del)", Icon::Bin, 2, Pick::Delete),
+            false => ("Remove from the archive (Del)", Icon::TakeOut, 2, Pick::Delete),
+        };
+        for (label, i, rank, p) in [
+            ("Info", Icon::Info, 8, Pick::Info),
+            ("Copy (Ctrl+C)", Icon::Copy, 5, Pick::Copy),
+            ("Rename (F2)", Icon::Pencil, 4, Pick::Rename),
+            delete,
+        ] {
+            if can(p) {
+                all.push(icon(label, i, rank, Press::Pick(p)));
+            }
+        }
+        if !some && !self.on_disk {
+            all.push(icon("Info", Icon::Info, 8, Press::Info));
+        }
+        if !some && self.changeable() {
+            all.push(icon("New folder (Ctrl+Shift+N)", Icon::NewFolder, 6, Press::NewFolder));
+        }
+        if self.on_disk {
+            if !some && self.real_folder() {
+                all.push(icon("Open in File Explorer", Icon::Outside, 7, Press::Explorer));
+            }
+            all.push(icon("Refresh (F5)", Icon::Refresh, 9, Press::Refresh));
+            // The first of these is what people most likely want.
+            let wanted = [
+                ("Extract", 92.0, 0, Pick::Extract),
+                ("Compress", 106.0, 1, Pick::Compress),
+                ("Test", 60.0, 3, Pick::Test),
+            ];
+            let mut kind = Kind::Primary;
+            let mut main = Vec::new();
+            for (label, width, rank, p) in wanted {
+                if can(p) {
+                    main.push(words(label, width, kind, rank, Press::Pick(p)));
+                    kind = Kind::Quiet;
+                }
+            }
+            main.reverse();
+            all.append(&mut main);
+            return all;
+        }
+        if self.deletable() {
+            let look = Look::Both(Icon::Bin);
+            all.push(Button { label: "Delete archive", width: 142.0, look, rank: 3, press: Press::DeleteArchive });
+        }
+        if !Format::is_7z(&self.path) && !some {
+            all.push(words("Convert to 7z", 118.0, Kind::Quiet, 10, Press::Convert));
+        }
+        if self.editable {
+            all.push(words("Add", 56.0, Kind::Quiet, 5, Press::Add));
+        }
+        all.push(words("Test", 60.0, Kind::Quiet, 7, Press::Test));
+        if some {
+            all.push(words("Extract selected", 148.0, Kind::Primary, 1, Press::Pick(Pick::Extract)));
+        }
+        all.push(words("Extract all", 112.0, if some { Kind::Plain } else { Kind::Primary }, 0, Press::ExtractAll));
+        all
     }
 
     fn path_bar(&mut self, ui: &mut Ui, r: Rect, search: egui::Id, act: &mut Option<Act>) {
@@ -1025,7 +1151,7 @@ impl Browser {
                         click = (!chosen).then_some(row);
                     }
                     hit.context_menu(|ui| {
-                        ui.set_min_width(130.0);
+                        ui.set_min_width(170.0);
                         for &(label, p) in &picks {
                             if ui.button(label).clicked() {
                                 pick = Some(p);
@@ -1086,6 +1212,19 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In the narrowest window, a selected zip can still be unpacked and deleted.
+    #[test]
+    fn delete_fits_in_a_narrow_window() {
+        let entry =
+            EntryInfo { name: "a.zip".into(), size: 1, packed: None, modified: None, is_dir: false, encrypted: false };
+        let mut b = Browser::folder(PathBuf::from("C:\\Downloads"), Tree::new(&[entry]));
+        b.selected = HashSet::from([1]);
+        let labels: Vec<_> = fitting(b.buttons(), 560.0 - 60.0 - 64.0 - 130.0).iter().map(|b| b.label).collect();
+        assert!(labels.contains(&"Extract") && labels.contains(&"Delete (Del)"), "{labels:?}");
+        b.path = PathBuf::new();
+        assert!(!b.picks().iter().any(|p| p.0 == "Delete" || p.0 == "Rename"), "never a drive");
+    }
 
     /// A zip with `../evil` in it: dragging everything out must not touch that name.
     #[test]

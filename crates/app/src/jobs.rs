@@ -93,6 +93,12 @@ pub enum Task {
         /// What to say when it worked.
         done: String,
     },
+    /// Move files on disk to the Recycle Bin.
+    Bin {
+        files: Vec<PathBuf>,
+        /// It is the archive on screen, with all its parts.
+        open: bool,
+    },
 }
 
 impl Task {
@@ -134,7 +140,7 @@ impl Task {
             | Task::Peek { options, .. }
             | Task::Take { options, .. }
             | Task::Edit { options, .. } => Some(options),
-            Task::Create { .. } => None,
+            Task::Create { .. } | Task::Bin { .. } => None,
         }
     }
 }
@@ -384,6 +390,10 @@ impl Job {
             }
             Task::Convert { archives, .. } => format!("Converting {} to 7z", name(&archives[0])),
             Task::Edit { archive, .. } => format!("Changing {}", name(archive)),
+            Task::Bin { files, .. } => match &files[..] {
+                [one] => format!("Deleting {}", name(one)),
+                all => format!("Deleting {} items", all.len()),
+            },
         }
     }
 
@@ -443,9 +453,47 @@ fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> 
     binned
 }
 
+/// Makes the folder `name` in `folder`, or gives `old` that name. Never replaces anything.
+pub fn name_on_disk(folder: &Path, old: Option<&str>, name: &str) -> std::result::Result<(), String> {
+    let to = folder.join(name);
+    let explain = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => "Windows does not allow that here, or the file is open".to_owned(),
+        std::io::ErrorKind::AlreadyExists => format!("{name} is there already"),
+        std::io::ErrorKind::NotFound => "It is not there any more. F5 reads the folder again".to_owned(),
+        _ => e.to_string(),
+    };
+    let Some(old) = old else { return std::fs::create_dir(&to).map_err(explain) };
+    // Only upper and lower case may differ, which is the same file. Windows would replace any other.
+    if old.to_lowercase() != name.to_lowercase() && to.symlink_metadata().is_ok() {
+        return Err(format!("{name} is there already"));
+    }
+    if old == name { Ok(()) } else { std::fs::rename(folder.join(old), to).map_err(explain) }
+}
+
+/// Moves files to the Recycle Bin. What it does not take stays where it is.
+fn throw_away(files: &[PathBuf]) -> Outcome {
+    let there = |f: &&PathBuf| f.symlink_metadata().is_ok();
+    let before: Vec<PathBuf> = files.iter().filter(there).cloned().collect();
+    if before.is_empty() {
+        return Outcome { title: "Already gone".into(), ..Default::default() };
+    }
+    shoko_shell::recycle(&before);
+    let left: Vec<&PathBuf> = before.iter().filter(there).collect();
+    if left.is_empty() {
+        let title = match &before[..] {
+            [one] => format!("{} is in the Recycle Bin", named_only(one)),
+            all => format!("{} are in the Recycle Bin", count(all.len() as u64, "item")),
+        };
+        return Outcome { title, ..Default::default() };
+    }
+    let why = "still there. It may be open in another program, or the Recycle Bin can't take it";
+    Outcome { title: FAILED.into(), problems: left.into_iter().map(|f| named(f, why)).collect(), ..Default::default() }
+}
+
 fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
     let started = Instant::now();
     match task {
+        Task::Bin { files, .. } => throw_away(&files),
         Task::ExtractHere { archives, mut options, bin } => {
             // Several archives in one folder would end up as one big mess.
             if archives.len() > 1 {
@@ -707,4 +755,49 @@ pub fn count(n: u64, what: &str) -> String {
         text.push(c);
     }
     format!("{text} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder for one test, gone afterwards.
+    fn scratch(name: &str) -> crate::browse::TempDir {
+        let dir = std::env::temp_dir().join(format!("shoko-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::browse::TempDir(dir)
+    }
+
+    #[test]
+    fn a_new_name_never_replaces_a_file() {
+        let dir = scratch("names");
+        let at = |n: &str| dir.0.join(n);
+        std::fs::write(at("one.txt"), "1").unwrap();
+        std::fs::write(at("two.txt"), "2").unwrap();
+        assert!(name_on_disk(&dir.0, Some("one.txt"), "two.txt").is_err());
+        assert!(name_on_disk(&dir.0, Some("one.txt"), "TWO.txt").is_err());
+        assert!(name_on_disk(&dir.0, None, "two.txt").is_err());
+        assert!(name_on_disk(&dir.0, Some("gone.txt"), "new.txt").is_err());
+        assert_eq!(std::fs::read(at("two.txt")).unwrap(), b"2");
+        name_on_disk(&dir.0, Some("one.txt"), "One.txt").unwrap();
+        name_on_disk(&dir.0, Some("One.txt"), "three.txt").unwrap();
+        assert_eq!(std::fs::read(at("three.txt")).unwrap(), b"1");
+        name_on_disk(&dir.0, None, "Folder").unwrap();
+        assert!(at("Folder").is_dir());
+    }
+
+    /// Nothing reaches the bin here: another program has the file open.
+    #[test]
+    #[cfg(windows)]
+    fn a_file_in_use_stays() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("in-use");
+        let file = dir.0.join("in use.txt");
+        std::fs::write(&file, "1").unwrap();
+        let open = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+        let outcome = throw_away(std::slice::from_ref(&file));
+        drop(open);
+        assert!(file.exists() && outcome.problems.len() == 1);
+        assert!(throw_away(&[dir.0.join("never there.txt")]).problems.is_empty());
+    }
 }
