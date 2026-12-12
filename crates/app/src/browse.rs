@@ -1324,6 +1324,45 @@ impl Browser {
     }
 }
 
+/// A line in a right-click menu. `keys` does the same without the menu.
+pub fn menu_item<T>(ui: &mut Ui, label: &str, keys: &str, picked: &mut Option<T>, what: T) {
+    ui.set_min_width(170.0);
+    if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
+        *picked = Some(what);
+        ui.close();
+    }
+}
+
+fn background(p: &Painter, rect: Rect, chosen: bool, hover: bool, focus: bool) {
+    let rect = rect.shrink2(vec2(0.0, 1.0));
+    if chosen || hover {
+        p.rect_filled(rect, 7.0, if chosen { theme().accent_soft } else { theme().surface });
+    }
+    if focus {
+        p.rect_stroke(rect, 7.0, Stroke::new(1.0, theme().accent_ink), StrokeKind::Inside);
+    }
+}
+
+fn chevron(p: &Painter, c: egui::Pos2, open: bool) {
+    let turn = |x: f32, y: f32| if open { c + vec2(-y, x) } else { c + vec2(x, y) };
+    p.line(vec![turn(-1.5, -3.5), turn(2.0, 0.0), turn(-1.5, 3.5)], Stroke::new(1.4, theme().muted));
+}
+
+fn folder_icon(p: &Painter, c: egui::Pos2, s: f32) {
+    let color = mix(theme().paper, theme().chest, if theme().dark { 0.28 } else { 0.6 });
+    p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -6.5) * s, vec2(7.5, 4.0) * s), 1.5, mix(color, theme().bg, 0.25));
+    p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -4.5) * s, vec2(16.0, 11.0) * s), 2.0, color);
+}
+
+fn file_icon(p: &Painter, c: egui::Pos2) {
+    let page = Rect::from_center_size(c, vec2(12.0, 16.0));
+    p.rect_filled(page, 2.0, mix(theme().bg, theme().paper, 0.2));
+    p.rect_stroke(page, 2.0, Stroke::new(1.0, theme().faint), StrokeKind::Inside);
+    for y in [-2.5, 0.5, 3.5] {
+        p.hline(c.x - 3.0..=c.x + 3.0, c.y + y, Stroke::new(1.0, theme().muted));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1572,44 +1611,5 @@ mod tests {
         assert_eq!(h.selected(), [0, 1, 2, 3], "all the way up, past where it began");
         h.button(pos2(BESIDE, -300.0), false);
         assert_eq!(h.selected(), [0, 1, 2, 3]);
-    }
-}
-
-/// A line in a right-click menu. `keys` does the same without the menu.
-pub fn menu_item<T>(ui: &mut Ui, label: &str, keys: &str, picked: &mut Option<T>, what: T) {
-    ui.set_min_width(170.0);
-    if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
-        *picked = Some(what);
-        ui.close();
-    }
-}
-
-fn background(p: &Painter, rect: Rect, chosen: bool, hover: bool, focus: bool) {
-    let rect = rect.shrink2(vec2(0.0, 1.0));
-    if chosen || hover {
-        p.rect_filled(rect, 7.0, if chosen { theme().accent_soft } else { theme().surface });
-    }
-    if focus {
-        p.rect_stroke(rect, 7.0, Stroke::new(1.0, theme().accent_ink), StrokeKind::Inside);
-    }
-}
-
-fn chevron(p: &Painter, c: egui::Pos2, open: bool) {
-    let turn = |x: f32, y: f32| if open { c + vec2(-y, x) } else { c + vec2(x, y) };
-    p.line(vec![turn(-1.5, -3.5), turn(2.0, 0.0), turn(-1.5, 3.5)], Stroke::new(1.4, theme().muted));
-}
-
-fn folder_icon(p: &Painter, c: egui::Pos2, s: f32) {
-    let color = mix(theme().paper, theme().chest, if theme().dark { 0.28 } else { 0.6 });
-    p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -6.5) * s, vec2(7.5, 4.0) * s), 1.5, mix(color, theme().bg, 0.25));
-    p.rect_filled(Rect::from_min_size(c + vec2(-8.0, -4.5) * s, vec2(16.0, 11.0) * s), 2.0, color);
-}
-
-fn file_icon(p: &Painter, c: egui::Pos2) {
-    let page = Rect::from_center_size(c, vec2(12.0, 16.0));
-    p.rect_filled(page, 2.0, mix(theme().bg, theme().paper, 0.2));
-    p.rect_stroke(page, 2.0, Stroke::new(1.0, theme().faint), StrokeKind::Inside);
-    for y in [-2.5, 0.5, 3.5] {
-        p.hline(c.x - 3.0..=c.x + 3.0, c.y + y, Stroke::new(1.0, theme().muted));
     }
 }
