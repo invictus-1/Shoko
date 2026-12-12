@@ -3,9 +3,10 @@
 
 //! The inside of an archive, or a folder on disk: folder tree, file list, search and selection.
 
+use crate::band::{Band, Mode, speed};
 use crate::jobs::{count, size};
 use crate::model::{Sort, Tree};
-use egui::{Align2, Key, Painter, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{Control, EntryInfo, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
 use shoko_look::*;
 use std::collections::{HashMap, HashSet};
@@ -220,6 +221,10 @@ pub struct Browser {
     anchor: usize,
     cursor: usize,
     reveal: bool,
+    /// The selection rectangle, while it is pulled and until it has faded.
+    band: Option<Band>,
+    /// `anchor` and `cursor` from before it.
+    resting: (usize, usize),
     expanded: HashSet<usize>,
     /// Visible sidebar folders with their depth.
     side: Vec<(usize, usize)>,
@@ -253,6 +258,8 @@ impl Browser {
             anchor: 0,
             cursor: 0,
             reveal: false,
+            band: None,
+            resting: (0, 0),
             expanded,
             side: Vec::new(),
             side_stale: true,
@@ -388,10 +395,12 @@ impl Browser {
         if self.peekable().is_some() {
             picks.push(("Quick look", Pick::Preview));
         }
-        if !self.on_disk || self.all_archives() {
+        // Asked once: it looks at every selected name.
+        let archives = self.on_disk && self.all_archives();
+        if !self.on_disk || archives {
             picks.push(("Extract", Pick::Extract));
         }
-        if self.on_disk && self.all_archives() {
+        if archives {
             picks.push(("Test", Pick::Test));
             if self.selected.iter().any(|&i| !Format::is_7z(Path::new(&self.tree.nodes[i].name))) {
                 picks.push(("Convert to 7z", Pick::Convert));
@@ -618,11 +627,12 @@ impl Browser {
         if self.stale {
             self.rows = self.tree.rows(self.folder, &self.search, self.sort, self.reverse);
             self.stale = false;
+            self.band = None;
             self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
             self.anchor = self.anchor.min(self.rows.len().saturating_sub(1));
         }
         let page = ((full.height() - 170.0) / ROW).max(1.0) as usize;
-        if active {
+        if active && !self.pulling() {
             self.keyboard(ui, search, page, &mut act);
         }
         // Under everything else, so it only gets what nothing else takes.
@@ -1017,6 +1027,73 @@ impl Browser {
         }
     }
 
+    /// A selection rectangle follows the mouse.
+    fn pulling(&self) -> bool {
+        self.band.as_ref().is_some_and(|b| b.over.is_none())
+    }
+
+    /// Starts the selection rectangle where the mouse was pressed: a place in the window, and in the list.
+    fn pull(&mut self, ui: &Ui, id: egui::Id, mouse: Pos2, from: Pos2) {
+        let mode = ui.input(|i| Mode::of(i.modifiers.command, i.modifiers.shift));
+        self.band = Some(Band::new(id, mouse, mode, from, &mut self.selected));
+        self.resting = (self.anchor, self.cursor);
+        ui.memory_mut(|m| m.stop_text_input());
+    }
+
+    /// Brings the rectangle and the selection in line with the mouse, with the list scrolled to `offset`.
+    fn stretch(&mut self, body: Rect, offset: f32) {
+        let Some(band) = self.band.as_mut().filter(|b| b.over.is_none()) else { return };
+        // Only what is on screen: rows further out get their turn when they scroll in.
+        let y = band.mouse.y.clamp(body.top(), (body.bottom() - 1.0).max(body.top())) - body.top() + offset;
+        band.stretch(pos2(band.mouse.x - body.left(), y), ROW, &self.rows, &mut self.selected);
+        if let Some(ends) = band.ends() {
+            (self.anchor, self.cursor) = ends;
+        }
+    }
+
+    /// Esc puts back what was selected before. Returns where the list scrolls to by itself, with the mouse
+    /// past its edge.
+    fn steer(&mut self, ui: &Ui, body: Rect, offset: f32) -> Option<f32> {
+        let band = self.band.as_mut().filter(|b| b.over.is_none())?;
+        let (esc, now) = ui.input(|i| (i.key_pressed(Key::Escape), i.time));
+        if esc {
+            self.selected = band.cancel(now);
+            (self.anchor, self.cursor) = self.resting;
+            return None;
+        }
+        band.mouse = ui.input(|i| i.pointer.interact_pos()).unwrap_or(band.mouse);
+        let past = (band.mouse.y - body.top()).min(0.0) + (band.mouse.y - body.bottom()).max(0.0);
+        let end = (self.rows.len() as f32 * ROW - body.height()).max(0.0);
+        let to = (offset + speed(past) * ui.input(|i| i.stable_dt).min(0.1)).clamp(0.0, end);
+        (to != offset).then(|| {
+            ui.ctx().request_repaint();
+            to
+        })
+    }
+
+    fn draw_band(&mut self, ui: &Ui, body: Rect, offset: f32) {
+        const FADE: f64 = 0.14;
+        let Some(band) = &mut self.band else { return };
+        let now = ui.input(|i| i.time);
+        if band.over.is_none() && ui.ctx().dragged_id() != Some(band.id) {
+            band.over = Some(now);
+        }
+        let left = band.over.map_or(1.0, |at| 1.0 - (now - at) / FADE) as f32;
+        if left <= 0.0 {
+            self.band = None;
+            return;
+        }
+        if band.over.is_some() {
+            ui.ctx().request_repaint();
+        }
+        let seen = body.expand2(vec2(8.0, 0.0));
+        // The far end of a long one is cut off just out of sight.
+        let rect = band.rect().translate(body.min.to_vec2() - vec2(0.0, offset)).intersect(seen.expand(20.0));
+        let (p, t) = (ui.painter().with_clip_rect(seen), theme());
+        p.rect_filled(rect, 4.0, alpha(t.accent_ink, left * if t.dark { 0.13 } else { 0.11 }));
+        p.rect_stroke(rect, 4.0, Stroke::new(1.0, alpha(t.accent_ink, left * 0.85)), StrokeKind::Inside);
+    }
+
     fn list(&mut self, ui: &mut Ui, full: Rect, r: Rect, act: &mut Option<Act>) {
         // Columns from the right edge: size, then date when there is room.
         let dates = r.width() > 520.0;
@@ -1064,20 +1141,39 @@ impl Browser {
         let body = Rect::from_min_max(head.left_bottom(), r.max);
         let end = (body.top() + self.rows.len() as f32 * ROW).min(body.bottom());
         scene_below(ui.painter(), full, body.with_min_y(end).expand2(vec2(8.0, 0.0)));
+        // What no row takes: below the last one, and a little beside them.
+        let ground =
+            ui.interact(body.expand2(vec2(8.0, 0.0)), ui.scope_id().with("ground"), Sense::CLICK | Sense::DRAG);
+        self.empty_menu(&ground, act);
+        if ground.clicked() && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+            self.selected.clear();
+            ui.memory_mut(|m| m.stop_text_input());
+        }
+        let kept = ui.scope_id().with("offset");
+        let mut offset = if self.rows.is_empty() { 0.0 } else { ui.data(|d| d.get_temp(kept)).unwrap_or(0.0) };
+        if ground.drag_started_by(PointerButton::Primary)
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.pull(ui, ground.id, at, at - body.min.to_vec2() + vec2(0.0, offset));
+        }
+        let steer = self.steer(ui, body, offset);
+        self.stretch(body, steer.unwrap_or(offset));
         if self.rows.is_empty() {
+            self.draw_band(ui, body, 0.0);
             let text = if self.search.is_empty() { "This folder is empty" } else { "Nothing matches" };
             centered(ui.painter(), body.center(), text, font(14.0), theme().muted, body.width());
             return;
         }
         let (mut click, mut open, mut pick, mut drag) = (None, None, None, false);
-        let picks = self.picks();
+        let (pulling, mut pull) = (self.pulling(), None);
         ui.scope_builder(UiBuilder::new().max_rect(body).id_salt("list"), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt("rows");
             if std::mem::take(&mut self.reveal) {
-                let offset = ui.data(|d| d.get_temp::<f32>(ui.scope_id())).unwrap_or(0.0);
                 let y = self.cursor as f32 * ROW;
                 area = area.vertical_scroll_offset(offset.clamp((y + ROW - body.height()).max(0.0).min(y), y));
+            } else if let Some(to) = steer {
+                area = area.vertical_scroll_offset(to);
             }
             let shown = area.show_rows(ui, ROW, self.rows.len(), |ui, range| {
                 for row in range {
@@ -1088,7 +1184,7 @@ impl Browser {
                     let chosen = self.selected.contains(&id);
                     hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &node.name));
                     let p = ui.painter();
-                    background(p, rect, chosen, hit.hovered(), false);
+                    background(p, rect, chosen, hit.hovered() && !pulling, false);
                     let y = rect.center().y;
                     if node.is_dir {
                         folder_icon(p, pos2(rect.left() + 20.0, y), 1.15);
@@ -1118,8 +1214,10 @@ impl Browser {
                         if node.blocked { theme().faint } else { theme().ink },
                         room,
                     );
+                    let mut name_right = x + used;
                     if !tag.is_empty() {
-                        line(p, pos2(x + used + 10.0, y), tag, font(12.0), theme().accent_ink, 60.0);
+                        name_right += 10.0;
+                        name_right += line(p, pos2(name_right, y), tag, font(12.0), theme().accent_ink, 60.0);
                     } else if !self.search.is_empty() && node.parent != 0 {
                         let at = self.tree.path(node.parent);
                         if room - used > 60.0 {
@@ -1146,13 +1244,23 @@ impl Browser {
                         open = Some(id);
                     } else if hit.clicked() || (hit.secondary_clicked() && !chosen) {
                         click = Some(row);
-                    } else if hit.drag_started_by(egui::PointerButton::Primary) {
-                        drag = true;
-                        click = (!chosen).then_some(row);
+                    } else if hit.drag_started_by(PointerButton::Primary) {
+                        // Like in File Explorer: the icon and the name are the file, the rest of the row is
+                        // empty space. All of a selected row is the file, so a whole selection is easy to
+                        // grab, unless Ctrl or Shift says this is about selecting.
+                        let (at, more) =
+                            ui.input(|i| (i.pointer.press_origin(), i.modifiers.command || i.modifiers.shift));
+                        match at.filter(|at| at.x > name_right + 8.0 && (!chosen || more)) {
+                            Some(at) => {
+                                pull =
+                                    Some((hit.id, at, pos2(at.x - body.left(), at.y - rect.top() + row as f32 * ROW)))
+                            }
+                            None => (drag, click) = (true, (!chosen).then_some(row)),
+                        }
                     }
                     hit.context_menu(|ui| {
                         ui.set_min_width(170.0);
-                        for &(label, p) in &picks {
+                        for (label, p) in self.picks() {
                             if ui.button(label).clicked() {
                                 pick = Some(p);
                                 ui.close();
@@ -1161,9 +1269,16 @@ impl Browser {
                     });
                 }
             });
-            let offset = shown.state.clamped_offset().y;
-            ui.data_mut(|d| d.insert_temp(ui.scope_id(), offset));
+            offset = shown.state.clamped_offset().y;
+            ui.data_mut(|d| d.insert_temp(kept, offset));
         });
+        if let Some((id, at, from)) = pull {
+            self.pull(ui, id, at, from);
+            ui.ctx().request_repaint();
+        }
+        // Again, because the mouse wheel may have moved the list.
+        self.stretch(body, offset);
+        self.draw_band(ui, body, offset);
         if let Some(row) = click {
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             self.select(row, ctrl && !drag, shift && !drag);
@@ -1244,6 +1359,219 @@ mod tests {
         b.selected = (1..b.tree.nodes.len()).collect();
         let tops = b.tops(&Selection { names: HashSet::new(), skip: 0 });
         assert_eq!(tops.into_keys().collect::<Vec<_>>(), ["good.txt"]);
+    }
+
+    /// The list without a window: mouse and keys go in, the selection comes out.
+    struct Hands {
+        ctx: egui::Context,
+        b: Browser,
+        time: f64,
+        act: Option<Act>,
+        /// The next frame comes by itself.
+        again: bool,
+    }
+
+    /// On a short name, and beside it.
+    const NAME: f32 = 60.0;
+    const BESIDE: f32 = 400.0;
+
+    impl Hands {
+        fn new(files: usize) -> Hands {
+            let entry = |i| EntryInfo {
+                name: format!("{i}.txt"),
+                size: 1,
+                packed: None,
+                modified: None,
+                is_dir: false,
+                encrypted: false,
+            };
+            let ctx = egui::Context::default();
+            install(&ctx, 0);
+            let b = Browser::folder(PathBuf::from("C:\\Made up"), Tree::flat((0..files).map(entry).collect()));
+            let mut hands = Hands { ctx, b, time: 0.0, act: None, again: false };
+            hands.frame(vec![]);
+            hands.frame(vec![]);
+            hands
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0)));
+            let input = egui::RawInput { screen_rect, time: Some(self.time), events, ..Default::default() };
+            let (b, act) = (&mut self.b, &mut self.act);
+            let mut out = self.ctx.run_ui(input, |ui| *act = b.ui(ui, true).or(act.take()));
+            out.textures_delta.clear();
+            self.again = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
+        }
+        fn hold(&mut self, modifiers: egui::Modifiers) {
+            self.frame(vec![egui::Event::ModifiersChanged(modifiers)]);
+        }
+        fn button(&mut self, pos: Pos2, pressed: bool) {
+            let modifiers = self.ctx.input(|i| i.modifiers);
+            let button = PointerButton::Primary;
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button, pressed, modifiers },
+            ]);
+        }
+        fn to(&mut self, pos: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        fn pull(&mut self, from: Pos2, to: Pos2) {
+            self.time += 1.0;
+            self.to(from);
+            self.button(from, true);
+            self.to(from + (to - from) * 0.5);
+            self.to(to);
+        }
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.pull(from, to);
+            self.button(to, false);
+        }
+        fn click(&mut self, at: Pos2) {
+            self.time += 1.0;
+            self.to(at);
+            self.button(at, true);
+            self.button(at, false);
+        }
+        fn key(&mut self, key: Key) {
+            let modifiers = self.ctx.input(|i| i.modifiers);
+            self.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        }
+        fn selected(&self) -> Vec<usize> {
+            let mut rows: Vec<_> =
+                (0..self.b.rows.len()).filter(|&r| self.b.selected.contains(&self.b.rows[r])).collect();
+            rows.sort();
+            rows
+        }
+    }
+
+    /// The middle of a row, with the list at its top.
+    fn at(x: f32, row: usize) -> Pos2 {
+        pos2(x, 64.0 + 44.0 + 28.0 + (row as f32 + 0.5) * ROW)
+    }
+
+    #[test]
+    fn a_rectangle_selects() {
+        let mut h = Hands::new(6);
+        h.pull(at(BESIDE, 1), at(NAME, 3));
+        assert_eq!(h.selected(), [1, 2, 3], "already before the button is up");
+        h.button(at(NAME, 2), false);
+        assert_eq!(h.selected(), [1, 2], "where it was let go counts");
+        h.to(at(NAME, 5));
+        assert_eq!(h.selected(), [1, 2]);
+        // From the empty space below the list, and from the edge beside it.
+        h.drag(at(NAME, 9), at(BESIDE, 4));
+        assert_eq!(h.selected(), [4, 5]);
+        h.drag(at(3.0, 0), at(NAME, 1));
+        assert_eq!(h.selected(), [0, 1]);
+        assert!(h.act.is_none());
+        // Shift and the arrow keys go on from its end.
+        h.hold(egui::Modifiers::SHIFT);
+        h.key(Key::ArrowDown);
+        assert_eq!(h.selected(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn ctrl_and_shift_keep_what_was_selected() {
+        let mut h = Hands::new(8);
+        h.drag(at(BESIDE, 0), at(BESIDE, 2));
+        h.hold(egui::Modifiers::SHIFT);
+        h.drag(at(BESIDE, 5), at(BESIDE, 6));
+        assert_eq!(h.selected(), [0, 1, 2, 5, 6]);
+        h.hold(egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        h.pull(at(BESIDE, 2), at(BESIDE, 5));
+        assert_eq!(h.selected(), [0, 1, 3, 4, 6], "also from a selected row");
+        // Ctrl up first, then the mouse.
+        h.hold(egui::Modifiers::NONE);
+        h.button(at(BESIDE, 5), false);
+        assert_eq!(h.selected(), [0, 1, 3, 4, 6]);
+        assert!(h.act.is_none());
+    }
+
+    #[test]
+    fn files_are_still_dragged_by_their_name() {
+        let mut h = Hands::new(6);
+        h.drag(at(NAME, 2), at(NAME, 4));
+        assert_eq!(h.selected(), [2]);
+        assert!(matches!(h.act.take(), Some(Act::Take { drag: true })));
+        // A whole selection, from anywhere on it.
+        h.drag(at(BESIDE, 3), at(BESIDE, 5));
+        h.drag(at(BESIDE, 4), at(BESIDE, 0));
+        assert_eq!(h.selected(), [3, 4, 5]);
+        assert!(matches!(h.act.take(), Some(Act::Take { drag: true })));
+    }
+
+    #[test]
+    fn clicks_still_work() {
+        let mut h = Hands::new(6);
+        h.click(at(BESIDE, 3));
+        assert_eq!(h.selected(), [3], "beside the name too");
+        h.hold(egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        h.click(at(BESIDE, 9));
+        assert_eq!(h.selected(), [3]);
+        h.hold(egui::Modifiers::NONE);
+        h.click(at(BESIDE, 9));
+        assert!(h.selected().is_empty(), "a click on nothing");
+        h.click(at(BESIDE, 1));
+        h.button(at(BESIDE, 1), true);
+        h.button(at(BESIDE, 1), false);
+        assert!(matches!(h.act, Some(Act::Visit(_))), "a double click opens");
+    }
+
+    #[test]
+    fn esc_puts_the_selection_back() {
+        let mut h = Hands::new(6);
+        h.b.search = "txt".into();
+        h.b.stale = true;
+        h.click(at(BESIDE, 4));
+        h.pull(at(BESIDE, 0), at(BESIDE, 2));
+        assert_eq!(h.selected(), [0, 1, 2]);
+        h.key(Key::Escape);
+        assert_eq!((h.selected(), h.b.search.as_str()), (vec![4], "txt"));
+        h.to(at(BESIDE, 5));
+        h.button(at(BESIDE, 5), false);
+        assert_eq!(h.selected(), [4], "until the next press");
+        h.key(Key::ArrowDown);
+        assert_eq!(h.selected(), [5], "the keyboard goes on from there");
+    }
+
+    #[test]
+    fn an_empty_folder_is_fine() {
+        let mut h = Hands::new(0);
+        h.drag(at(NAME, 1), at(BESIDE, 4));
+        h.click(at(NAME, 1));
+        assert!(h.selected().is_empty() && h.act.is_none());
+    }
+
+    /// Past the edge the list moves by itself, and the rows that are out of sight stay selected.
+    #[test]
+    fn scrolls_through_a_long_list() {
+        let mut h = Hands::new(50_000);
+        h.pull(at(BESIDE, 3), pos2(BESIDE, 900.0));
+        assert!(h.again, "keeps going while the mouse is still");
+        // Windows says this when the mouse leaves the window.
+        h.frame(vec![egui::Event::PointerGone]);
+        let start = std::time::Instant::now();
+        for _ in 0..600 {
+            h.frame(vec![]);
+        }
+        println!("{:?} a frame", start.elapsed() / 600);
+        let far = h.selected();
+        assert!(far.len() > 1000, "{} rows", far.len());
+        assert_eq!(far, (3..3 + far.len()).collect::<Vec<_>>());
+        // Back over the list it rests, and the wheel still works.
+        h.to(at(BESIDE, 5));
+        let resting = h.selected().len();
+        h.frame(vec![]);
+        (0..60).for_each(|_| h.frame(vec![]));
+        assert_eq!((h.selected().len(), h.again), (resting, false), "nothing is drawn for nothing");
+        assert!(resting < far.len() && resting > 1000);
+        for _ in 0..1200 {
+            h.to(pos2(BESIDE, -300.0));
+        }
+        assert_eq!(h.selected(), [0, 1, 2, 3], "all the way up, past where it began");
+        h.button(pos2(BESIDE, -300.0), false);
+        assert_eq!(h.selected(), [0, 1, 2, 3]);
     }
 }
 

@@ -89,6 +89,9 @@ archive" does the same for the archive you have open.
 
 The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 
+Select several files by pulling a rectangle over them, starting on any empty space, also right beside a name. Ctrl
+and Shift add to what is selected already, and Esc takes it back. The icon and the name drag the file itself.
+
 Settings (the gear, or Ctrl+comma) has themes, defaults for new archives, and updates.
 
 `build-support/make-setup.ps1` builds `dist/Shoko-Setup.exe`. To release, raise the version in `Cargo.toml`, build, and

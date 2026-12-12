@@ -3,7 +3,7 @@
 
 //! Debug builds only: plays keys and clicks, then saves a picture of the window and quits.
 //!
-//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,drop:file|file,scroll:-300,text:abc,wait"
+//!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,press:9:9,move:9:90,release,hold:ctrl,drop:file|file,scroll:-300,text:abc,wait"
 
 use egui::{Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2};
 
@@ -11,13 +11,15 @@ pub struct Robot {
     shot: Option<std::path::PathBuf>,
     steps: Vec<String>,
     next: f64,
+    /// For the mouse: what `hold:` said.
+    held: Modifiers,
 }
 
 impl Default for Robot {
     fn default() -> Self {
         let steps = std::env::var("SHOKO_DO").unwrap_or_default();
         let steps = steps.split(',').filter(|s| !s.is_empty()).rev().map(str::to_owned).collect();
-        Robot { shot: std::env::var_os("SHOKO_SHOT").map(Into::into), steps, next: 1.0 }
+        Robot { shot: std::env::var_os("SHOKO_SHOT").map(Into::into), steps, next: 1.0, held: Modifiers::NONE }
     }
 }
 
@@ -55,6 +57,24 @@ impl Robot {
         } else if let Some(paths) = step.strip_prefix("drop:") {
             for path in paths.split('|') {
                 input.dropped_files.push(std::sync::Arc::new(Dropped(std::path::absolute(path).expect("a path"))));
+            }
+        } else if let Some(key) = step.strip_prefix("hold:") {
+            self.held = match key {
+                "ctrl" => Modifiers::CTRL | Modifiers::COMMAND,
+                "shift" => Modifiers::SHIFT,
+                _ => Modifiers::NONE,
+            };
+            input.events.push(Event::ModifiersChanged(self.held));
+        } else if step == "release" {
+            let (button, modifiers) = (PointerButton::Primary, self.held);
+            let pos = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+            input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers });
+        } else if let Some((kind @ ("press" | "move"), at)) = step.split_once(':') {
+            let at: Vec<f32> = at.split(':').filter_map(|n| n.parse().ok()).collect();
+            let (pos, button, modifiers) = (pos2(at[0], at[1]), PointerButton::Primary, self.held);
+            input.events.push(Event::PointerMoved(pos));
+            if kind == "press" {
+                input.events.push(Event::PointerButton { pos, button, pressed: true, modifiers });
             }
         } else if let Some((kind @ ("click" | "rclick"), at)) = step.split_once(':') {
             let at: Vec<f32> = at.split(':').filter_map(|n| n.parse().ok()).collect();

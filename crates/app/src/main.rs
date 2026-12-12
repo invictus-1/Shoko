@@ -17,6 +17,7 @@
 //! if the job finishes before a window would be worth opening.
 
 mod app;
+mod band;
 mod browse;
 mod jobs;
 mod model;
