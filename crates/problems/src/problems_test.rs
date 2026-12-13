@@ -305,6 +305,13 @@ fn from_start_to_finish() {
     let _ = std::thread::spawn(|| panic!("{}", SECRETS[0])).join();
     slow.join().unwrap();
     assert_eq!(crashes(), before + 1, "a crash got lost");
+    // A thread that has used the log and is done with it: its crash counts like any other.
+    let _ = std::thread::spawn(|| {
+        note(Problem::Page, Detail::Http(404));
+        panic!("{}", SECRETS[0]);
+    })
+    .join();
+    assert_eq!(crashes(), before + 2, "a crash got lost");
     let (file, seen) = (fs::read_to_string(dir.join("problems.txt")).unwrap(), list());
     assert!(seen.iter().any(|e| e.code == Problem::Crash as u16 && e.spot.starts_with("problems_test.rs ")), "{file}");
     assert!(seen.iter().any(|e| e.detail == "web answer 404"));
@@ -587,6 +594,10 @@ fn a_linked_folder_is_left_alone() {
 fn no_half_saved_file_stays() {
     let dir = folder();
     planted(&dir);
+    fs::write(dir.join("problems.tmp"), SECRETS[0]).unwrap();
+    Log::load(&dir);
+    assert!(!dir.join("problems.tmp").exists());
+    // Nothing is left to save this time, which would take it away too.
     fs::write(dir.join("problems.tmp"), SECRETS[0]).unwrap();
     let mut l = Log::load(&dir);
     assert!(!dir.join("problems.tmp").exists());
