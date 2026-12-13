@@ -401,6 +401,12 @@ fn old_zip_passwords_open() {
     let open =
         |text| x(&t.join("old.zip"), &t.join("o"), &ExtractOptions { password: Password::new(text), ..direct() });
     assert!(matches!(open("nope"), Err(Error::Password { wrong: true })));
+    // One wrong password in 256 looks right at first. It must still be called wrong.
+    for n in 0..1500 {
+        let options = ExtractOptions { password: Password::new(&n.to_string()), ..direct() };
+        let result = test(&t.join("old.zip"), &options, &Control::default());
+        assert!(matches!(result, Err(Error::Password { wrong: true })), "{n}: {result:?}");
+    }
     let report = open("パス").unwrap();
     assert_eq!((report.files, report.problems.len()), (3, 0), "{report:?}");
     assert_eq!(fs::read(t.join("o/b.txt")).unwrap(), b"b.txt");

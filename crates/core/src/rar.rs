@@ -14,7 +14,6 @@ use rars::read_session::ReadSession;
 use rars::{Archive, ArchiveMember, ArchiveReadOptions, ErrorKind, ExtractedLink, ExtractionDecision};
 use rars::{ExtractionErrorAction, Timestamp};
 use std::io::{self, Read, Write};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -121,9 +120,9 @@ fn error(e: &rars::Error) -> Error {
 
 /// The library is careful, but a crash inside it must still not take Shoko down.
 fn guarded<T>(work: impl FnOnce() -> rars::Result<T>) -> Result<T> {
-    match catch_unwind(AssertUnwindSafe(work)) {
-        Ok(result) => result.map_err(|e| error(&e)),
-        Err(_) => Err(Error::Corrupt("the decoder failed on malformed data".into())),
+    match crate::guard(work) {
+        Some(result) => result.map_err(|e| error(&e)),
+        None => Err(Error::Corrupt("the decoder failed on malformed data".into())),
     }
 }
 

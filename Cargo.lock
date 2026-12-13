@@ -2405,6 +2405,9 @@ dependencies = [
 [[package]]
 name = "shoko-problems"
 version = "0.10.0"
+dependencies = [
+ "jiff",
+]
 
 [[package]]
 name = "shoko-setup"

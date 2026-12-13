@@ -15,6 +15,7 @@ use rawzip::{
 };
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 const UNICODE_PATH: u16 = 0x7075;
@@ -120,6 +121,7 @@ impl Zip {
         out.expect(self.entries.iter().map(|e| (e.info.name.as_str(), e.info.size)));
         let mut order: Vec<&Entry> = self.entries.iter().collect();
         order.sort_by_key(|e| std::cmp::Reverse(e.info.size.max(BIG)));
+        let nonsense = AtomicBool::new(false);
         pipeline::run(
             1024,
             false,
@@ -128,10 +130,20 @@ impl Zip {
             || (Parts::open(&self.path).ok().and_then(|f| open_archive(f).ok()), vec![0; BUFFER]),
             |(own, buf), e: &Entry| {
                 let archive = own.as_ref().unwrap_or(&self.archive);
-                out.settle(&e.info.name, extract_one(archive, e, password, out, buf))
+                let result = extract_one(archive, e, password, out, buf);
+                let old = e.info.encrypted && e.aes.is_none();
+                if old && matches!(result, Err(Error::Password { .. } | Error::Corrupt(_))) {
+                    nonsense.store(true, Relaxed);
+                }
+                out.settle(&e.info.name, result)
             },
             pipeline::drain,
-        )
+        )?;
+        // The old encryption lets one wrong password in 256 through. Then nothing comes out right.
+        match nonsense.into_inner() && out.empty() {
+            true => Err(Error::Password { wrong: true }),
+            false => Ok(()),
+        }
     }
 
     /// Asks for a password before anything is written. Looks at several entries: the old encryption

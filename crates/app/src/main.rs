@@ -63,7 +63,7 @@ fn run() -> eframe::Result {
     // only administrators may, by a link someone else put there.
     let asks = verb.as_deref().is_some_and(|v| late::Question::from_verb(v).is_some());
     let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !asks && !shoko_shell::raised());
-    let crashed = folder.is_some_and(|dir| shoko_problems::start(&dir));
+    let crashed = folder.is_some_and(|dir| shoko_problems::start(&dir, shoko_core::guarded));
     let settings = settings::Settings::load();
     let job = |task| app::Start::Job(Box::new(Job::start(task)));
     let start = match verb.as_deref() {

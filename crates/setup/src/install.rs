@@ -356,8 +356,18 @@ fn forget(roaming: &Path, local: &Path, raised: bool) {
             }
         }
     }
-    // If this one is a link, only the link goes.
-    let _ = fs::remove_dir_all(local.join("spool"));
+    let spool = local.join("spool");
+    if raised {
+        // Someone may swap a folder for a link right now, so nothing goes but files with Shoko's own names.
+        for job in ["zip", "7z", "fast", "add", "extract-here", "convert", "test", "problems"] {
+            let _ = fs::remove_file(spool.join(job).join("leader"));
+            let _ = fs::remove_dir(spool.join(job));
+        }
+        let _ = fs::remove_dir(spool);
+    } else {
+        // If this one is a link, only the link goes.
+        let _ = fs::remove_dir_all(spool);
+    }
     let _ = fs::remove_dir(local);
 }
 
@@ -432,6 +442,13 @@ mod tests {
         let left = |d: &Path| fs::read_dir(d).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
         assert_eq!((left(&local), left(&local.join("Problems"))), (vec!["Problems".into()], vec!["theirs.txt".into()]));
         fs::remove_dir_all(&local).unwrap();
+        // With an administrator's rights, only what is surely Shoko's goes from the scratch folder too.
+        fill(&mine);
+        fs::write(local.join(r"spool\zip\theirs.txt"), "x").unwrap();
+        fs::write(local.join(r"spool\theirs.txt"), "x").unwrap();
+        forget(&roaming, &local, true);
+        assert!(local.join(r"spool\zip\theirs.txt").exists() && local.join(r"spool\theirs.txt").exists());
+        fs::remove_dir_all(&local).unwrap();
 
         // Links in place of the folders: an administrator's rights aren't used behind them.
         fill(&other);
@@ -452,7 +469,9 @@ mod tests {
         link(&local.join("spool"), &other.join(r"local\spool"));
         forget(&roaming, &local, true);
         assert!(other.join(r"local\Problems\problems.txt").exists());
-        assert!(other.join(r"local\spool\zip\leader").exists() && !local.join("spool").exists());
+        assert!(!local.join("spool").exists() && other.join(r"local\spool").exists());
+        forget(&roaming, &local, false);
+        assert!(other.join(r"local\spool").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }

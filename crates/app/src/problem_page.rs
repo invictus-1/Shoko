@@ -7,12 +7,12 @@
 use crate::jobs::count;
 use egui::{Rect, RichText, Ui, UiBuilder, pos2, vec2};
 use shoko_look::*;
-use shoko_problems::Shown;
+use shoko_problems::{Keeper, Shown};
 use std::time::{Duration, Instant};
 
 /// What the log said a moment ago.
 struct Seen {
-    here: bool,
+    keeper: Keeper,
     on: bool,
     list: Vec<Shown>,
     report: String,
@@ -29,11 +29,14 @@ pub struct ProblemPage {
 
 impl ProblemPage {
     fn look(&mut self) {
-        let here = shoko_problems::is_here();
-        let (list, report) = if here { (shoko_problems::list(), shoko_problems::report()) } else { Default::default() };
+        let keeper = shoko_problems::keeper();
+        let (list, report) = match keeper {
+            Keeper::Here => (shoko_problems::list(), shoko_problems::report()),
+            _ => Default::default(),
+        };
         // Copied is what was on the screen then.
         self.copied &= self.seen.as_ref().is_some_and(|s| s.report == report);
-        self.seen = Some(Seen { here, on: shoko_problems::is_on(), list, report, at: Instant::now() });
+        self.seen = Some(Seen { keeper, on: shoko_problems::is_on(), list, report, at: Instant::now() });
     }
 
     /// Returns true when the page should close.
@@ -65,9 +68,16 @@ impl ProblemPage {
                      and Shoko removes entries older than 30 days.",
                 );
                 ui.add_space(10.0);
-                if !seen.here {
-                    text(ui, "Another Shoko window keeps the list. Look there, or close that window.");
-                    return;
+                let why = match seen.keeper {
+                    Keeper::Here => None,
+                    Keeper::Another => Some("Another Shoko window keeps the list. Look there, or close that window."),
+                    Keeper::Nobody => Some(
+                        "This Shoko writes nothing down. It runs as administrator, or can't write to its own folder in \
+                         AppData.",
+                    ),
+                };
+                if let Some(why) = why {
+                    return text(ui, why);
                 }
                 if seen.list.is_empty() {
                     text(ui, if seen.on { "The list is empty." } else { "Recording is off." });

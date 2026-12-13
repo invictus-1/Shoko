@@ -201,6 +201,11 @@ impl<'a> Output<'a> {
         self.selection.is_none_or(|s| sanitize(name).is_ok_and(|p| s.place(p).is_some()))
     }
 
+    /// No file came out right so far.
+    pub fn empty(&self) -> bool {
+        self.files.load(Relaxed) == 0
+    }
+
     pub fn takes_all(&self) -> bool {
         self.selection.is_none()
     }

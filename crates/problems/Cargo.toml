@@ -7,3 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 # No `unsafe_code = "forbid"`: `problems.rs` asks Windows for the time, its version and since when the PC runs.
+
+[dependencies]
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }

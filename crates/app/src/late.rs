@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Question {
@@ -78,16 +78,29 @@ pub enum End {
     Cancelled,
     /// Something went wrong, and the job knows what.
     Failed(Box<Job>),
-    /// The second Shoko didn't start.
-    Mute,
+    /// It can't be dropped, and this is why.
+    Refused(&'static str),
 }
 
-/// Unpacks into `into`, and asks as often as it takes.
-pub fn unpack(mut task: Task, into: &Path, mut ask: impl FnMut(Question, &Path) -> io::Result<Option<String>>) -> End {
+pub const NOT_TOGETHER: &str = "These can't be dragged out together. Use Extract instead.";
+pub const NO_ROOM: &str = "Windows' folder for temporary files can't be used right now. Try Extract instead.";
+
+/// Unpacks into `into`, and asks as often as it takes. The program that takes the drop was told about
+/// `files`, so it is exactly those that have to be there at the end.
+pub fn unpack(
+    mut task: Task,
+    into: &Path,
+    files: &[PathBuf],
+    mut ask: impl FnMut(Question, &Path) -> io::Result<Option<String>>,
+) -> End {
     let mut typed = None;
     loop {
-        // What is there only stood for the files, or is left from the try before.
-        let _ = std::fs::remove_dir_all(into);
+        // What is there only stood for the files, or is left from the try before. If it stayed, the files
+        // would get other names, and empty ones would be dropped.
+        if let Err(e) = empty(into) {
+            note(Problem::DragPrepare, &e);
+            return End::Refused(NO_ROOM);
+        }
         let job = Job::start(task.clone());
         let outcome = wait(&job);
         let locked: Option<PathBuf> = outcome.locked.first().map(|l| l.0.clone());
@@ -96,6 +109,7 @@ pub fn unpack(mut task: Task, into: &Path, mut ask: impl FnMut(Question, &Path) 
             (Some(archive), _) if outcome.wrong_password => (Question::Again, archive),
             (Some(archive), _) => (Question::Password, archive),
             (None, Task::Take { archive, .. }) if outcome.swollen => (Question::Anyway, archive.clone()),
+            _ if outcome.problems.is_empty() && !same(into, files) => return End::Refused(NOT_TOGETHER),
             _ if outcome.problems.is_empty() => return End::Ready(typed),
             _ => return End::Failed(Box::new(job)),
         };
@@ -104,7 +118,7 @@ pub fn unpack(mut task: Task, into: &Path, mut ask: impl FnMut(Question, &Path) 
             Ok(None) => return End::Cancelled,
             Err(e) => {
                 note(Problem::AskWindow, &e);
-                return End::Mute;
+                return End::Refused("Shoko couldn't open the window with its question. Try Extract instead.");
             }
         };
         task = match question {
@@ -115,6 +129,27 @@ pub fn unpack(mut task: Task, into: &Path, mut ask: impl FnMut(Question, &Path) 
             }
         };
     }
+}
+
+/// Removes the folder. Antivirus or the program under the mouse may still be looking at it for a moment.
+fn empty(into: &Path) -> io::Result<()> {
+    let since = Instant::now();
+    loop {
+        match std::fs::remove_dir_all(into) {
+            Err(_) if into.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => return Ok(()),
+            Err(_) if since.elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(25)),
+            done => return done,
+        }
+    }
+}
+
+/// Whether the folder has these, by their exact names, and nothing else.
+fn same(into: &Path, files: &[PathBuf]) -> bool {
+    let mut there: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
+    let mut wanted = files.to_vec();
+    there.sort();
+    wanted.sort();
+    there == wanted
 }
 
 /// Waits with Windows' own progress window, which still works during a drop.
@@ -164,7 +199,7 @@ mod tests {
     #[test]
     fn nothing_is_asked_without_need() {
         let (_dir, task, into) = locked("open.zip", None);
-        let end = unpack(task, &into, |_, _| panic!("there is no password"));
+        let end = unpack(task, &into, &[into.join("a.txt")], |_, _| panic!("there is no password"));
         assert!(matches!(end, End::Ready(None)) && arrived(&into));
     }
 
@@ -173,7 +208,7 @@ mod tests {
         for name in ["locked.zip", "locked.7z"] {
             let (_dir, task, into) = locked(name, Some("right"));
             let (mut answers, mut asked) = (vec!["right", "", "wrong"], vec![]);
-            let end = unpack(task, &into, |question, archive| {
+            let end = unpack(task, &into, &[into.join("a.txt")], |question, archive| {
                 assert!(archive.ends_with(name));
                 asked.push(question);
                 Ok(answers.pop().map(str::to_owned))
@@ -187,8 +222,11 @@ mod tests {
     #[test]
     fn no_answer_means_no_drop() {
         let (_dir, task, into) = locked("no.zip", Some("right"));
-        assert!(matches!(unpack(task.clone(), &into, |_, _| Ok(None)), End::Cancelled));
-        assert!(matches!(unpack(task, &into, |_, _| Err(io::ErrorKind::NotFound.into())), End::Mute));
+        assert!(matches!(unpack(task.clone(), &into, &[into.join("a.txt")], |_, _| Ok(None)), End::Cancelled));
+        assert!(matches!(
+            unpack(task, &into, &[into.join("a.txt")], |_, _| Err(io::ErrorKind::NotFound.into())),
+            End::Refused(_)
+        ));
     }
 
     #[test]
@@ -201,10 +239,10 @@ mod tests {
             Question::Anyway => Ok(None),
             _ => Ok(Some("right".into())),
         };
-        assert!(matches!(unpack(task.clone(), &into, answer), End::Cancelled));
+        assert!(matches!(unpack(task.clone(), &into, &[into.join("a.txt")], answer), End::Cancelled));
         // The password stays known after the second question.
         let mut asked = vec![];
-        let end = unpack(task, &into, |question, _| {
+        let end = unpack(task, &into, &[into.join("a.txt")], |question, _| {
             asked.push(question);
             Ok(Some(if question == Question::Anyway { "" } else { "right" }.into()))
         });
@@ -217,8 +255,38 @@ mod tests {
         let (_dir, task, into) = locked("bad.zip", None);
         let Task::Take { archive, .. } = &task else { return };
         std::fs::write(archive, "PK\x03\x04 nonsense").unwrap();
-        let End::Failed(job) = unpack(task, &into, |_, _| panic!("nothing to ask")) else { panic!() };
+        let End::Failed(job) = unpack(task, &into, &[into.join("a.txt")], |_, _| panic!("nothing to ask")) else {
+            panic!()
+        };
         assert!(!job.outcome().unwrap().problems.is_empty());
+    }
+
+    #[test]
+    fn only_what_was_dragged_is_dropped() {
+        let (_dir, task, into) = locked("two.zip", None);
+        let never = |_, _: &Path| panic!("nothing to ask");
+        for files in [vec!["A.txt"], vec!["a.txt", "b.txt"], vec![]] {
+            let files: Vec<_> = files.into_iter().map(|f| into.join(f)).collect();
+            assert!(matches!(unpack(task.clone(), &into, &files, never), End::Refused(NOT_TOGETHER)), "{files:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_empty_file_in_use_is_not_dropped() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_dir, task, into) = locked("busy.zip", None);
+        let files = [into.join("a.txt")];
+        // Nobody else may touch it, as while an antivirus looks at it.
+        let busy = std::fs::File::options().read(true).share_mode(0).open(&files[0]).unwrap();
+        let never = |_, _: &Path| panic!("nothing to ask");
+        assert!(matches!(unpack(task.clone(), &into, &files, never), End::Refused(NO_ROOM)));
+        let moment = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(busy);
+        });
+        assert!(matches!(unpack(task, &into, &files, never), End::Ready(None)) && arrived(&into));
+        moment.join().unwrap();
     }
 
     #[test]

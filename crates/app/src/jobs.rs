@@ -4,7 +4,7 @@
 //! Work that runs beside the window.
 
 use shoko_core::*;
-use shoko_problems::{Detail, Problem, note, note_rarely};
+use shoko_problems::{Detail, Problem, note};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -448,7 +448,7 @@ fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> 
     }
     let binned = shoko_shell::recycle(&Format::all_parts(&Format::first_part(archive)));
     if !binned {
-        note_rarely(Problem::Bin, Detail::None);
+        note(Problem::Bin, Detail::None);
         report.notes.push(named(archive, "it stays where it is, the Recycle Bin did not take it"));
     }
     binned
@@ -493,7 +493,7 @@ fn throw_away(files: &[PathBuf]) -> Outcome {
         };
         return Outcome { title, ..Default::default() };
     }
-    note_rarely(Problem::Bin, Detail::None);
+    note(Problem::Bin, Detail::None);
     let why = "still there. It may be open in another program, or the Recycle Bin can't take it";
     Outcome { title: FAILED.into(), problems: left.into_iter().map(|f| named(f, why)).collect(), ..Default::default() }
 }
@@ -627,14 +627,14 @@ pub fn trouble(writing: Problem, e: &Error) {
         Error::Limit(_) => (Problem::TooBig, Detail::None),
         Error::Io { source, .. } => (writing, source.into()),
     };
-    note_rarely(problem, detail);
+    note(problem, detail);
 }
 
 /// The same for a report, which can also have problems with a few of the files.
 #[track_caller]
 fn told(writing: Problem, report: Result<Report>) -> Result<Report> {
     match &report {
-        Ok(r) if !r.problems.is_empty() => note_rarely(Problem::UnpackSome, Detail::None),
+        Ok(r) if !r.problems.is_empty() => note(Problem::UnpackSome, Detail::None),
         Ok(_) => {}
         Err(e) => trouble(writing, e),
     }

@@ -3,9 +3,8 @@
 
 //! Bounded worker pool: one producer, N workers, one consumer on the calling thread.
 
-use crate::{Error, Result};
+use crate::{Error, Result, guard};
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError, mpsc};
 
@@ -39,15 +38,15 @@ pub(crate) fn run<J: Send, R: Send, S>(
     std::thread::scope(|scope| {
         let producer = scope.spawn(move || {
             let mut seq = 0;
-            catch_unwind(AssertUnwindSafe(|| {
+            guard(|| {
                 produce(&mut move |job| {
                     token_rx.recv().map_err(|_| gone())?;
                     job_tx.send((seq, job)).map_err(|_| gone())?;
                     seq += 1;
                     Ok(())
                 })
-            }))
-            .unwrap_or_else(|_| Err(decoder_crashed()))
+            })
+            .unwrap_or_else(|| Err(decoder_crashed()))
         });
         for _ in 0..threads().min(depth) {
             let (result_tx, job_rx, state, work) = (result_tx.clone(), &job_rx, &state, &work);
@@ -56,8 +55,7 @@ pub(crate) fn run<J: Send, R: Send, S>(
                 loop {
                     let job = job_rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
                     let Ok((seq, job)) = job else { break };
-                    let result =
-                        catch_unwind(AssertUnwindSafe(|| work(&mut s, job))).unwrap_or_else(|_| Err(decoder_crashed()));
+                    let result = guard(|| work(&mut s, job)).unwrap_or_else(|| Err(decoder_crashed()));
                     if result_tx.send((seq, result)).is_err() {
                         break;
                     }

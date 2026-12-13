@@ -13,7 +13,7 @@ pub const APP: &str = "Shoko";
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
     "app.rs", "band.rs", "browse.rs", "cab.rs", "checksum.rs", "control.rs", "create.rs", "edit.rs", "error.rs",
-    "extract.rs", "format.rs", "index.rs", "iso.rs", "jobs.rs", "late.rs", "lib.rs", "lzh.rs", "main.rs", "model.rs",
+    "extract.rs", "format.rs", "guard.rs", "index.rs", "iso.rs", "jobs.rs", "late.rs", "lib.rs", "lzh.rs", "main.rs", "model.rs",
     "names.rs", "output.rs", "parts.rs", "pipeline.rs", "platform.rs", "preview.rs", "problem_list.rs",
     "problem_page.rs", "problems.rs", "problems_test.rs", "programs.rs", "rar.rs", "robot.rs", "sanitize.rs", "scene.rs",
     "secret.rs", "settings.rs", "sevenz.rs", "spool.rs", "stream.rs", "tarball.rs", "tidy.rs", "udf.rs", "updates.rs",
@@ -26,7 +26,7 @@ pub const SOURCES: &[&str] = &["src", "../app/src", "../core/src", "../look/src"
 problems! {
     Crash = 1, "Inside Shoko", "Something failed that shouldn't have.", "If it keeps happening, copy the report below and send it to whoever helps you with Shoko.";
     ClosedUnexpectedly = 2, "The last time Shoko was open", "It ended without closing. It crashed, or it was ended from outside, in Task Manager for example.", "If it keeps happening, look for other entries around the same time.";
-    OtherCrash = 3, "Inside another Shoko window", "Something failed that shouldn't have.", "If it keeps happening, copy the report below and send it to whoever helps you with Shoko.";
+    OtherCrash = 3, "Inside another Shoko window", "Something failed that shouldn't have, then or some time before.", "If it keeps happening, copy the report below and send it to whoever helps you with Shoko.";
     // `problems_test.rs` wants this name in every app.
     Page = 4, "Opening Shoko's window", "The graphics driver couldn't show it.", "Install the driver from the maker of the graphics card.";
 
@@ -65,3 +65,11 @@ problems! {
     ExplorerStart = 81, "Opening a file or folder", "File Explorer couldn't be started.", "Restart the PC.";
     PageOpen = 82, "Opening a web or settings page", "Windows didn't open it.", "Check that a default browser is picked in Windows' settings.";
 }
+
+/// Those that can happen once per archive. How many of them there were is nobody's business.
+#[rustfmt::skip]
+pub const RARE: &[Problem] = &[
+    Problem::Damaged, Problem::Unsupported, Problem::PartMissing, Problem::TooBig, Problem::Read, Problem::Unpack,
+    Problem::UnpackSome, Problem::Create, Problem::CreateSome, Problem::Change, Problem::Convert, Problem::Bin,
+    Problem::Rename, Problem::DragPrepare, Problem::Clipboard, Problem::RecentSave, Problem::ExplorerStart,
+];

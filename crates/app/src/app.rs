@@ -17,7 +17,7 @@ use shoko_core::{
     NameEncoding, Password, Selection,
 };
 use shoko_look::*;
-use shoko_problems::{Detail, Problem, note, note_rarely};
+use shoko_problems::{Detail, Problem, note};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -696,6 +696,11 @@ impl App {
         if !drag {
             return self.start(task);
         }
+        // Windows takes names that differ only in capitals for the same file.
+        let names: HashSet<String> = tops.iter().map(|t| t.0.to_lowercase()).collect();
+        if names.len() < tops.len() {
+            return self.say(late::NOT_TOGETHER);
+        }
         // Windows needs something to drag, so these are empty until the mouse button comes up.
         let mut files = Vec::new();
         for (name, is_dir) in tops {
@@ -704,16 +709,20 @@ impl App {
             let made = made.and_then(|()| if is_dir { std::fs::create_dir(&path) } else { std::fs::write(&path, "") });
             match made {
                 Ok(()) => files.push(path),
-                Err(e) => note_rarely(Problem::DragPrepare, &e),
+                Err(e) => {
+                    note(Problem::DragPrepare, &e);
+                    let _ = std::fs::remove_dir_all(into);
+                    return self.say(late::NO_ROOM);
+                }
             }
         }
         if files.is_empty() {
             return self.say("There is nothing here that can be dragged out.");
         }
         let end = Rc::new(RefCell::new(None));
-        let (slot, to) = (end.clone(), into.clone());
+        let (slot, to, wanted) = (end.clone(), into.clone(), files.clone());
         let fill = move || {
-            let end = late::unpack(task.clone(), &to, late::ask);
+            let end = late::unpack(task.clone(), &to, &wanted, late::ask);
             let ready = matches!(end, End::Ready(_));
             *slot.borrow_mut() = Some(end);
             ready
@@ -730,7 +739,7 @@ impl App {
                 }
             }
             Some(End::Failed(job)) => self.job = Some(*job),
-            Some(End::Mute) => self.say("Shoko couldn't open the window with its question. Try Extract instead."),
+            Some(End::Refused(why)) => self.say(why),
             Some(End::Ready(None) | End::Cancelled) | None => {}
         }
         ui.ctx().request_repaint();

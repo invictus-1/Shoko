@@ -60,8 +60,9 @@ impl Loading {
                 return ctx.request_repaint();
             }
             let read = || shoko_core::list(&p, &options, &c).map(|l| Browser::new(p.clone(), l, options.clone()));
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
-            let _ = send.send(read.unwrap_or_else(|_| Err(Error::Corrupt("the file list is unreadable".into()))));
+            let _ = send.send(
+                shoko_core::guard(read).unwrap_or_else(|| Err(Error::Corrupt("the file list is unreadable".into()))),
+            );
             ctx.request_repaint();
         });
         Loading { path, encoding, back: String::new(), control, result, nest: None }

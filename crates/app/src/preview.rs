@@ -75,8 +75,8 @@ impl Preview {
         let (send, result) = mpsc::channel();
         let (c, ctx, n) = (control.clone(), ctx.clone(), name.clone());
         std::thread::spawn(move || {
-            let look = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| look(&n, source, &c)));
-            let _ = send.send(look.unwrap_or_else(|_| Ok(Look::Nothing("This file can't be shown".into()))));
+            let look = shoko_core::guard(|| look(&n, source, &c));
+            let _ = send.send(look.unwrap_or_else(|| Ok(Look::Nothing("This file can't be shown".into()))));
             ctx.request_repaint();
         });
         Preview { id, name, bytes, state: State::Loading(result), started: Instant::now(), control, fresh: true }
