@@ -4,6 +4,7 @@
 //! Work that runs beside the window.
 
 use shoko_core::*;
+use shoko_problems::{Detail, Problem, note, note_rarely};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -447,6 +448,7 @@ fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> 
     }
     let binned = shoko_shell::recycle(&Format::all_parts(&Format::first_part(archive)));
     if !binned {
+        note_rarely(Problem::Bin, Detail::None);
         report.notes.push(named(archive, "it stays where it is, the Recycle Bin did not take it"));
     }
     binned
@@ -460,6 +462,12 @@ pub fn name_on_disk(folder: &Path, old: Option<&str>, name: &str) -> std::result
         std::io::ErrorKind::AlreadyExists => format!("{name} is there already"),
         std::io::ErrorKind::NotFound => "It is not there any more. F5 reads the folder again".to_owned(),
         _ => e.to_string(),
+    };
+    let explain = |e: std::io::Error| {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            note(Problem::Rename, &e);
+        }
+        explain(e)
     };
     let Some(old) = old else { return std::fs::create_dir(&to).map_err(explain) };
     // Only upper and lower case may differ, which is the same file. Windows would replace any other.
@@ -485,6 +493,7 @@ fn throw_away(files: &[PathBuf]) -> Outcome {
         };
         return Outcome { title, ..Default::default() };
     }
+    note_rarely(Problem::Bin, Detail::None);
     let why = "still there. It may be open in another program, or the Recycle Bin can't take it";
     Outcome { title: FAILED.into(), problems: left.into_iter().map(|f| named(f, why)).collect(), ..Default::default() }
 }
@@ -500,7 +509,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             }
             let binned = AtomicUsize::new(0);
             let mut outcome = many(&archives, "Unpacked", started, batch, control, |a| {
-                let mut report = extract(a, parent(a), &options, control)?;
+                let mut report = told(Problem::Unpack, extract(a, parent(a), &options, control))?;
                 binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
                 Ok(report)
             });
@@ -509,7 +518,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
         Task::Extract { archive, into, options, bin } => {
             let binned = AtomicUsize::new(0);
             let mut outcome = many(&[archive], "Unpacked", started, batch, control, |a| {
-                let mut report = extract(a, &into, &options, control)?;
+                let mut report = told(Problem::Unpack, extract(a, &into, &options, control))?;
                 binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
                 Ok(report)
             });
@@ -521,7 +530,8 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                     return Err(Error::Unsupported("this is a 7z already".into()));
                 }
                 let to = free_name(into.as_deref().unwrap_or(parent(a)), &Format::stem(a), Pack::SevenZ);
-                let r = convert(a, &to, create_7z, create.clone(), &options, control)?;
+                let r = convert(a, &to, create_7z, create.clone(), &options, control);
+                let r = r.inspect_err(|e| trouble(Problem::Convert, e))?;
                 let before = Format::all_parts(a).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
                 let change = format!("{} before, {} as 7z", size(before), size(r.bytes_out));
                 let notes = std::iter::once(change).chain(r.notes).collect();
@@ -534,8 +544,9 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             outcome
         }
         Task::Peek { archive, into, file, options, nest } => {
-            let mut outcome =
-                many(&[archive], "Opened", started, batch, control, |a| extract(a, &into, &options, control));
+            let mut outcome = many(&[archive], "Opened", started, batch, control, |a| {
+                told(Problem::Unpack, extract(a, &into, &options, control))
+            });
             if !nest && outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
                 // Changes to this copy would not reach the archive. Programs then offer to save elsewhere.
                 if let Ok(mut rights) = std::fs::metadata(&file).map(|m| m.permissions()) {
@@ -547,15 +558,18 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             outcome.result = None;
             outcome
         }
-        Task::Take { archive, into, options, .. } => {
-            many(&[archive], "Unpacked", started, batch, control, |a| extract(a, &into, &options, control))
-        }
+        Task::Take { archive, into, options, .. } => many(&[archive], "Unpacked", started, batch, control, |a| {
+            told(Problem::Unpack, extract(a, &into, &options, control))
+        }),
         Task::Edit { archive, change, options, done } => match edit(&archive, &change, &options, control) {
             Ok(r) => Outcome { title: done, problems: r.problems, result: Some(archive), ..Default::default() },
             Err(e @ Error::Password { wrong }) => {
                 Outcome { locked: vec![(archive, explain(&e))], wrong_password: wrong, ..Default::default() }
             }
-            Err(e) => failed(e, "The archive was not changed"),
+            Err(e) => {
+                trouble(Problem::Change, &e);
+                failed(e, "The archive was not changed")
+            }
         },
         Task::Test { archives, options } => {
             let mut outcome = many(&archives, "Checked", started, batch, control, |a| test(a, &options, control));
@@ -568,7 +582,11 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                 Pack::SevenZ => create_7z,
                 Pack::Fast => create_fast,
             };
-            match make(&output, &files, &options, control) {
+            let made = make(&output, &files, &options, control);
+            if made.as_ref().is_ok_and(|r| !r.problems.is_empty()) {
+                note(Problem::CreateSome, Detail::None);
+            }
+            match made.inspect_err(|e| trouble(Problem::Create, e)) {
                 Ok(r) => Outcome {
                     title: match r.parts {
                         1 => format!("Created {}", named_only(&r.output)),
@@ -595,6 +613,32 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             }
         }
     }
+}
+
+/// Notes what went wrong with an archive, and where `writing` says if Windows refused something. A
+/// password isn't a problem, and neither is the question about an archive that swells up.
+#[track_caller]
+pub fn trouble(writing: Problem, e: &Error) {
+    let (problem, detail) = match e {
+        Error::Cancelled | Error::Password { .. } | Error::Bomb(_) => return,
+        Error::Corrupt(_) => (Problem::Damaged, Detail::None),
+        Error::Unsupported(_) => (Problem::Unsupported, Detail::None),
+        Error::Missing(_) => (Problem::PartMissing, Detail::None),
+        Error::Limit(_) => (Problem::TooBig, Detail::None),
+        Error::Io { source, .. } => (writing, source.into()),
+    };
+    note_rarely(problem, detail);
+}
+
+/// The same for a report, which can also have problems with a few of the files.
+#[track_caller]
+fn told(writing: Problem, report: Result<Report>) -> Result<Report> {
+    match &report {
+        Ok(r) if !r.problems.is_empty() => note_rarely(Problem::UnpackSome, Detail::None),
+        Ok(_) => {}
+        Err(e) => trouble(writing, e),
+    }
+    report
 }
 
 fn many(
@@ -709,9 +753,11 @@ fn explorer(prefix: &str, path: &Path) {
     use std::os::windows::process::CommandExt;
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let windows = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-    let _ = std::process::Command::new(windows.join("explorer.exe"))
-        .raw_arg(format!("{prefix}\"{}\"", path.display()))
-        .spawn();
+    let mut command = std::process::Command::new(windows.join("explorer.exe"));
+    command.raw_arg(format!("{prefix}\"{}\"", path.display()));
+    if let Err(e) = shoko_shell::quietly(|| command.spawn()) {
+        note(Problem::ExplorerStart, &e);
+    }
 }
 
 #[cfg(not(windows))]

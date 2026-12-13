@@ -92,7 +92,8 @@ The indexed `.tar.zst` is a normal `.tar.zst` to every other program.
 Select several files by pulling a rectangle over them, starting on any empty space, also right beside a name. Ctrl
 and Shift add to what is selected already, and Esc takes it back. The icon and the name drag the file itself.
 
-Settings (the gear, or Ctrl+comma) has themes, defaults for new archives, and updates.
+Settings (the gear, or Ctrl+comma) has themes, defaults for new archives, updates, and a
+list of what went wrong lately, which holds no names and stays on your PC.
 
 `build-support/make-setup.ps1` builds `dist/Shoko-Setup.exe`. To release, raise the version in `Cargo.toml`, build, and
 publish a GitHub release tagged `v1.2.3` with that file attached. Shoko looks for exactly that name.
@@ -100,6 +101,7 @@ publish a GitHub release tagged `v1.2.3` with that file attached. Shoko looks fo
 - `crates/core`: the engine, no UI code
 - `crates/app`: the window and the right-click actions
 - `crates/shell`: dragging and copying files to other programs
+- `crates/problems`: the list of what went wrong
 - `crates/setup`: the installer and uninstaller
 - `crates/look`: colours, fonts and controls shared by both
 - `crates/cli`: the command-line tool

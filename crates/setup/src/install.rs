@@ -322,14 +322,43 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
         win::refresh_explorer();
     }
     step(job, 0.85, "Tidying up");
-    // Settings, the list of recent archives and the right-click scratch folder.
-    let _ = fs::remove_file(places.roaming.join(r"Shoko\recent.txt"));
-    let _ = fs::remove_file(places.roaming.join(r"Shoko\settings.txt"));
-    let _ = fs::remove_dir(places.roaming.join("Shoko"));
-    let _ = fs::remove_dir_all(places.local.join(r"Shoko\spool"));
-    let _ = fs::remove_dir(places.local.join("Shoko"));
+    forget(&places.roaming.join("Shoko"), &places.local.join("Shoko"), shoko_shell::raised());
     step(job, 1.0, "Done");
     Ok(())
+}
+
+/// Removes the settings, the list of recent archives, the list of problems and the right-click scratch
+/// folder. Only files Shoko makes go, never whatever else is there.
+///
+/// Anyone can put a link in place of these folders, so with an administrator's rights nothing behind one is
+/// removed. Without those rights a link is one the person made themself, to keep a folder on another drive.
+fn forget(roaming: &Path, local: &Path, raised: bool) {
+    let trusted = |dir: &Path| !raised || fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if trusted(roaming) {
+        for name in ["recent.txt", "settings.txt"] {
+            let _ = fs::remove_file(roaming.join(name));
+        }
+        let _ = fs::remove_dir(roaming);
+    }
+    if !trusted(local) {
+        return;
+    }
+    let problems = local.join("Problems");
+    if trusted(&problems) {
+        // Another program may be reading one of them, so this is tried for a moment.
+        for wait in [0, 250, 250, 500] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            for name in ["problems.txt", "problems.tmp", "open.txt"] {
+                let _ = fs::remove_file(problems.join(name));
+            }
+            if fs::remove_dir(&problems).is_ok() || !problems.exists() {
+                break;
+            }
+        }
+    }
+    // If this one is a link, only the link goes.
+    let _ = fs::remove_dir_all(local.join("spool"));
+    let _ = fs::remove_dir(local);
 }
 
 /// Only Shoko's own files, then the folder if nothing else is in it.
@@ -358,4 +387,72 @@ pub fn opens(link: &Path, exe: &Path) -> bool {
 
 fn same(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(at: &Path, to: &Path) {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
+        assert!(made.unwrap().status.success());
+    }
+
+    /// The folders as Shoko leaves them, and a file of someone else's beside the list of problems.
+    fn fill(root: &Path) {
+        for (file, text) in [
+            (r"roaming\settings.txt", "theme=Windows"),
+            (r"roaming\recent.txt", ""),
+            (r"local\Problems\problems.txt", ""),
+            (r"local\Problems\open.txt", "1"),
+            (r"local\spool\zip\leader", ""),
+            (r"local\spool\problems\leader", ""),
+        ] {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+    }
+
+    #[test]
+    fn nothing_stays_and_links_lead_nowhere() {
+        let root = std::env::temp_dir().join(format!("shoko-forget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (mine, other) = (root.join("mine"), root.join("other"));
+        let (roaming, local) = (mine.join("roaming"), mine.join("local"));
+        for raised in [false, true] {
+            fill(&mine);
+            forget(&roaming, &local, raised);
+            assert!(!roaming.exists() && !local.exists());
+        }
+        // Someone else's file stays, and the folder with it.
+        fill(&mine);
+        fs::write(local.join(r"Problems\theirs.txt"), "x").unwrap();
+        forget(&roaming, &local, false);
+        let left = |d: &Path| fs::read_dir(d).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
+        assert_eq!((left(&local), left(&local.join("Problems"))), (vec!["Problems".into()], vec!["theirs.txt".into()]));
+        fs::remove_dir_all(&local).unwrap();
+
+        // Links in place of the folders: an administrator's rights aren't used behind them.
+        fill(&other);
+        link(&roaming, &other.join("roaming"));
+        link(&local, &other.join("local"));
+        forget(&roaming, &local, true);
+        assert!(other.join(r"roaming\settings.txt").exists() && other.join(r"local\Problems\problems.txt").exists());
+        assert!(other.join(r"local\spool\zip\leader").exists());
+        // The person's own rights: it goes.
+        forget(&roaming, &local, false);
+        assert!(!other.join(r"roaming\settings.txt").exists() && !other.join(r"local\Problems").exists());
+
+        // The same one folder further down.
+        fs::remove_dir_all(&mine).unwrap();
+        fill(&other);
+        fs::create_dir_all(&local).unwrap();
+        link(&local.join("Problems"), &other.join(r"local\Problems"));
+        link(&local.join("spool"), &other.join(r"local\spool"));
+        forget(&roaming, &local, true);
+        assert!(other.join(r"local\Problems\problems.txt").exists());
+        assert!(other.join(r"local\spool\zip\leader").exists() && !local.join("spool").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

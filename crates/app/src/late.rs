@@ -9,6 +9,7 @@
 
 use crate::jobs::{Job, Task};
 use shoko_core::Password;
+use shoko_problems::{Problem, note};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -46,7 +47,7 @@ pub fn ask(question: Question, archive: &Path) -> io::Result<Option<String>> {
 }
 
 fn answer(run: &mut Command) -> io::Result<Option<String>> {
-    let mut other = run.spawn()?;
+    let mut other = shoko_shell::quietly(|| run.spawn())?;
     // Closes when this Shoko ends, however it ends. See `follow`.
     let _open = other.stdin.take();
     let said = other.wait_with_output()?;
@@ -101,7 +102,10 @@ pub fn unpack(mut task: Task, into: &Path, mut ask: impl FnMut(Question, &Path) 
         let said = match ask(question, &archive) {
             Ok(Some(said)) => said,
             Ok(None) => return End::Cancelled,
-            Err(_) => return End::Mute,
+            Err(e) => {
+                note(Problem::AskWindow, &e);
+                return End::Mute;
+            }
         };
         task = match question {
             Question::Anyway => task.trust(),

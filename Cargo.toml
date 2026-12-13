@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup", "crates/shell", "crates/menu"]
+members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup", "crates/shell", "crates/menu", "crates/problems"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false

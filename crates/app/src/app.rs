@@ -7,6 +7,7 @@ use crate::browse::{Act, Browser, Loading, TempDir, menu_item};
 use crate::jobs::{self, Job, Outcome, Pack, Stage, Task, count};
 use crate::late::{self, End, Question};
 use crate::preview::{Preview, Source, Wish};
+use crate::problem_page::ProblemPage;
 use crate::settings::{self, Settings};
 use crate::spool::data_dir;
 use crate::updates::{self, State, Updates};
@@ -16,6 +17,7 @@ use shoko_core::{
     NameEncoding, Password, Selection,
 };
 use shoko_look::*;
+use shoko_problems::{Detail, Problem, note, note_rarely};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -266,6 +268,8 @@ pub struct App {
     settings: Settings,
     /// The settings page is open.
     page: bool,
+    /// The list of problems is, on top of the settings.
+    problems: Option<ProblemPage>,
     updates: Updates,
     /// Whether Windows is in dark mode, as last heard.
     windows_dark: bool,
@@ -295,7 +299,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, start: Start, settings: Settings, small: bool) -> App {
+    pub fn new(cc: &eframe::CreationContext, start: Start, settings: Settings, small: bool, crashed: bool) -> App {
         let windows_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
         install(&cc.egui_ctx, settings.look(windows_dark));
         title_bar(&cc.egui_ctx, &settings);
@@ -303,6 +307,7 @@ impl App {
             small,
             settings,
             page: false,
+            problems: None,
             updates: Updates::new(),
             windows_dark,
             recent: if small { vec![] } else { read_recent() },
@@ -332,6 +337,14 @@ impl App {
             Start::AskCreate(files) => app.dialog = Some(Dialog::create(&app.settings, files)),
             Start::Question(question, archive) => app.dialog = Some(Dialog::question(question, &archive)),
             Start::Job(job) => app.job = Some(*job),
+        }
+        if crashed && !small {
+            app.say("Shoko didn't close properly last time. Settings, Problems says more.");
+        }
+        if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc)
+            && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
+        {
+            shoko_shell::at_sign_out(window.hwnd.get(), shoko_problems::finish);
         }
         std::thread::spawn(move || {
             shoko_core::tidy_up();
@@ -650,7 +663,10 @@ impl App {
     fn copied(&mut self, files: &[PathBuf]) {
         match shoko_shell::copy(files) {
             true => self.say(format!("Copied {}. Paste in any folder.", count(files.len() as u64, "item"))),
-            false => self.say("Windows did not accept the copy. Try again."),
+            false => {
+                note(Problem::Clipboard, Detail::None);
+                self.say("Windows did not accept the copy. Try again.");
+            }
         }
     }
 
@@ -686,8 +702,9 @@ impl App {
             let path = into.join(name);
             let made = std::fs::create_dir_all(&into);
             let made = made.and_then(|()| if is_dir { std::fs::create_dir(&path) } else { std::fs::write(&path, "") });
-            if made.is_ok() {
-                files.push(path);
+            match made {
+                Ok(()) => files.push(path),
+                Err(e) => note_rarely(Problem::DragPrepare, &e),
             }
         }
         if files.is_empty() {
@@ -1233,7 +1250,10 @@ impl eframe::App for App {
                 Err(Error::Password { wrong }) => {
                     self.dialog = Some(Dialog::password(locked_title(&path), wrong, Then::Load(path, encoding, nest)));
                 }
-                Err(e) => self.say(jobs::explain(&e)),
+                Err(e) => {
+                    jobs::trouble(Problem::Read, &e);
+                    self.say(jobs::explain(&e));
+                }
             }
         }
         if !self.small {
@@ -1247,6 +1267,9 @@ impl eframe::App for App {
                 self.page = !self.page;
             }
             self.update(ui.ctx(), busy);
+            if !self.page {
+                self.problems = None;
+            }
             if self.page {
                 self.settings_ui(ui, !busy);
             } else if waiting {
@@ -1290,9 +1313,17 @@ impl eframe::App for App {
 
 impl App {
     fn settings_ui(&mut self, ui: &mut Ui, active: bool) {
+        if let Some(page) = &mut self.problems {
+            if page.ui(ui, active) {
+                self.problems = None;
+            }
+            return;
+        }
         let mut new = self.settings.clone();
-        if settings::page(ui, &mut new, &mut self.updates, active) {
-            self.page = false;
+        match settings::page(ui, &mut new, &mut self.updates, active) {
+            Some(settings::Leave::Done) => self.page = false,
+            Some(settings::Leave::Problems) => self.problems = Some(ProblemPage::default()),
+            None => {}
         }
         if new == self.settings {
             return;
@@ -1331,12 +1362,15 @@ impl App {
         if let State::Ready(setup) = &self.updates.state
             && !busy
         {
-            match std::process::Command::new(setup).arg("--update").spawn() {
+            match shoko_shell::quietly(|| std::process::Command::new(setup).arg("--update").spawn()) {
                 Ok(_) => {
                     self.updates.state = State::Idle;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-                Err(e) => self.updates.state = State::Failed(format!("The update didn't start ({e}).")),
+                Err(e) => {
+                    note(Problem::UpdateStart, &e);
+                    self.updates.state = State::Failed(format!("The update didn't start ({e})."));
+                }
             }
         }
     }
@@ -1373,7 +1407,7 @@ impl App {
                             self.updates.download(ui.ctx());
                         }
                         if button_at(ui, button(114.0, 102.0), "What's new", Kind::Quiet, true, 1.0) {
-                            shoko_shell::open(&page);
+                            settings::open(&page);
                         }
                         if button_at(ui, button(220.0, 62.0), "Later", Kind::Quiet, true, 1.0) {
                             self.updates.card = false;
@@ -1966,7 +2000,10 @@ fn read_recent() -> Vec<PathBuf> {
 fn write_recent(list: &[PathBuf]) {
     let Some(file) = recent_file() else { return };
     let text: Vec<_> = list.iter().take(8).filter_map(|p| p.to_str()).collect();
-    let _ = std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(file, text.join("\n")));
+    let saved = std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(file, text.join("\n")));
+    if let Err(e) = saved {
+        note(Problem::RecentSave, &e);
+    }
 }
 
 fn remember(path: &Path) {

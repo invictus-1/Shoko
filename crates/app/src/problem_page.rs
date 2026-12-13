@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
+//! What went wrong lately, as a list for people and as a report to copy. Both hold only Shoko's own words
+//! and a few numbers; see `shoko_problems`.
+
+use crate::jobs::count;
+use egui::{Rect, RichText, Ui, UiBuilder, pos2, vec2};
+use shoko_look::*;
+use shoko_problems::Shown;
+use std::time::{Duration, Instant};
+
+/// What the log said a moment ago.
+struct Seen {
+    here: bool,
+    on: bool,
+    list: Vec<Shown>,
+    report: String,
+    at: Instant,
+}
+
+#[derive(Default)]
+pub struct ProblemPage {
+    seen: Option<Seen>,
+    copied: bool,
+    /// The file couldn't be emptied or switched off, so it would be wrong to act as if it was.
+    stuck: bool,
+}
+
+impl ProblemPage {
+    fn look(&mut self) {
+        let here = shoko_problems::is_here();
+        let (list, report) = if here { (shoko_problems::list(), shoko_problems::report()) } else { Default::default() };
+        // Copied is what was on the screen then.
+        self.copied &= self.seen.as_ref().is_some_and(|s| s.report == report);
+        self.seen = Some(Seen { here, on: shoko_problems::is_on(), list, report, at: Instant::now() });
+    }
+
+    /// Returns true when the page should close.
+    pub fn ui(&mut self, ui: &mut Ui, active: bool) -> bool {
+        // Other windows may hand something over meanwhile.
+        if self.seen.as_ref().is_none_or(|s| s.at.elapsed() > Duration::from_secs(2)) {
+            self.look();
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        let Some(seen) = &self.seen else { return false };
+        let full = ui.max_rect();
+        let width = (full.width() - 64.0).min(640.0);
+        let left = full.center().x - width / 2.0;
+        let head = pos2(left, full.top() + 36.0);
+        line(ui.painter(), head, "Problems", bold(24.0), theme().ink, 300.0);
+        let back = Rect::from_min_size(pos2(left + width - 92.0, head.y - 18.0), vec2(92.0, 36.0));
+        let mut close = button_at(ui, back, "Back", Kind::Primary, true, 1.0);
+        close |= active && ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+        let (mut on, mut clear, mut copy) = (seen.on, false, false);
+        let area = Rect::from_min_max(pos2(left, full.top() + 66.0), pos2(full.right() - 4.0, full.bottom()));
+        ui.scope_builder(UiBuilder::new().max_rect(area).id_salt("problem page"), |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.set_max_width(width);
+                text(
+                    ui,
+                    "When something goes wrong, Shoko writes down what, where and when, so it's easier to fix. It never \
+                     writes down names of archives, files or folders, or anything you typed. The list stays on this PC, \
+                     and Shoko removes entries older than 30 days.",
+                );
+                ui.add_space(10.0);
+                if !seen.here {
+                    text(ui, "Another Shoko window keeps the list. Look there, or close that window.");
+                    return;
+                }
+                if seen.list.is_empty() {
+                    text(ui, if seen.on { "The list is empty." } else { "Recording is off." });
+                }
+                for entry in &seen.list {
+                    card(ui, |ui| one(ui, entry));
+                }
+                if !seen.list.is_empty() {
+                    title(ui, "Report");
+                    text(ui, "This is all that gets copied. Shoko never sends it: paste it wherever you ask for help.");
+                    card(ui, |ui| {
+                        ui.add(egui::Label::new(RichText::new(&seen.report).size(12.5).color(theme().ink)).wrap());
+                    });
+                    let r = ui.allocate_exact_size(vec2(width, 44.0), egui::Sense::hover()).0;
+                    let button = |x: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.top() + 4.0), vec2(w, 36.0));
+                    copy = button_at(ui, button(0.0, 118.0), "Copy report", Kind::Primary, true, 1.0);
+                    clear = button_at(ui, button(126.0, 104.0), "Delete all", Kind::Plain, true, 1.0);
+                    if self.copied {
+                        let at = pos2(r.left() + 246.0, r.center().y);
+                        line(ui.painter(), at, "Copied.", font(13.0), theme().muted, 100.0);
+                    }
+                }
+                title(ui, "Recording");
+                let r = ui.allocate_exact_size(vec2(width, 36.0), egui::Sense::hover()).0;
+                toggle_at(ui, r, "Keep a list of problems", &mut on, 1.0);
+                text(ui, "Turning it off also deletes the list.");
+                if self.stuck {
+                    let why = "That didn't work, so nothing has changed. Another program may be using the file with the \
+                               list. Wait a moment and try again.";
+                    ui.add(egui::Label::new(RichText::new(why).size(13.0).color(theme().accent_ink)).wrap());
+                }
+                ui.add_space(32.0);
+            });
+        });
+        if copy {
+            ui.ctx().copy_text(seen.report.clone());
+            self.copied = true;
+        }
+        if on != seen.on {
+            self.stuck = !shoko_problems::set_on(on);
+            self.look();
+        } else if clear {
+            self.stuck = !shoko_problems::clear();
+            self.look();
+        }
+        close
+    }
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    ui.add_space(18.0);
+    ui.label(RichText::new(text).font(bold(16.0)).color(theme().ink));
+    ui.add_space(4.0);
+}
+
+fn text(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).size(13.0).color(theme().muted)).wrap());
+}
+
+fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(theme().surface).corner_radius(10.0).inner_margin(14.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        content(ui);
+    });
+    ui.add_space(4.0);
+}
+
+fn one(ui: &mut Ui, e: &Shown) {
+    let times = if e.times > 1 { format!("  ·  {}", count(e.times.into(), "time")) } else { String::new() };
+    ui.label(RichText::new(e.place).font(bold(14.5)).color(theme().ink));
+    ui.label(RichText::new(format!("{}{times}", e.when)).size(12.5).color(theme().faint));
+    ui.add(egui::Label::new(RichText::new(e.what).size(13.5).color(theme().ink)).wrap());
+    text(ui, e.fix);
+    let detail = if e.detail.is_empty() { String::new() } else { format!("  ·  {}", e.detail) };
+    let small = format!("code {}{detail}  ·  {}  ·  Shoko {}", e.code, e.spot, e.version);
+    ui.label(RichText::new(small).size(12.0).color(theme().faint));
+}

@@ -4,11 +4,12 @@
 //! A quick look at a picture or text file. Files in archives are read straight into memory, so
 //! nothing is written to disk.
 
-use crate::jobs::{explain, size};
+use crate::jobs::{explain, size, trouble};
 use egui::{Align2, Color32, ColorImage, Key, Rect, Ui, UiBuilder, pos2, vec2};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use shoko_core::{Control, Error, ExtractOptions, names};
 use shoko_look::*;
+use shoko_problems::Problem;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -93,7 +94,10 @@ impl Preview {
                 Ok(Look::Text { text, cut }) => State::Text { text, cut },
                 Ok(Look::Nothing(why)) => State::Nothing(why),
                 Err(Error::Password { wrong }) => return Some(Wish::Unlock { wrong }),
-                Err(e) => State::Nothing(explain(&e)),
+                Err(e) => {
+                    trouble(Problem::Read, &e);
+                    State::Nothing(explain(&e))
+                }
             };
         }
         let full = ui.max_rect();

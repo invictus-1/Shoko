@@ -5,6 +5,7 @@
 //! there is no network code in Shoko. A download only runs if it matches the SHA-256 GitHub gives and
 //! carries the suite's signature for exactly that version.
 
+use shoko_problems::{Detail, Problem, note};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -76,11 +77,18 @@ impl Updates {
         Updates { state: State::Idle, card: false, next: Instant::now() }
     }
 
-    pub fn check(&mut self, ctx: &egui::Context) {
+    /// `asked` by the user. Otherwise being offline is nothing to note.
+    pub fn check(&mut self, ctx: &egui::Context, asked: bool) {
         let (send, result) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = send.send(latest());
+            let answer = latest().map_err(|(why, detail)| {
+                if asked {
+                    note(Problem::UpdateCheck, detail);
+                }
+                why.to_owned()
+            });
+            let _ = send.send(answer);
             ctx.request_repaint();
         });
         self.card = false;
@@ -96,7 +104,7 @@ impl Updates {
                 let now = now();
                 // A clock that was set back must not stop the checks.
                 if (now < checked || now - checked >= EVERY) && automatic() {
-                    self.check(ctx);
+                    self.check(ctx, false);
                     self.card = true;
                 }
             }
@@ -182,16 +190,20 @@ fn curl(url: &str, seconds: u32) -> Command {
     command
 }
 
-fn latest() -> Result<Option<Release>, String> {
+/// What to say if that fails, and GitHub's answer as a number.
+fn latest() -> Result<Option<Release>, (&'static str, Detail)> {
     let mut command = curl(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 20);
     let out = command.args(["--max-filesize", "4000000", "-w", "\n%{http_code}"]).output();
-    let out = out.ok().filter(|o| o.status.success()).ok_or("Shoko couldn't reach GitHub.")?;
+    let out = out.ok().filter(|o| o.status.success()).ok_or(("Shoko couldn't reach GitHub.", Detail::None))?;
     let text = String::from_utf8_lossy(&out.stdout);
     match text.rsplit_once('\n') {
-        Some((body, "200")) => parse(body, REPO).map(Some).ok_or_else(|| "The newest release has no setup yet.".into()),
+        Some((body, "200")) => {
+            parse(body, REPO).map(Some).ok_or(("The newest release has no setup yet.", Detail::None))
+        }
         Some((_, "404")) => Ok(None),
-        Some((_, "403" | "429")) => Err("GitHub is busy. Try again in an hour.".into()),
-        _ => Err("GitHub didn't answer properly.".into()),
+        Some((_, "403" | "429")) => Err(("GitHub is busy. Try again in an hour.", Detail::None)),
+        Some((_, code)) => Err(("GitHub didn't answer properly.", code.parse().map_or(Detail::None, Detail::Http))),
+        None => Err(("GitHub didn't answer properly.", Detail::None)),
     }
 }
 
@@ -224,7 +236,10 @@ fn number(version: &str) -> Option<(u32, u32, u32)> {
 fn fetch(release: &Release, file: &Path) -> Result<(), String> {
     let folder = crate::jobs::parent(file);
     let result = std::fs::create_dir_all(folder)
-        .map_err(|e| format!("The update couldn't be saved ({e})."))
+        .map_err(|e| {
+            note(Problem::UpdateSave, &e);
+            format!("The update couldn't be saved ({e}).")
+        })
         .and_then(|()| fetch_into(release, file));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(folder);
@@ -236,20 +251,30 @@ fn fetch_into(release: &Release, file: &Path) -> Result<(), String> {
     let mut command = curl(&release.url(REPO), 1800);
     command.args(["--fail", "--max-filesize", &release.size.to_string(), "-o"]).arg(file);
     if !command.output().is_ok_and(|o| o.status.success()) {
+        note(Problem::UpdateDownload, Detail::None);
         return Err("The download stopped. Try again.".into());
     }
-    let sums = shoko_core::checksums(file, &Default::default()).map_err(|e| crate::jobs::explain(&e))?;
+    let sums = shoko_core::checksums(file, &Default::default()).map_err(|e| {
+        crate::jobs::trouble(Problem::UpdateSave, &e);
+        crate::jobs::explain(&e)
+    })?;
     if sums.sha256 != release.sha256 {
+        note(Problem::UpdateDamaged, Detail::None);
         return Err("The download was damaged, so Shoko threw it away.".into());
     }
     let mut command = curl(&format!("{}.sig", release.url(REPO)), 30);
     let out = command.args(["--fail", "--max-filesize", "4000"]).output();
-    let sig =
-        out.ok().filter(|o| o.status.success()).ok_or("The update's signature couldn't be fetched. Try again.")?;
+    let sig = out.ok().filter(|o| o.status.success()).ok_or_else(|| {
+        note(Problem::UpdateUnsafe, Detail::None);
+        "The update's signature couldn't be fetched. Try again."
+    })?;
     let setup = std::fs::read(file).map_err(|e| format!("The update couldn't be read ({e})."))?;
     match genuine(&setup, &sig.stdout, &release.version) {
         true => Ok(()),
-        false => Err("The update isn't signed by Shoko's maker, so Shoko threw it away.".into()),
+        false => {
+            note(Problem::UpdateUnsafe, Detail::None);
+            Err("The update isn't signed by Shoko's maker, so Shoko threw it away.".into())
+        }
     }
 }
 

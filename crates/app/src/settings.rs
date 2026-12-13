@@ -9,6 +9,7 @@ use crate::updates::{self, State, Updates};
 use egui::{Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{CreateOptions, Destination, ExtractOptions};
 use shoko_look::*;
+use shoko_problems::{Detail, Problem, note};
 use std::path::PathBuf;
 
 pub const FORMATS: [&str; 3] = ["Zip, for anyone", "7z, smallest", "Fast, for you"];
@@ -67,7 +68,8 @@ impl Settings {
     /// False if it could not be saved.
     pub fn save(&self) -> bool {
         let Some(file) = file() else { return false };
-        std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(&file, self.text())).is_ok()
+        let saved = std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(&file, self.text()));
+        saved.inspect_err(|e| note(Problem::SettingsSave, e)).is_ok()
     }
 
     /// What changed since `before`, and for the rest what `now` says.
@@ -150,6 +152,14 @@ pub fn effort(level: usize) -> CreateOptions {
 fn setup() -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?.with_file_name("Uninstall Shoko.exe");
     path.is_file().then_some(path)
+}
+
+/// Opens a web page, or one of Windows' settings.
+#[track_caller]
+pub fn open(page: &str) {
+    if !shoko_shell::open(page) {
+        note(Problem::PageOpen, Detail::None);
+    }
 }
 
 struct Page<'a> {
@@ -242,8 +252,14 @@ impl Page<'_> {
     }
 }
 
-/// Returns true when the page should close.
-pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) -> bool {
+/// What the page was left for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Leave {
+    Done,
+    Problems,
+}
+
+pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) -> Option<Leave> {
     let full = ui.max_rect();
     let width = (full.width() - 64.0).min(640.0);
     let left = full.center().x - width / 2.0;
@@ -252,6 +268,7 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
     let done = Rect::from_min_size(pos2(left + width - 92.0, head.y - 18.0), vec2(92.0, 36.0));
     let mut close = button_at(ui, done, "Done", Kind::Primary, true, 1.0);
     close |= active && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut leave = close.then_some(Leave::Done);
 
     let area = Rect::from_min_max(pos2(left, full.top() + 66.0), pos2(full.right() - 4.0, full.bottom()));
     ui.scope_builder(UiBuilder::new().max_rect(area).id_salt("settings page"), |ui| {
@@ -284,25 +301,34 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
 
             p.title("Windows");
             if p.button("Open archives with Shoko", "Default apps", Kind::Plain, true) {
-                shoko_shell::open(shoko_shell::DEFAULT_APPS);
+                open(shoko_shell::DEFAULT_APPS);
             }
             let setup = setup();
             if p.button("Right-click menu and shortcuts", "Change", Kind::Plain, setup.is_some())
                 && let Some(setup) = setup
             {
-                let _ = std::process::Command::new(setup).arg("--change").spawn();
+                let started = shoko_shell::quietly(|| std::process::Command::new(setup).arg("--change").spawn());
+                if let Err(e) = started {
+                    note(Problem::SetupStart, &e);
+                }
             }
+
+            p.title("Problems");
+            if p.button("What went wrong lately", "Show", Kind::Plain, true) {
+                leave = Some(Leave::Problems);
+            }
+            p.about("Never names of your files or folders, or anything you typed. It stays on this PC.");
 
             p.title("About");
             if p.button("Shoko is free, made by invictus-1", "Official page", Kind::Plain, true) {
-                shoko_shell::open(updates::HOME);
+                open(updates::HOME);
             }
             p.about("If you paid someone for it, the money didn't go to the people who made it.");
             p.about("Free software under the GPLv3 with additional terms. It comes without any warranty.");
             p.row(32.0);
         });
     });
-    close
+    leave
 }
 
 fn update_rows(p: &mut Page, updates: &mut Updates) {
@@ -324,7 +350,7 @@ fn update_rows(p: &mut Page, updates: &mut Updates) {
         let ctx = p.ui.ctx().clone();
         match &updates.state {
             State::Found(_) => updates.download(&ctx),
-            _ => updates.check(&ctx),
+            _ => updates.check(&ctx, true),
         }
     }
     if let State::Loading(_) = &updates.state {

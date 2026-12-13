@@ -388,7 +388,8 @@ impl Setup {
     }
 
     fn open_shoko(&mut self, ui: &Ui) {
-        match std::process::Command::new(self.places.exe()).current_dir(&self.places.dir).spawn() {
+        let mut shoko = std::process::Command::new(self.places.exe());
+        match shoko_shell::quietly(|| shoko.current_dir(&self.places.dir).spawn()) {
             Ok(_) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             Err(e) => self.go(Screen::Failed(format!("{EXE} didn't start ({e})."))),
         }

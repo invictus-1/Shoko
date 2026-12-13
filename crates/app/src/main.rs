@@ -25,6 +25,7 @@ mod jobs;
 mod late;
 mod model;
 mod preview;
+mod problem_page;
 #[cfg(debug_assertions)]
 mod robot;
 mod settings;
@@ -39,6 +40,12 @@ use std::time::Duration;
 const PATIENCE: Duration = Duration::from_millis(250);
 
 fn main() -> eframe::Result {
+    let result = run();
+    shoko_problems::finish();
+    result
+}
+
+fn run() -> eframe::Result {
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let verb = args.first().and_then(|a| a.to_str()).and_then(|a| a.strip_prefix("--")).map(str::to_owned);
     if verb.is_some() {
@@ -52,6 +59,11 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    // The second Shoko in a drop only asks. One that runs as administrator could be led to write in a folder
+    // only administrators may, by a link someone else put there.
+    let asks = verb.as_deref().is_some_and(|v| late::Question::from_verb(v).is_some());
+    let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !asks && !shoko_shell::raised());
+    let crashed = folder.is_some_and(|dir| shoko_problems::start(&dir));
     let settings = settings::Settings::load();
     let job = |task| app::Start::Job(Box::new(Job::start(task)));
     let start = match verb.as_deref() {
@@ -113,9 +125,10 @@ fn main() -> eframe::Result {
         app::Start::Job(job) => Some(job.ending()),
         _ => None,
     };
-    let app = move |cc: &eframe::CreationContext| app::App::new(cc, start, settings, small);
+    let app = move |cc: &eframe::CreationContext| app::App::new(cc, start, settings, small, crashed);
     let result = eframe::run_native("Shoko", options, Box::new(|cc| Ok(Box::new(app(cc)))));
     if let Err(e) = &result {
+        shoko_problems::note(shoko_problems::Problem::Page, shoko_problems::Detail::None);
         // Work that was already going on gets finished.
         let done = ending.map(|wait| wait());
         let done = done.map(|o| [vec![o.title], o.problems, o.notes].concat().join("\n")).unwrap_or_default();

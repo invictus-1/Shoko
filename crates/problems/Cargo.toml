@@ -1,0 +1,9 @@
+[package]
+name = "shoko-problems"
+version.workspace = true
+# `problems.rs` is the same file in every app of the suite, and this is what all of them understand.
+edition = "2021"
+license.workspace = true
+publish.workspace = true
+
+# No `unsafe_code = "forbid"`: `problems.rs` asks Windows for the time, its version and since when the PC runs.

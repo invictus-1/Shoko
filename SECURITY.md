@@ -42,7 +42,7 @@ if files were skipped. On drives without a Recycle Bin it stays where it is.
 Opening, dragging or copying a file out of an archive puts a normal, unencrypted copy in Windows' temporary folder.
 Opening an archive inside another one does too, until you leave it. Changing a locked 7z, or converting any archive,
 does the same beside the archive while it works. Quick look only uses memory. Copies are deleted when the change is
-done, when a drag is cancelled, or by Shoko the next time it starts after one day (opened files: one week). After a crash
+done, when a drag is cancelled or its question isn't answered, or by Shoko the next time it starts after one day (opened files: one week). After a crash
 or a power cut, Shoko removes its half-done work the next time it starts. Opened files are read-only copies, since
 changes to them would not reach the archive.
 
@@ -64,15 +64,30 @@ changes to them would not reach the archive.
   password, or 7z.
 - A password is kept in memory while its archive or job is open, and never saved. It is not wiped from memory
   afterwards. The command line reads it from the keyboard or a pipe, never from its arguments.
+- If files are dropped out of a locked archive, a second Shoko asks for the password, because Windows keeps the first one
+  busy until the drop is over. It answers through a pipe only the first one can read, and closes with it.
 - 7z has no tamper-proof seal, only checksums. Zip entries are sealed and checked.
+
+## The list of problems
+
+Settings, Problems shows what went wrong lately. It is in `%LOCALAPPDATA%\Shoko\Problems`, as plain text.
+
+- An entry is one of the fixed sentences in `crates/problems/src/problem_list.rs`, the time, the place in Shoko's own code,
+  and at most a number from Windows or GitHub. The code has no way to pass it a name, a path, an error's text or anything
+  typed. Wrong passwords are not noted at all.
+- Nothing is sent. Entries go after 30 days, the list can be switched off, and uninstalling removes it.
+- Only one Shoko keeps the list. Others that are open hand it four numbers in a small file.
+- A Shoko that was started as administrator notes nothing, because a planted link could make it write elsewhere. For the
+  same reason an uninstaller with those rights removes nothing behind a link.
 
 ## How it is checked
 
-- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with three written exceptions for Windows calls that Rust
+- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with four written exceptions for Windows calls that Rust
   cannot check. `crates/setup/src/win.rs` makes shortcuts and registry entries for the installer and never touches
   archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs or
-  the Recycle Bin, opens Windows' settings and the release page, asks how much memory is free, and hides
-  a password typed in the command line.
+  the Recycle Bin, opens Windows' settings and the release page, asks how much memory is free and whether it runs as administrator, hears when Windows signs
+  out, and hides a password typed in the command line. `crates/problems` asks for the local time, Windows' version and
+  since when the PC runs.
   `crates/menu` is the optional Windows 11 menu. It runs in its own process, reads the names of the chosen files and
   starts Shoko with them. It is not in the setup, see `build-support/menu.ps1`.
 - The only C code is libzstd. RAR files are read by a Rust library inside Shoko, not in a separate process: it has

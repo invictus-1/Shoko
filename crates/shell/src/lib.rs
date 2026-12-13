@@ -2,8 +2,9 @@
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
 //! Hands files to other programs by dragging or copying, sends them to the Recycle Bin, and opens web
-//! and settings pages. Also asks Windows how much memory is free. Like `setup/src/win.rs`, this file may make Windows calls that Rust cannot
-//! check. It only ever passes on names of files that already exist.
+//! and settings pages. Also asks Windows how much memory is free and whether Shoko runs as administrator, hears
+//! when Windows signs out, and keeps Windows' own error box away. Like `setup/src/win.rs`, this file may make
+//! Windows calls that Rust cannot check. It only ever passes on names of files that already exist.
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
@@ -11,7 +12,11 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use windows::Win32::Foundation::{
-    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, POINT, S_OK,
+    CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, HANDLE, HWND, LPARAM,
+    LRESULT, POINT, S_OK, WPARAM,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject,
@@ -19,21 +24,25 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Console::{
     ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
 };
+use windows::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode, THREAD_ERROR_MODE,
+};
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropSource, IDropSource_Impl, OleFlushClipboard,
     OleInitialize, OleSetClipboard,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, Common::ITEMIDLIST, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
-    FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, ILCreateFromPathW,
-    ILFree, IProgressDialog, IShellItem, IShellItemArray, PROGDLG_AUTOTIME, SHCreateShellItemArrayFromIDLists,
-    SHDoDragDrop, ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    BHID_DataObject, Common::ITEMIDLIST, DefSubclassProc, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE,
+    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
+    ILCreateFromPathW, ILFree, IProgressDialog, IShellItem, IShellItemArray, PROGDLG_AUTOTIME,
+    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SetWindowSubclass, ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DisableProcessWindowsGhosting, GetCursorPos, GetWindowThreadProcessId, SW_SHOWNORMAL, WindowFromPoint,
+    DisableProcessWindowsGhosting, GetCursorPos, GetWindowThreadProcessId, SW_SHOWNORMAL, WM_ENDSESSION,
+    WindowFromPoint,
 };
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, PCWSTR, Ref, Result, implement, w};
 
@@ -45,6 +54,54 @@ pub const DEFAULT_APPS: &str = "ms-settings:defaultapps?registeredAppUser=Shoko"
 pub fn open(page: &str) -> bool {
     // SAFETY: the text outlives the call. Above 32 means it worked.
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(page), None, None, SW_SHOWNORMAL).0 as usize > 32 }
+}
+
+/// Runs `start`, which starts a program. If that program's file is damaged, Windows would show a box of
+/// its own and hold Shoko up until someone closes it. This way the start just fails.
+pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
+    let mut before = THREAD_ERROR_MODE(0);
+    // SAFETY: changes how this thread hears about errors, and puts it back.
+    unsafe {
+        let set = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, Some(&mut before)).is_ok();
+        let result = start();
+        if set {
+            let _ = SetThreadErrorMode(before, None);
+        }
+        result
+    }
+}
+
+/// Whether someone chose "Run as administrator". Not where Windows gives every program those rights.
+pub fn raised() -> bool {
+    let (mut token, mut kind, mut size) = (HANDLE::default(), TOKEN_ELEVATION_TYPE(0), 0);
+    let room = size_of::<TOKEN_ELEVATION_TYPE>() as u32;
+    // SAFETY: the answer fits in `kind`, whose size is given, and the token is closed once.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return true;
+        }
+        let into = Some((&raw mut kind).cast());
+        let asked = GetTokenInformation(token, TokenElevationType, into, room, &mut size);
+        let _ = CloseHandle(token);
+        asked.is_err() || kind == TokenElevationTypeFull
+    }
+}
+
+/// Calls `then` when Windows signs out or shuts down: it ends Shoko without the usual way out. Call it on
+/// the window's own thread.
+pub fn at_sign_out(window: isize, then: fn()) {
+    // SAFETY: `heard` lives as long as the program, and gets `then` back as it was.
+    let _ = unsafe { SetWindowSubclass(HWND(window as _), Some(heard), 1, then as usize) };
+}
+
+extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, then: usize) -> LRESULT {
+    // SAFETY: `then` is the function `at_sign_out` was given. The rest goes on as it came.
+    unsafe {
+        if message == WM_ENDSESSION && w.0 != 0 {
+            std::mem::transmute::<usize, fn()>(then)();
+        }
+        DefSubclassProc(window, message, w, l)
+    }
 }
 
 /// Memory no program is using, in bytes. 0 if Windows doesn't say.
@@ -309,6 +366,16 @@ mod tests {
             assert_eq!(source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_DROP);
             assert_eq!(calls.get(), 1);
         }
+    }
+
+    /// Without `quietly`, Windows would show a box here and wait for someone to close it.
+    #[test]
+    fn a_damaged_program_just_fails_to_start() {
+        let exe = std::env::temp_dir().join(format!("shoko-damaged-{}.exe", std::process::id()));
+        std::fs::write(&exe, [b"MZ".as_slice(), &[0; 600]].concat()).unwrap();
+        let started = quietly(|| std::process::Command::new(&exe).spawn());
+        std::fs::remove_file(&exe).unwrap();
+        assert!(matches!(started.unwrap_err().raw_os_error(), Some(193 | 216)));
     }
 
     /// Leaves two small files in the bin, so only on request.
