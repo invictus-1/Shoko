@@ -388,10 +388,10 @@ fn passwords() {
 fn old_zip_passwords_open() {
     let t = Temp::new();
     let mut zip = rawzip::ZipArchiveWriter::new(fs::File::create(t.join("old.zip")).unwrap());
-    for name in ["a.txt", "b.txt", "c.txt"] {
+    for (n, name) in ["a.txt", "b.txt", "c.txt", "d.txt"].into_iter().enumerate() {
         let (mut e, config) = zip.new_file(name).encrypted(true).start().unwrap();
         let check = (e.last_modified_dos().packed_time() >> 8) as u8;
-        let lock = rawzip::zipcrypto::Encryptor::new(&mut e, &[0x83, 0x70, 0x83, 0x58], [7; 11], check).unwrap();
+        let lock = rawzip::zipcrypto::Encryptor::new(&mut e, &[0x83, 0x70, 0x83, 0x58], [n as u8; 11], check).unwrap();
         let mut w = config.wrap(lock);
         std::io::Write::write_all(&mut w, name.as_bytes()).unwrap();
         let (_, d) = w.finish().unwrap();
@@ -408,8 +408,21 @@ fn old_zip_passwords_open() {
         assert!(matches!(result, Err(Error::Password { wrong: true })), "{n}: {result:?}");
     }
     let report = open("パス").unwrap();
-    assert_eq!((report.files, report.problems.len()), (3, 0), "{report:?}");
+    assert_eq!((report.files, report.problems.len()), (4, 0), "{report:?}");
     assert_eq!(fs::read(t.join("o/b.txt")).unwrap(), b"b.txt");
+
+    // Only a damaged file is wanted. The others show that the password is right.
+    let mut bytes = fs::read(t.join("old.zip")).unwrap();
+    let data = bytes.windows(5).position(|w| w == b"a.txt").unwrap() + 5 + 12;
+    bytes[data] ^= 1;
+    fs::write(t.join("old.zip"), bytes).unwrap();
+    let options = ExtractOptions {
+        password: Password::new("パス"),
+        selection: Some(Selection { names: ["a.txt".to_owned()].into(), skip: 0 }),
+        ..direct()
+    };
+    let report = x(&t.join("old.zip"), &t.join("bad"), &options).unwrap();
+    assert_eq!((report.files, report.problems.len()), (0, 1), "{report:?}");
 }
 
 /// One long LZMA2 stream made of many pieces, as 7-Zip writes them.

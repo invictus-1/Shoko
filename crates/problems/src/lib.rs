@@ -69,7 +69,7 @@ pub fn start(dir: &Path, expected: fn() -> bool) -> bool {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // The keeper's own part notes it better, with its place.
-        if ROLE.load(SeqCst) == GUEST && !expected() {
+        if ROLE.load(SeqCst) == GUEST && is_news(info) {
             hand_over(Problem::OtherCrash, Detail::None);
         }
         before(info);
@@ -105,16 +105,41 @@ fn keep() -> Result<bool, Keeper> {
     }
     *held = Some(lock);
     let crashed = problems::start(folder);
-    // A damaged archive that crashes a decoder is caught, and noted as a damaged archive.
     let crash = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !EXPECTED.get().is_some_and(|expected| expected()) {
+        if is_news(info) {
             crash(info);
         }
     }));
     ROLE.store(KEEPER, SeqCst);
     collect();
     Ok(crashed)
+}
+
+/// Whether a crash belongs in the list. A damaged archive can crash the decoder of someone else. That is
+/// caught, and noted as a damaged archive. A crash in Shoko's own code is always a mistake of ours.
+/// Either way once in a while is enough, as it could happen once per archive.
+fn is_news(info: &std::panic::PanicHookInfo) -> bool {
+    static LAST: Mutex<Vec<(String, u32, Instant)>> = Mutex::new(Vec::new());
+    let at =
+        info.location().filter(|at| is_ours(at.file())).map_or((String::new(), 0), |at| (at.file().into(), at.line()));
+    if at.1 == 0 && EXPECTED.get().is_some_and(|expected| expected()) {
+        return false;
+    }
+    // Waits for nobody in a crash.
+    let Ok(mut last) = LAST.try_lock() else { return true };
+    last.retain(|l| l.2.elapsed() < QUIET);
+    let new = !last.iter().any(|l| (&l.0, l.1) == (&at.0, at.1));
+    if new {
+        last.push((at.0, at.1, Instant::now()));
+    }
+    new
+}
+
+/// Cargo names the files of this project from its top folder, and those of others by their full path.
+fn is_ours(file: &str) -> bool {
+    let parts: Vec<&str> = file.split(['/', '\\']).collect();
+    matches!(parts[..], ["crates", _, "src", ..])
 }
 
 pub fn keeper() -> Keeper {
@@ -284,6 +309,15 @@ fn collect() {
 #[cfg(test)]
 mod handed_over {
     use super::*;
+
+    #[test]
+    fn our_own_crashes_are_told_apart() {
+        assert!(is_ours(file!()) && is_ours("crates\\core\\src\\create\\sevenz.rs"));
+        for other in ["~\\.cargo\\registry\\src\\x\\rars-1.0.0\\src\\lib.rs", "/rustc/1/library/core/src/option.rs", ""]
+        {
+            assert!(!is_ours(other), "{other}");
+        }
+    }
 
     #[test]
     fn only_numbers_of_ours_get_through() {

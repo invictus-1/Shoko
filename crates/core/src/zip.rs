@@ -140,7 +140,7 @@ impl Zip {
             pipeline::drain,
         )?;
         // The old encryption lets one wrong password in 256 through. Then nothing comes out right.
-        match nonsense.into_inner() && out.empty() {
+        match nonsense.into_inner() && out.empty() && !password.is_some_and(|p| self.surely_fits(p)) {
             true => Err(Error::Password { wrong: true }),
             false => Ok(()),
         }
@@ -158,6 +158,16 @@ impl Zip {
             wrong += u32::from(matches!(unlock(data.reader(), e, password), Err(Error::Password { .. })));
         }
         if wrong * 2 > tried { Err(Error::Password { wrong: true }) } else { Ok(()) }
+    }
+
+    /// Whether the password looks right for so many files that it can't be luck.
+    fn surely_fits(&self, password: &Password) -> bool {
+        let locked = self.entries.iter().filter(|e| e.info.encrypted && !e.info.is_dir).take(100);
+        let tries =
+            locked.filter_map(|e| Some(unlock(self.archive.get_entry(e.way).ok()?.reader(), e, password).is_ok()));
+        let (mut right, mut wrong) = (0, 0);
+        tries.for_each(|fits| *if fits { &mut right } else { &mut wrong } += 1);
+        right >= 3 && right > wrong
     }
 
     pub fn data_end(&self, e: &Entry) -> Result<u64> {

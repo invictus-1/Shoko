@@ -1323,6 +1323,16 @@ impl Browser {
         }
         tops
     }
+
+    /// Whether the archive has something else with the same name as one of `tops`. Both would come out.
+    pub fn twice(&self, selection: &Selection) -> bool {
+        let top = |id: &usize| self.tree.trail(*id).get(selection.skip).copied();
+        let tops: HashSet<usize> = self.selected.iter().filter_map(top).collect();
+        let folders: HashSet<usize> = tops.iter().map(|&t| self.tree.nodes[t].parent).collect();
+        let wanted: HashSet<&str> = tops.iter().map(|&t| self.tree.nodes[t].name.as_str()).collect();
+        let there = folders.iter().flat_map(|&f| &self.tree.nodes[f].children).map(|&i| &self.tree.nodes[i]);
+        there.filter(|n| !n.blocked && wanted.contains(n.name.as_str())).count() > wanted.len()
+    }
 }
 
 /// A line in a right-click menu. `keys` does the same without the menu.
@@ -1414,6 +1424,28 @@ mod tests {
     /// On a short name, and beside it.
     const NAME: f32 = 60.0;
     const BESIDE: f32 = 400.0;
+
+    #[test]
+    fn names_that_are_there_twice() {
+        let entry = |name: &str| EntryInfo {
+            name: name.into(),
+            size: 1,
+            packed: None,
+            modified: None,
+            is_dir: false,
+            encrypted: false,
+        };
+        // `tar` adds a newer version of a file behind the old one.
+        let tree = Tree::new(&["notes.txt", "a/b.txt", "a/c.txt", "b.txt", "notes.txt"].map(entry));
+        let mut b = Browser::folder(PathBuf::from("C:\\Made up"), tree);
+        for (id, twice) in
+            (1..b.tree.nodes.len()).map(|id| (id, b.tree.nodes[id].name == "notes.txt")).collect::<Vec<_>>()
+        {
+            b.selected = HashSet::from([id]);
+            let skip = b.tree.trail(id).len() - 1;
+            assert_eq!(b.twice(&Selection { names: HashSet::new(), skip }), twice, "{id}");
+        }
+    }
 
     impl Hands {
         fn new(files: usize) -> Hands {

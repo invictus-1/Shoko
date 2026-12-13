@@ -357,14 +357,14 @@ fn forget(roaming: &Path, local: &Path, raised: bool) {
         }
     }
     let spool = local.join("spool");
-    if raised {
+    if raised && trusted(&spool) {
         // Someone may swap a folder for a link right now, so nothing goes but files with Shoko's own names.
         for job in ["zip", "7z", "fast", "add", "extract-here", "convert", "test", "problems"] {
             let _ = fs::remove_file(spool.join(job).join("leader"));
             let _ = fs::remove_dir(spool.join(job));
         }
         let _ = fs::remove_dir(spool);
-    } else {
+    } else if !raised {
         // If this one is a link, only the link goes.
         let _ = fs::remove_dir_all(spool);
     }
@@ -469,7 +469,7 @@ mod tests {
         link(&local.join("spool"), &other.join(r"local\spool"));
         forget(&roaming, &local, true);
         assert!(other.join(r"local\Problems\problems.txt").exists());
-        assert!(!local.join("spool").exists() && other.join(r"local\spool").exists());
+        assert!(other.join(r"local\spool\zip\leader").exists());
         forget(&roaming, &local, false);
         assert!(other.join(r"local\spool").exists());
         fs::remove_dir_all(&root).unwrap();

@@ -100,7 +100,7 @@ pub(crate) fn drain(next: &mut dyn FnMut() -> Result<Option<()>>) -> Result<()> 
     Ok(())
 }
 
-fn decoder_crashed() -> Error {
+pub(crate) fn decoder_crashed() -> Error {
     Error::Corrupt("the decoder failed on malformed data".into())
 }
 

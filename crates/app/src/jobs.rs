@@ -621,6 +621,8 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
 pub fn trouble(writing: Problem, e: &Error) {
     let (problem, detail) = match e {
         Error::Cancelled | Error::Password { .. } | Error::Bomb(_) => return,
+        // No archive is read here, so this is a crash, which is noted already.
+        Error::Corrupt(_) if writing == Problem::Create => return,
         Error::Corrupt(_) => (Problem::Damaged, Detail::None),
         Error::Unsupported(_) => (Problem::Unsupported, Detail::None),
         Error::Missing(_) => (Problem::PartMissing, Detail::None),

@@ -683,7 +683,7 @@ impl App {
             return ui.ctx().request_repaint();
         }
         let (archive, selection) = (b.path.clone(), b.take());
-        let tops = b.tops(&selection);
+        let (tops, twice) = (b.tops(&selection), b.twice(&selection));
         let options = ExtractOptions {
             destination: Destination::Direct,
             encoding: b.encoding,
@@ -698,8 +698,8 @@ impl App {
         }
         // Windows takes names that differ only in capitals for the same file.
         let names: HashSet<String> = tops.iter().map(|t| t.0.to_lowercase()).collect();
-        if names.len() < tops.len() {
-            return self.say(late::NOT_TOGETHER);
+        if twice || names.len() < tops.len() {
+            return self.say(late::SAME_NAME);
         }
         // Windows needs something to drag, so these are empty until the mouse button comes up.
         let mut files = Vec::new();

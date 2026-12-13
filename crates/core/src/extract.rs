@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
+use crate::guard::guard;
 use crate::names::NameEncoding;
 use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
+use crate::pipeline::decoder_crashed;
 use crate::sanitize::sanitize;
 use crate::secret::Password;
 use crate::tidy::Unfinished;
@@ -82,6 +84,10 @@ fn size_of(path: &Path) -> Result<u64> {
 }
 
 pub fn list(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Listing> {
+    guard(|| read_list(archive, options, control)).unwrap_or_else(|| Err(decoder_crashed()))
+}
+
+fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Listing> {
     let archive = &Format::first_part(archive);
     let format = Format::detect(archive)?;
     let limits = &options.limits;
@@ -175,7 +181,7 @@ fn unpack(
     let mark = into.and_then(|_| web_mark(archive));
     let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
     out.protect(own_files(archive));
-    read_into(&out, archive, format, options)?;
+    guard(|| read_into(&out, archive, format, options)).unwrap_or_else(|| Err(decoder_crashed()))?;
     Ok(out.into_report())
 }
 

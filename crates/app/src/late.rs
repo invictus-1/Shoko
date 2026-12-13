@@ -82,7 +82,7 @@ pub enum End {
     Refused(&'static str),
 }
 
-pub const NOT_TOGETHER: &str = "These can't be dragged out together. Use Extract instead.";
+pub const SAME_NAME: &str = "The archive has more than one of that name, so use Extract instead of dragging.";
 pub const NO_ROOM: &str = "Windows' folder for temporary files can't be used right now. Try Extract instead.";
 
 /// Unpacks into `into`, and asks as often as it takes. The program that takes the drop was told about
@@ -109,7 +109,7 @@ pub fn unpack(
             (Some(archive), _) if outcome.wrong_password => (Question::Again, archive),
             (Some(archive), _) => (Question::Password, archive),
             (None, Task::Take { archive, .. }) if outcome.swollen => (Question::Anyway, archive.clone()),
-            _ if outcome.problems.is_empty() && !same(into, files) => return End::Refused(NOT_TOGETHER),
+            _ if outcome.problems.is_empty() && !same(into, files) => return End::Refused(SAME_NAME),
             _ if outcome.problems.is_empty() => return End::Ready(typed),
             _ => return End::Failed(Box::new(job)),
         };
@@ -267,7 +267,7 @@ mod tests {
         let never = |_, _: &Path| panic!("nothing to ask");
         for files in [vec!["A.txt"], vec!["a.txt", "b.txt"], vec![]] {
             let files: Vec<_> = files.into_iter().map(|f| into.join(f)).collect();
-            assert!(matches!(unpack(task.clone(), &into, &files, never), End::Refused(NOT_TOGETHER)), "{files:?}");
+            assert!(matches!(unpack(task.clone(), &into, &files, never), End::Refused(SAME_NAME)), "{files:?}");
         }
     }
 

@@ -78,7 +78,7 @@ Settings, Problems shows what went wrong lately. It is in `%LOCALAPPDATA%\Shoko\
 - Nothing is sent. Entries go after 30 days, the list can be switched off, and uninstalling removes it.
 - Only one Shoko keeps the list. Others that are open hand it four numbers in a small file.
 - A Shoko that was started as administrator notes nothing, because a planted link could make it write elsewhere. For the
-  same reason an uninstaller with those rights removes nothing behind a link.
+  same reason an uninstaller with those rights removes only files with Shoko's own names, and leaves links alone.
 
 ## How it is checked
 
