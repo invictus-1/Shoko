@@ -83,7 +83,6 @@ pub enum Task {
     Take {
         archive: PathBuf,
         into: PathBuf,
-        drag: bool,
         options: ExtractOptions,
     },
     Edit {

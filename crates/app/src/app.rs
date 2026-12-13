@@ -5,6 +5,7 @@
 
 use crate::browse::{Act, Browser, Loading, TempDir, menu_item};
 use crate::jobs::{self, Job, Outcome, Pack, Stage, Task, count};
+use crate::late::{self, End, Question};
 use crate::preview::{Preview, Source, Wish};
 use crate::settings::{self, Settings};
 use crate::spool::data_dir;
@@ -24,6 +25,7 @@ use std::time::{Duration, Instant};
 
 pub const EXTRACT_SIZE: egui::Vec2 = vec2(580.0, 326.0);
 pub const CREATE_SIZE: egui::Vec2 = vec2(520.0, 492.0);
+pub const QUESTION_SIZE: egui::Vec2 = vec2(460.0, 250.0);
 
 pub fn job_size(job: &Job) -> egui::Vec2 {
     vec2(460.0, if job.batch.is_list() { 400.0 } else { 250.0 })
@@ -35,6 +37,8 @@ pub enum Start {
     Browse(PathBuf),
     AskExtract(PathBuf),
     AskCreate(Vec<PathBuf>),
+    /// For the Shoko in the middle of a drop.
+    Question(Question, PathBuf),
     Job(Box<Job>),
 }
 
@@ -82,6 +86,8 @@ enum Then {
     Look(usize),
     /// The finished job, and an outcome that still has locked archives.
     Retry(Box<Job>, Box<Outcome>),
+    /// The Shoko that asked.
+    Tell,
 }
 
 /// A yes-or-no question before an archive is changed.
@@ -89,7 +95,8 @@ struct AskDialog {
     title: String,
     text: String,
     go: &'static str,
-    task: Task,
+    /// `None` tells the Shoko that asked.
+    task: Option<Task>,
     /// Something else that could have been meant.
     other: Option<(&'static str, Other)>,
 }
@@ -190,6 +197,16 @@ impl Dialog {
         dialog.add(files);
         Dialog::Create(dialog)
     }
+    fn question(question: Question, archive: &Path) -> Dialog {
+        if question != Question::Anyway {
+            return Dialog::password(locked_title(archive), question == Question::Again, Then::Tell);
+        }
+        let name = archive.file_name().unwrap_or_default().to_string_lossy();
+        let text = "It unpacks to far more than its size, and a few archives do that to fill up a disk. If you know \
+                    where it comes from, you can go on.";
+        let (title, text) = (format!("Unpack {name} anyway?"), text.into());
+        Dialog::Ask(Box::new(AskDialog { title, text, go: "Go on", task: None, other: None }))
+    }
     fn password(title: String, wrong: bool, then: Then) -> Dialog {
         Dialog::Password(PasswordDialog { title, wrong, text: String::new(), hidden: true, fresh: true, then })
     }
@@ -237,6 +254,7 @@ impl CreateDialog {
 enum Answer {
     Cancel,
     Go(Box<Task>),
+    Yes,
     Unlock(Option<Password>),
     Other(Other),
     Name,
@@ -267,8 +285,6 @@ pub struct App {
     outcome: Option<(Outcome, Instant)>,
     /// How the other archives went, while the locked ones get another try.
     earlier: Option<Outcome>,
-    /// Files unpacked for a drag that ended too early: archive, names, folder.
-    ready: Option<(PathBuf, HashSet<String>, PathBuf)>,
     /// Windows keeps the end of a drag to itself, so the window has to be told.
     let_go: bool,
     message: Option<(String, Instant)>,
@@ -300,7 +316,6 @@ impl App {
             asked: Instant::now(),
             outcome: None,
             earlier: None,
-            ready: None,
             let_go: false,
             message: None,
             fresh: true,
@@ -315,6 +330,7 @@ impl App {
                 app.dialog = Some(Dialog::extract(&app.settings, path, NameEncoding::Auto, None, None))
             }
             Start::AskCreate(files) => app.dialog = Some(Dialog::create(&app.settings, files)),
+            Start::Question(question, archive) => app.dialog = Some(Dialog::question(question, &archive)),
             Start::Job(job) => app.job = Some(*job),
         }
         std::thread::spawn(move || {
@@ -336,7 +352,6 @@ impl App {
         self.page = false;
         self.message = None;
         self.preview = None;
-        self.ready = None;
         self.loading = Some((Loading::start(path, encoding, password, ctx), Instant::now()));
     }
 
@@ -403,7 +418,7 @@ impl App {
         }
         let task = Task::ExtractHere { archives, options: self.settings.extract(), bin: self.settings.bin };
         let other = Some(("Pack them together", Other::Pack(files)));
-        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Unpack", task, other })));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Unpack", task: Some(task), other })));
     }
 
     fn ask_name(&mut self, rename: bool) {
@@ -528,7 +543,7 @@ impl App {
         let change = Change { add: files, folder, ..Default::default() };
         let title = format!("Add to {}", b.title());
         let task = edit_task(b, change, format!("Added {what}"));
-        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Add", task, other })));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Add", task: Some(task), other })));
     }
 
     /// To the Recycle Bin. One file goes right away, since it can be put back. More than that could be a
@@ -550,7 +565,8 @@ impl App {
             _ => "They go to the Recycle Bin.",
         };
         let text = text.to_owned();
-        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task, other: None })));
+        self.dialog =
+            Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task: Some(task), other: None })));
     }
 
     fn ask_delete(&mut self) {
@@ -569,7 +585,8 @@ impl App {
             text += " Big archives of this type take a while, because everything is packed again.";
         }
         let task = edit_task(b, Change { remove, ..Default::default() }, format!("Deleted {what}"));
-        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task, other: None })));
+        self.dialog =
+            Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task: Some(task), other: None })));
     }
 
     fn info(&mut self) {
@@ -621,24 +638,13 @@ impl App {
             Some(Dialog::Info(InfoDialog { title, rows, sums: file.map(Sums::start), compare: String::new() }));
     }
 
-    /// The files are ready in `into`: starts the drag, or copies them.
-    fn hand_over(&mut self, archive: PathBuf, names: HashSet<String>, into: PathBuf, drag: bool, ui: &Ui) {
-        let files: Vec<PathBuf> = std::fs::read_dir(&into).into_iter().flatten().flatten().map(|f| f.path()).collect();
-        if files.is_empty() {
-            return self.say("There was nothing to unpack.");
+    /// The files in `into` are ready to paste.
+    fn unpacked(&mut self, into: &Path) {
+        let files: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
+        match files.is_empty() {
+            true => self.say("There was nothing to unpack."),
+            false => self.copied(&files),
         }
-        if !drag {
-            return self.copied(&files);
-        }
-        if !ui.input(|i| i.pointer.primary_down()) {
-            self.ready = Some((archive, names, into));
-            return self.say("Unpacked and ready. Drag again to drop them.");
-        }
-        self.let_go = true;
-        if !shoko_shell::drag(&files, true) {
-            let _ = std::fs::remove_dir_all(into);
-        }
-        ui.ctx().request_repaint();
     }
 
     fn copied(&mut self, files: &[PathBuf]) {
@@ -657,15 +663,10 @@ impl App {
             }
             // Only ever a copy, so a slip of the mouse cannot move anyone's files.
             self.let_go = true;
-            shoko_shell::drag(&files, false);
+            shoko_shell::drag(&files);
             return ui.ctx().request_repaint();
         }
         let (archive, selection) = (b.path.clone(), b.take());
-        if let Some((a, names, into)) = self.ready.take()
-            && (&a, &names) == (&archive, &selection.names)
-        {
-            return self.hand_over(archive, names, into, drag, ui);
-        }
         let tops = b.tops(&selection);
         let options = ExtractOptions {
             destination: Destination::Direct,
@@ -675,7 +676,7 @@ impl App {
             ..Default::default()
         };
         let into = peek_dir().join(format!("take-{}", stamp()));
-        let task = Task::Take { archive, into: into.clone(), drag, options };
+        let task = Task::Take { archive, into: into.clone(), options };
         if !drag {
             return self.start(task);
         }
@@ -692,23 +693,28 @@ impl App {
         if files.is_empty() {
             return self.say("There is nothing here that can be dragged out.");
         }
-        let job = Rc::new(RefCell::new(None));
-        let (slot, empty) = (job.clone(), files.clone());
+        let end = Rc::new(RefCell::new(None));
+        let (slot, to) = (end.clone(), into.clone());
         let fill = move || {
-            // Files only: a folder simply fills up.
-            empty.iter().for_each(|f| drop(std::fs::remove_file(f)));
-            let job = Job::start(task.clone());
-            let clean = wait(&job);
-            *slot.borrow_mut() = Some(job);
-            clean
+            let end = late::unpack(task.clone(), &to, late::ask);
+            let ready = matches!(end, End::Ready(_));
+            *slot.borrow_mut() = Some(end);
+            ready
         };
         self.let_go = true;
-        let taken = shoko_shell::drag_late(&files, fill);
-        // What went wrong, a password for example, is handled like for any other job.
-        match job.take() {
-            Some(job) if !job.finishes_cleanly_within(Duration::ZERO) => self.job = Some(job),
-            _ if !taken => drop(std::fs::remove_dir_all(into)),
-            _ => {}
+        if !shoko_shell::drag_late(&files, fill) {
+            let _ = std::fs::remove_dir_all(into);
+        }
+        match end.take() {
+            // The open archive keeps the password, so it is asked for only once.
+            Some(End::Ready(Some(password))) => {
+                if let Some(b) = &mut self.browser {
+                    b.password = Some(password);
+                }
+            }
+            Some(End::Failed(job)) => self.job = Some(*job),
+            Some(End::Mute) => self.say("Shoko couldn't open the window with its question. Try Extract instead."),
+            Some(End::Ready(None) | End::Cancelled) | None => {}
         }
         ui.ctx().request_repaint();
     }
@@ -988,11 +994,10 @@ impl App {
                         return self.close_job(ui);
                     }
                 }
-                Task::Take { archive, into, drag, options } if outcome.problems.is_empty() && !outcome.cancelled => {
-                    let names = options.selection.clone().unwrap_or_default().names;
-                    let (archive, into, drag) = (archive.clone(), into.clone(), *drag);
+                Task::Take { into, .. } if outcome.problems.is_empty() && !outcome.cancelled => {
+                    let into = into.clone();
                     self.close_job(ui);
-                    return self.hand_over(archive, names, into, drag, ui);
+                    return self.unpacked(&into);
                 }
                 Task::Take { into, .. } => {
                     let _ = std::fs::remove_dir_all(into);
@@ -1109,7 +1114,7 @@ impl App {
             Dialog::Extract(_) => EXTRACT_SIZE,
             Dialog::Create(_) => CREATE_SIZE,
             Dialog::Name(_) => vec2(460.0, 210.0),
-            Dialog::Password(_) => vec2(460.0, 250.0),
+            Dialog::Password(_) => QUESTION_SIZE,
         };
         let answer = self.card(ui, "dialog", size, |ui, r| match &mut dialog {
             Dialog::Ask(d) => ask_ui(ui, r, d),
@@ -1122,6 +1127,10 @@ impl App {
         match answer {
             None => self.dialog = Some(dialog),
             Some(Answer::Go(task)) => self.start(*task),
+            Some(Answer::Yes) => {
+                late::tell("");
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
             Some(Answer::Name) => {
                 if let Dialog::Name(d) = &dialog {
                     self.named(d, ui.ctx());
@@ -1149,6 +1158,10 @@ impl App {
                     }
                     self.start(job.task.clone().unlock(&outcome.locked, password));
                     self.earlier = Some(*outcome);
+                }
+                Dialog::Password(PasswordDialog { then: Then::Tell, text, .. }) => {
+                    late::tell(&text);
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
                 _ => {}
             },
@@ -1182,6 +1195,8 @@ impl eframe::App for App {
             match &self.dialog {
                 Some(Dialog::Create(d)) => text.extend([d.folder.clone(), d.name.clone()]),
                 Some(Dialog::Extract(d)) => text.extend([d.into.clone(), d.archive.display().to_string()]),
+                Some(Dialog::Password(d)) => text.push(d.title.clone()),
+                Some(Dialog::Ask(d)) => text.push(d.title.clone()),
                 _ => {}
             }
             letters(ui.ctx(), text.iter().map(String::as_str));
@@ -1451,22 +1466,6 @@ pub fn reveal(settings: &Settings, task: &Task, outcome: &Outcome) {
     {
         jobs::reveal(result);
     }
-}
-
-/// Waits for files that are being dropped. True if all of them came out.
-fn wait(job: &Job) -> bool {
-    let mut window = None;
-    while job.outcome().is_none() {
-        std::thread::sleep(Duration::from_millis(5));
-        if window.is_none() && job.started.elapsed() > Duration::from_millis(600) {
-            window = shoko_shell::Progress::new(&job.title());
-        }
-        let (done, total) = (job.control.bytes_done.load(Relaxed), job.control.bytes_total.load(Relaxed));
-        if window.as_ref().is_some_and(|w| !w.update(done, total)) {
-            job.control.cancel();
-        }
-    }
-    job.finishes_cleanly_within(Duration::ZERO)
 }
 
 /// Drawers opening and closing in turn.
@@ -1757,7 +1756,11 @@ fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
             return Some(Answer::Other(other.clone()));
         }
     }
-    Some(if answers(ui, r, d.go, true)? { Answer::Go(Box::new(d.task.clone())) } else { Answer::Cancel })
+    Some(match (answers(ui, r, d.go, true)?, &d.task) {
+        (false, _) => Answer::Cancel,
+        (true, Some(task)) => Answer::Go(Box::new(task.clone())),
+        (true, None) => Answer::Yes,
+    })
 }
 
 fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {

@@ -92,10 +92,10 @@ fn bundle(files: &[PathBuf]) -> Result<IDataObject> {
     unsafe { array(files)?.BindToHandler(None, &BHID_DataObject) }
 }
 
-/// Lets the user drop `files` somewhere and returns when they let go. Call it on the window's thread
+/// Lets the user drop a copy of `files` somewhere and returns when they let go. Call it on the window's thread
 /// while the mouse button is down. True if something took them.
-pub fn drag(files: &[PathBuf], may_move: bool) -> bool {
-    start_drag(files, may_move, None)
+pub fn drag(files: &[PathBuf]) -> bool {
+    start_drag(files, false, None)
 }
 
 /// Like `drag`, for files that are still empty. `fill` runs when the user lets go over a place that
@@ -152,16 +152,21 @@ fn over_us() -> bool {
     }
 }
 
+/// Our window can't answer during a drop, and Windows would call it "not responding".
+pub fn keep_still() {
+    // SAFETY: takes nothing and only changes how Windows shows this program.
+    unsafe { DisableProcessWindowsGhosting() }
+}
+
 /// Windows' own progress window. It has its own thread, so it works while ours is busy with a drop.
 pub struct Progress(IProgressDialog);
 
 impl Progress {
     pub fn new(title: &str) -> Option<Progress> {
         const KIND: GUID = GUID::from_u128(0xf8383852_fcd3_11d1_a6b9_006097df5bd4);
+        keep_still();
         // SAFETY: COM is running on this thread during a drag, and the text outlives the calls.
         unsafe {
-            // Our window can't answer meanwhile, and Windows would call it "not responding".
-            DisableProcessWindowsGhosting();
             let dialog: IProgressDialog = CoCreateInstance(&KIND, None, CLSCTX_ALL).ok()?;
             dialog.SetTitle(w!("Shoko")).ok()?;
             dialog.SetLine(1, &HSTRING::from(title), false, None).ok()?;

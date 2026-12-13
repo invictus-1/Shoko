@@ -13,6 +13,8 @@
 //!     Shoko --zip F...             compress beside the files, also --7z and --fast
 //!     Shoko --add F...             ask for name and format
 //!
+//!     Shoko --ask-password A       for a Shoko that is busy with a drop, also --ask-again and --ask-anyway
+//!
 //! The right-click menu uses the `--` forms. They show a small progress card, or nothing at all
 //! if the job finishes before a window would be worth opening.
 
@@ -20,6 +22,7 @@ mod app;
 mod band;
 mod browse;
 mod jobs;
+mod late;
 mod model;
 mod preview;
 #[cfg(debug_assertions)]
@@ -62,6 +65,10 @@ fn main() -> eframe::Result {
         Some("test") => job(Task::Test { archives: args, options: Default::default() }),
         Some("add") => app::Start::AskCreate(args),
         Some("settings") => app::Start::Settings,
+        Some(verb) if let Some(question) = late::Question::from_verb(verb) => {
+            late::follow();
+            app::Start::Question(question, args.into_iter().next().unwrap_or_default())
+        }
         Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
         verb => match verb.and_then(Pack::from_verb) {
             Some(pack) => {
@@ -85,9 +92,12 @@ fn main() -> eframe::Result {
         app::Start::Job(job) => app::job_size(job).into(),
         app::Start::AskExtract(_) => app::EXTRACT_SIZE.into(),
         app::Start::AskCreate(_) => app::CREATE_SIZE.into(),
+        app::Start::Question(..) => app::QUESTION_SIZE.into(),
         _ => [1040.0, 680.0],
     };
     let small = size[0] < 600.0;
+    // The window it belongs to can't give it the keyboard, so at least it is seen.
+    let on_top = matches!(start, app::Start::Question(..));
     let icon = include_bytes!("../../../assets/icon/64.rgba").to_vec();
     let viewport = egui::ViewportBuilder::default()
         .with_title("Shoko")
@@ -96,6 +106,7 @@ fn main() -> eframe::Result {
         .with_resizable(!small)
         .with_maximize_button(!small)
         .with_drag_and_drop(true)
+        .with_window_level(if on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal })
         .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let ending = match &start {
