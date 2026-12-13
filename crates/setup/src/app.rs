@@ -347,7 +347,11 @@ impl Setup {
     fn done(&mut self, ui: &mut Ui, full: Rect, age: f32) {
         let buttons = (age - 0.6) / 0.45;
         if self.uninstall {
-            self.words(ui.painter(), full, age, "Shoko is gone", "Everything it added has been removed.");
+            let about = match self.places.copies.exists() {
+                true => r"Except copies of files another program has open, in %TEMP%\Shoko.",
+                false => "Everything it added has been removed.",
+            };
+            self.words(ui.painter(), full, age, "Shoko is gone", about);
             let rect = Rect::from_center_size(pos2(full.center().x, 406.0), vec2(150.0, 44.0));
             if button_at(ui, rect, "Close", Kind::Primary, true, buttons) || (buttons > 1.0 && enter(ui)) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);

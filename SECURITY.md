@@ -42,8 +42,9 @@ if files were skipped. On drives without a Recycle Bin it stays where it is.
 Opening, dragging or copying a file out of an archive puts a normal, unencrypted copy in Windows' temporary folder.
 Opening an archive inside another one does too, until you leave it. Changing a locked 7z, or converting any archive,
 does the same beside the archive while it works. Quick look only uses memory. Copies are deleted when the change is
-done, when a drag is cancelled or its question isn't answered, or by Shoko the next time it starts after one day (opened files: one week). After a crash
-or a power cut, Shoko removes its half-done work the next time it starts. Opened files are read-only copies, since
+done, when a drag is cancelled or its question isn't answered, or by Shoko the next time it starts after one day (opened
+files: one week). Uninstalling removes them too, except those another program still has open. After a crash or a power
+cut, Shoko removes its half-done work the next time it starts. Opened files are read-only copies, since
 changes to them would not reach the archive.
 
 ## Updates
@@ -78,7 +79,8 @@ Settings, Problems shows what went wrong lately. It is in `%LOCALAPPDATA%\Shoko\
 - Nothing is sent. Entries go after 30 days, the list can be switched off, and uninstalling removes it.
 - Only one Shoko keeps the list. Others that are open hand it four numbers in a small file.
 - A Shoko that was started as administrator notes nothing, because a planted link could make it write elsewhere. For the
-  same reason an uninstaller with those rights removes only files with Shoko's own names, and leaves links alone.
+  same reason an uninstaller with those rights removes only files and folders with Shoko's own names, and nothing behind a
+  link.
 
 ## How it is checked
 
