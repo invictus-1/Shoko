@@ -8,9 +8,11 @@
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Foundation::{
     CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, HANDLE, HWND, LPARAM,
     LRESULT, POINT, S_OK, WPARAM,
@@ -33,7 +35,7 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcessToken};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, Common::ITEMIDLIST, DefSubclassProc, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
@@ -158,7 +160,7 @@ pub fn drag(files: &[PathBuf]) -> bool {
 /// Like `drag`, for files that are still empty. `fill` runs when the user lets go over a place that
 /// takes them, and returns whether they are ready. Nothing is dropped if not.
 pub fn drag_late(files: &[PathBuf], fill: impl FnMut() -> bool + 'static) -> bool {
-    start_drag(files, true, Some(Source { fill: RefCell::new(Box::new(fill)), effect: Cell::new(DROPEFFECT_NONE) }))
+    start_drag(files, true, Some(Source::new(Box::new(fill))))
 }
 
 fn start_drag(files: &[PathBuf], may_move: bool, source: Option<Source>) -> bool {
@@ -174,10 +176,55 @@ fn start_drag(files: &[PathBuf], may_move: bool, source: Option<Source>) -> bool
 
 #[implement(IDropSource)]
 struct Source {
-    fill: RefCell<Box<dyn FnMut() -> bool>>,
+    /// It may ask for a password in a window of ours, so it runs only on the thread that started the drag.
+    fill: Own<RefCell<Box<dyn FnMut() -> bool>>>,
     /// What the place under the mouse last said it would do.
-    effect: Cell<DROPEFFECT>,
+    effect: AtomicU32,
 }
+
+impl Source {
+    fn new(fill: Box<dyn FnMut() -> bool>) -> Source {
+        Source { fill: Own::new(RefCell::new(fill)), effect: AtomicU32::new(DROPEFFECT_NONE.0) }
+    }
+}
+
+/// Something only the thread that made it may use. Windows wants objects it can share between threads, but it
+/// calls a drag's source only on the thread that started the drag. On any other thread this hands out nothing,
+/// and if the last reference goes there, what it holds is left as it is rather than dropped on the wrong thread.
+struct Own<T> {
+    thread: u32,
+    value: ManuallyDrop<T>,
+}
+
+impl<T> Own<T> {
+    fn new(value: T) -> Own<T> {
+        // SAFETY: asks Windows a plain question about this thread.
+        Own { thread: unsafe { GetCurrentThreadId() }, value: ManuallyDrop::new(value) }
+    }
+
+    fn mine(&self) -> bool {
+        // SAFETY: as above.
+        self.thread == unsafe { GetCurrentThreadId() }
+    }
+
+    fn get(&self) -> Option<&T> {
+        self.mine().then_some(&*self.value)
+    }
+}
+
+impl<T> Drop for Own<T> {
+    fn drop(&mut self) {
+        if self.mine() {
+            // SAFETY: dropped once, here, and on the thread that made it.
+            unsafe { ManuallyDrop::drop(&mut self.value) }
+        }
+    }
+}
+
+// SAFETY: the value is only reached, and only dropped, on the thread that made it (`get` and `drop` check).
+unsafe impl<T> Send for Own<T> {}
+// SAFETY: as above, so two threads never reach it at once.
+unsafe impl<T> Sync for Own<T> {}
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
@@ -187,13 +234,13 @@ impl IDropSource_Impl for Source_Impl {
         if keys.contains(MK_LBUTTON) {
             return S_OK;
         }
-        let wanted = self.effect.get() != DROPEFFECT_NONE && !over_us();
-        let ready = wanted && self.fill.try_borrow_mut().is_ok_and(|mut fill| fill());
+        let wanted = self.effect.load(Relaxed) != DROPEFFECT_NONE.0 && !over_us();
+        let ready = wanted && self.fill.get().is_some_and(|f| f.try_borrow_mut().is_ok_and(|mut fill| fill()));
         if ready { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL }
     }
 
     fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
-        self.effect.set(effect);
+        self.effect.store(effect.0, Relaxed);
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -252,7 +299,7 @@ impl Drop for Progress {
 /// Moves files to the Recycle Bin. Where there is none, such as on most USB sticks, nothing is deleted.
 /// True only if all of them are in the bin.
 pub fn recycle(files: &[PathBuf]) -> bool {
-    let count = Rc::new(Cell::new(0));
+    let count = Arc::new(AtomicUsize::new(0));
     let sink: IFileOperationProgressSink = Bin(count.clone()).into();
     // SAFETY: COM is started on this thread first and stopped after everything here is gone.
     unsafe {
@@ -269,13 +316,13 @@ pub fn recycle(files: &[PathBuf]) -> bool {
         if started {
             CoUninitialize();
         }
-        result.is_ok() && count.get() == files.len()
+        result.is_ok() && count.load(Relaxed) == files.len()
     }
 }
 
 /// Stops Windows from deleting for good, and counts what arrived in the bin.
 #[implement(IFileOperationProgressSink)]
-struct Bin(Rc<Cell<usize>>);
+struct Bin(Arc<AtomicUsize>);
 
 type Thing<'a> = Ref<'a, IShellItem>;
 
@@ -285,7 +332,7 @@ impl IFileOperationProgressSink_Impl for Bin_Impl {
     }
     fn PostDeleteItem(&self, _: u32, _: Thing, result: HRESULT, in_bin: Thing) -> Result<()> {
         if result.is_ok() && in_bin.is_some() {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Relaxed);
         }
         Ok(())
     }
@@ -348,14 +395,13 @@ mod tests {
 
     #[test]
     fn files_are_only_filled_for_a_real_drop() {
-        let calls = Rc::new(Cell::new(0));
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
         let c = calls.clone();
         let fill = move || {
             c.set(c.get() + 1);
             true
         };
-        let effect = Cell::new(DROPEFFECT_NONE);
-        let source: IDropSource = Source { fill: RefCell::new(Box::new(fill)), effect }.into();
+        let source: IDropSource = Source::new(Box::new(fill)).into();
         // SAFETY: calls into the object above, the way Windows does.
         unsafe {
             assert_eq!(source.QueryContinueDrag(false, MK_LBUTTON), S_OK);
@@ -366,6 +412,29 @@ mod tests {
             assert_eq!(source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_DROP);
             assert_eq!(calls.get(), 1);
         }
+    }
+
+    /// The files are filled only on the thread that started the drag, which is where the password is asked.
+    #[test]
+    fn another_thread_never_fills() {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let c = calls.clone();
+        let fill = move || {
+            c.set(c.get() + 1);
+            true
+        };
+        let source: IDropSource = Source::new(Box::new(fill)).into();
+        use windows::core::Interface;
+        let raw = source.into_raw() as usize;
+        // SAFETY: calls into the object above, the way Windows does, but from another thread, which then lets go
+        // of the last reference to it.
+        let answer = std::thread::spawn(move || unsafe {
+            let source = IDropSource::from_raw(raw as *mut std::ffi::c_void);
+            let _ = source.GiveFeedback(DROPEFFECT_COPY);
+            source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0))
+        });
+        assert_eq!(answer.join().unwrap(), DRAGDROP_S_CANCEL);
+        assert_eq!(calls.get(), 0);
     }
 
     /// Without `quietly`, Windows would show a box here and wait for someone to close it.
