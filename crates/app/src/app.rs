@@ -691,22 +691,30 @@ impl App {
             selection: Some(selection),
             ..Default::default()
         };
+        if drag {
+            if tops.is_empty() {
+                return self.say("There is nothing here that can be dragged out.");
+            }
+            // Windows takes names that differ only in capitals for the same file.
+            let names: HashSet<String> = tops.iter().map(|t| t.0.to_lowercase()).collect();
+            if twice || names.len() < tops.len() {
+                return self.say(late::SAME_NAME);
+            }
+        }
         let into = peek_dir().join(format!("take-{}", stamp()));
+        if let Err(e) = reserve_take(&into) {
+            note(Problem::DragPrepare, &e);
+            return self.say(late::NO_ROOM);
+        }
         let task = Task::Take { archive, into: into.clone(), options };
         if !drag {
             return self.start(task);
-        }
-        // Windows takes names that differ only in capitals for the same file.
-        let names: HashSet<String> = tops.iter().map(|t| t.0.to_lowercase()).collect();
-        if twice || names.len() < tops.len() {
-            return self.say(late::SAME_NAME);
         }
         // Windows needs something to drag, so these are empty until the mouse button comes up.
         let mut files = Vec::new();
         for (name, is_dir) in tops {
             let path = into.join(name);
-            let made = std::fs::create_dir_all(&into);
-            let made = made.and_then(|()| if is_dir { std::fs::create_dir(&path) } else { std::fs::write(&path, "") });
+            let made = if is_dir { std::fs::create_dir(&path) } else { std::fs::File::create_new(&path).map(drop) };
             match made {
                 Ok(()) => files.push(path),
                 Err(e) => {
@@ -715,9 +723,6 @@ impl App {
                     return self.say(late::NO_ROOM);
                 }
             }
-        }
-        if files.is_empty() {
-            return self.say("There is nothing here that can be dragged out.");
         }
         let end = Rc::new(RefCell::new(None));
         let (slot, to, wanted) = (end.clone(), into.clone(), files.clone());
@@ -2029,6 +2034,22 @@ pub fn stamp() -> String {
 
 fn peek_dir() -> PathBuf {
     std::env::temp_dir().join("Shoko")
+}
+
+fn reserve_take(into: &Path) -> std::io::Result<()> {
+    // Two windows may read the same clock tick. Only the one that made the folder may use it.
+    std::fs::create_dir_all(jobs::parent(into))?;
+    std::fs::create_dir(into)
+}
+
+#[test]
+fn two_drops_never_share_a_folder() {
+    let dir = std::env::temp_dir().join(format!("shoko-drops-{}-{}", std::process::id(), stamp()));
+    let into = dir.join("take-1");
+    reserve_take(&into).unwrap();
+    std::fs::write(into.join("first.txt"), "first").unwrap();
+    assert_eq!(reserve_take(&into).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(into.join("first.txt")).unwrap(), b"first");
 }
 
 /// Files opened from inside an archive are temporary copies. Those go after a week. Ones that were
