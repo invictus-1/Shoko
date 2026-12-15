@@ -62,6 +62,8 @@ as 7z is the one place NanaZip is quicker. Try it yourself: `bench/run.ps1 -Scal
 
 ## More
 
+`cargo build --locked --release -p shoko-app` builds the desktop app; the executable is `target/release/shoko-app.exe`.
+
 The command-line tool (`cargo build --release -p shoko-cli`):
 
 ```
