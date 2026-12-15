@@ -2399,7 +2399,7 @@ name = "shoko-menu"
 version = "0.10.1"
 dependencies = [
  "windows",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -2428,7 +2428,7 @@ name = "shoko-shell"
 version = "0.10.1"
 dependencies = [
  "windows",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
 ]
 
 [[package]]
