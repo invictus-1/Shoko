@@ -187,7 +187,8 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
         rename(&new, &exe).map_err(cant)?;
     }
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
-        let _ = remove_files(&old.dir);
+        // The old place may be a link too, so the same care as when uninstalling.
+        let _ = remove_files(&old.dir, shoko_shell::raised());
     }
     for (name, text) in NOTICES {
         fs::write(dir.join(name), text).map_err(cant)?;
@@ -315,7 +316,8 @@ fn unregister(places: &Places) {
 pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
     step(job, 0.05, "Removing files");
     let exe = places.exe();
-    remove_files(&places.dir)?;
+    let raised = shoko_shell::raised();
+    remove_files(&places.dir, raised)?;
     step(job, 0.4, "Removing shortcuts");
     remove_shortcut(&places.start_menu.join(LINK), &exe);
     remove_shortcut(&places.desktop.join(LINK), &exe);
@@ -326,7 +328,6 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
         win::refresh_explorer();
     }
     step(job, 0.85, "Tidying up");
-    let raised = shoko_shell::raised();
     forget(&places.roaming.join("Shoko"), &places.local.join("Shoko"), raised);
     forget_copies(&places.copies, raised);
     step(job, 1.0, "Done");
@@ -405,7 +406,16 @@ fn clear(dir: &Path, raised: bool) {
 }
 
 /// Only Shoko's own files, then the folder if nothing else is in it.
-fn remove_files(dir: &Path) -> Result<(), String> {
+///
+/// With an administrator's rights nothing at all goes if the folder is a link: anyone could have put one there
+/// to lead this to files that aren't Shoko's. This comes first, so the shortcuts and the entry in Windows'
+/// list of apps stay too, and the uninstaller can be run again.
+fn remove_files(dir: &Path, raised: bool) -> Result<(), String> {
+    if raised && fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
+        return Err("Shoko's folder is a link to another folder, and as administrator nothing behind a link is \
+                    removed. Nothing was. Run this without those rights."
+            .to_owned());
+    }
     let exe = dir.join(EXE);
     if exe.exists() {
         fs::remove_file(exe).map_err(|_| "Shoko is still open. Close it, then try again.".to_owned())?;
@@ -498,6 +508,34 @@ mod tests {
         drop(open);
         forget_copies(&copies, false);
         assert!(!copies.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_linked_install_folder_is_left_alone_as_administrator() {
+        let root = std::env::temp_dir().join(format!("shoko-install-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (dir, other) = (root.join("Shoko"), root.join("other"));
+        fs::create_dir_all(&other).unwrap();
+        for name in [EXE, UNINSTALLER, "LICENSE.txt", "theirs.txt"] {
+            fs::write(other.join(name), "made up").unwrap();
+        }
+        link(&dir, &other);
+        remove_files(&dir, true).unwrap_err();
+        let left = |d: &Path| fs::read_dir(d).unwrap().count();
+        assert!(other.join(EXE).exists() && other.join(UNINSTALLER).exists());
+        assert_eq!(left(&other), 4);
+        assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
+        // The person's own rights: the link is theirs, so Shoko's files behind it go, and theirs stays.
+        remove_files(&dir, false).unwrap();
+        assert!(!other.join(EXE).exists() && !other.join(UNINSTALLER).exists());
+        assert_eq!(left(&other), 1);
+        // A real folder goes as before, with an administrator's rights too.
+        fs::remove_dir(&dir).unwrap_or_else(|_| drop(fs::remove_file(&dir)));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(EXE), "made up").unwrap();
+        remove_files(&dir, true).unwrap();
+        assert!(!dir.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
