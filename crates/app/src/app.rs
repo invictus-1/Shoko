@@ -2050,6 +2050,7 @@ fn two_drops_never_share_a_folder() {
     std::fs::write(into.join("first.txt"), "first").unwrap();
     assert_eq!(reserve_take(&into).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(into.join("first.txt")).unwrap(), b"first");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Files opened from inside an archive are temporary copies. Those go after a week. Ones that were
