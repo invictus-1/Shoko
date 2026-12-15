@@ -893,7 +893,7 @@ impl App {
 
         let k = ui.ctx().animate_bool_with_time(egui::Id::unique("drop"), hovering, 0.18);
         let chest = Rect::from_center_size(pos2(x, top + 56.0), vec2(104.0, 104.0) * (1.0 + 0.08 * k));
-        Chest { fill: clamp01(time * 2.2), open: [k, k * 0.65, k * 0.3], alpha: 1.0 }.paint(ui.painter(), chest);
+        Chest { fill: clamp01(time * 2.2), open: [k, k * 0.5], alpha: 1.0 }.paint(ui.painter(), chest);
         let title = if hovering { "Let go" } else { "Drop files here" };
         centered(ui.painter(), pos2(x, top + 146.0), title, bold(26.0), theme().ink, full.width() - 40.0);
         let about = "Archives open. Anything else gets packed into one.";
@@ -1517,14 +1517,14 @@ pub fn reveal(settings: &Settings, task: &Task, outcome: &Outcome) {
 }
 
 /// Drawers opening and closing in turn.
-fn searching(time: f32) -> [f32; 3] {
-    [0.0, 0.8, 1.6].map(|late: f32| (time * 3.0 - late).sin().max(0.0))
+fn searching(time: f32) -> [f32; 2] {
+    [0.0, 1.2].map(|late: f32| (time * 3.0 - late).sin().max(0.0))
 }
 
 fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
     let done = job.fraction();
     let chest = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(56.0, 56.0));
-    let open = if done.is_none() { searching(time) } else { [0.0; 3] };
+    let open = if done.is_none() { searching(time) } else { [0.0; 2] };
     Chest { fill: done.unwrap_or(1.0), open, alpha: 1.0 }.paint(ui.painter(), chest);
     let x = chest.right() + 18.0;
     let width = r.right() - x;
@@ -1641,7 +1641,7 @@ enum Finish {
 fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32) -> Option<Finish> {
     let good = outcome.problems.is_empty();
     let chest = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(56.0, 56.0));
-    let open = if good { [0.0; 3] } else { [0.0, 0.0, 1.0] };
+    let open = if good { [0.0; 2] } else { [0.0, 1.0] };
     Chest { fill: 1.0, open, alpha: 1.0 }.paint(ui.painter(), chest);
     if good {
         // A small stamp: done.

@@ -190,7 +190,7 @@ impl Setup {
             _ => clamp01((intro - 0.45) / 0.8),
         };
         let gone = if done && self.uninstall { 0.6 * ease_out(age / 1.2) } else { 0.0 };
-        Chest { fill, open: [0.0; 3], alpha: clamp01(intro / 0.3) * (1.0 - gone) }.paint(p, chest);
+        Chest { fill, open: [0.0; 2], alpha: clamp01(intro / 0.3) * (1.0 - gone) }.paint(p, chest);
 
         if working && self.motion {
             for i in 0..SHEETS {
@@ -198,8 +198,8 @@ impl Setup {
                 let k = clamp01(at / 0.3);
                 if k > 0.0 && k < 1.0 {
                     let fly = if self.uninstall { 1.0 - k } else { k };
-                    let drawer = fill.min(0.99) * 3.0;
-                    sheet(p, full, chest, i, fly, 2 - drawer as usize);
+                    let drawer = fill.min(0.99) * 2.0;
+                    sheet(p, full, chest, i, fly, 1 - drawer as usize);
                 }
             }
         }
@@ -420,7 +420,7 @@ fn sheet(p: &Painter, full: Rect, chest: Rect, i: usize, k: f32, drawer: usize) 
     let noise = |n: usize| ((i * 37 + n * 61) % 100) as f32 / 100.0;
     let side = if i.is_multiple_of(2) { -1.0 } else { 1.0 };
     let from = pos2(full.center().x + side * (430.0 + 60.0 * noise(1)), 40.0 + 250.0 * noise(2));
-    let to = pos2(chest.center().x, chest.top() + chest.height() * (0.23 + 0.265 * drawer.min(2) as f32));
+    let to = pos2(chest.center().x, chest.top() + chest.height() * Chest::DRAWERS[drawer.min(1)]);
     let bend = pos2(full.center().x + side * (110.0 + 120.0 * noise(3)), 10.0 + 70.0 * noise(4));
     let k = k * k * (3.0 - 2.0 * k);
     let curve = |a: f32, b: f32, c: f32| a * (1.0 - k) * (1.0 - k) + 2.0 * b * k * (1.0 - k) + c * k * k;

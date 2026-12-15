@@ -266,23 +266,30 @@ pub fn centered(p: &Painter, center: Pos2, text: &str, font: FontId, color: Colo
 
 // ---------------------------------------------------------------- the chest
 
-/// The logo: a chest of three drawers.
+/// The gold of the labels on the drawers, the same in every theme.
+pub const GOLD: Color32 = Color32::from_rgb(0xFF, 0xDB, 0x78);
+
+/// The logo: a chest of two drawers under a lid, each drawer with a pull and a gold label. Drawn in the
+/// theme's colours, the shape of `assets/icon/icon.svg` without its dark tile.
 #[derive(Clone, Copy)]
 pub struct Chest {
     /// 0 is empty, 1 has every drawer in place. Fills from the bottom.
     pub fill: f32,
     /// How far each drawer, from the top, is pulled out (0 to 1).
-    pub open: [f32; 3],
+    pub open: [f32; 2],
     pub alpha: f32,
 }
 
 impl Default for Chest {
     fn default() -> Self {
-        Chest { fill: 1.0, open: [0.0; 3], alpha: 1.0 }
+        Chest { fill: 1.0, open: [0.0; 2], alpha: 1.0 }
     }
 }
 
 impl Chest {
+    /// Where the middle of each drawer is, as a share of the chest's height from its top.
+    pub const DRAWERS: [f32; 2] = [0.345, 0.69];
+
     pub fn paint(&self, p: &Painter, rect: Rect) {
         self.paint_as(p, rect, theme());
     }
@@ -293,16 +300,13 @@ impl Chest {
         let at =
             |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(rect.min + vec2(x * s, y * s), vec2(w * s, h * s));
         let radius = |r: f32| CornerRadius::same((r * s).round().clamp(0.0, 250.0) as u8);
-        // Feet, body, and a lighter top edge.
-        for x in [14.0, 74.0] {
-            p.rect_filled(at(x, 92.0, 12.0, 8.0), radius(2.0), alpha(mix(theme.chest, theme.iron, 0.55), a));
-        }
-        p.rect_filled(at(2.0, 2.0, 96.0, 93.0), radius(12.0), alpha(theme.chest, a));
-        p.rect_filled(at(10.0, 5.0, 80.0, 2.0), radius(1.0), alpha(mix(theme.chest, theme.paper, 0.35), a));
-        for i in 0..3 {
-            let slot = at(11.0, 12.0 + i as f32 * 26.5, 78.0, 22.5);
-            p.rect_filled(slot, radius(4.0), alpha(theme.iron, a));
-            let k = clamp01(self.fill * 3.0 - (2 - i) as f32);
+        // The body, and the lid on it, a little wider.
+        p.rect_filled(at(5.2, 12.1, 89.6, 79.3), radius(8.6), alpha(theme.chest, a));
+        p.rect_filled(at(0.0, 8.6, 100.0, 10.3), radius(5.2), alpha(mix(theme.chest, theme.paper, 0.28), a));
+        for i in 0..2 {
+            let slot = at(13.8, 20.7 + i as f32 * 34.5, 72.4, 27.6);
+            p.rect_filled(slot, radius(3.4), alpha(theme.iron, a));
+            let k = clamp01(self.fill * 2.0 - (1 - i) as f32);
             if k <= 0.0 {
                 continue;
             }
@@ -314,51 +318,53 @@ impl Chest {
             if out > 0.02 {
                 p.rect_filled(
                     front.translate(vec2(0.0, 3.0 * s * out)),
-                    radius(4.0),
+                    radius(3.4),
                     alpha(Color32::BLACK, 0.45 * seen),
                 );
             }
-            p.rect_filled(front, radius(4.0), alpha(mix(theme.paper, Color32::WHITE, 0.25 * out), seen));
-            knob(p, front.center(), s, theme, seen);
+            p.rect_filled(front, radius(3.4), alpha(mix(theme.paper, Color32::WHITE, 0.25 * out), seen));
+            // The pull sits a little above the middle, as in the icon.
+            pull(p, front.center() - vec2(0.0, 0.9 * s), s, theme, seen);
         }
     }
 }
 
-/// What a drawer is pulled by. Too small to tell apart in a list, where it is a dot.
-fn knob(p: &Painter, c: Pos2, s: f32, theme: &Theme, seen: f32) {
-    let iron = alpha(theme.iron, seen);
-    let line = Stroke::new(2.6 * s, iron);
-    let across = |half: f32, y: f32| [c + vec2(-half * s, y * s), c + vec2(half * s, y * s)];
+/// What a drawer is pulled by, with its gold label. The label takes the theme's motif, except where it is
+/// too small to tell apart, in a list.
+fn pull(p: &Painter, c: Pos2, s: f32, theme: &Theme, seen: f32) {
+    let (iron, gold) = (alpha(theme.iron, seen), alpha(GOLD, seen));
+    p.rect_filled(Rect::from_center_size(c, vec2(27.6, 12.1) * s), 3.4 * s, iron);
+    let label = |p: &Painter| {
+        p.rect_filled(Rect::from_center_size(c, vec2(17.2, 5.2) * s), 1.7 * s, gold);
+    };
     match theme.motif {
-        _ if s < 0.25 => drop(p.circle_filled(c, 4.2 * s, iron)),
-        Motif::Tiles => drop(p.circle_filled(c, 4.2 * s, iron)),
-        // A paper label, tied on.
-        Motif::Paper => {
-            p.rect_stroke(Rect::from_center_size(c, vec2(26.0, 11.0) * s), 1.5 * s, line, StrokeKind::Middle);
-            p.circle_filled(c, 1.8 * s, alpha(theme.chest, seen));
+        _ if s < 0.25 => label(p),
+        Motif::Tiles | Motif::Paper => label(p),
+        // One short stroke of the brush, thick where it starts.
+        Motif::Ink => {
+            let at = |x: f32, y: f32| c + vec2(x, y) * s;
+            let stroke = vec![at(-7.0, -2.4), at(8.6, -0.6), at(8.6, 0.6), at(-7.0, 2.4)];
+            p.add(egui::Shape::convex_polygon(stroke, gold, Stroke::NONE));
+            p.circle_filled(at(-7.0, 0.0), 2.4 * s, gold);
         }
-        // One short stroke of the brush.
-        Motif::Ink => drop(p.line_segment(across(11.0, 0.0), Stroke::new(5.0 * s, iron))),
         Motif::Stitch => {
-            for x in [-12.0, -4.0, 4.0] {
-                p.line_segment([c + vec2(x * s, 0.0), c + vec2((x + 5.5) * s, 0.0)], line);
+            for x in [-8.6, -2.0, 4.6] {
+                p.line_segment([c + vec2(x * s, 0.0), c + vec2((x + 4.0) * s, 0.0)], Stroke::new(2.4 * s, gold));
             }
-            p.line_segment([c - vec2(0.0, 6.0 * s), c - vec2(0.0, 2.5 * s)], line);
-            p.line_segment([c + vec2(0.0, 2.5 * s), c + vec2(0.0, 6.0 * s)], line);
         }
         // A piece of bamboo.
         Motif::Bamboo => {
-            p.rect_filled(Rect::from_center_size(c, vec2(30.0, 6.5) * s), 2.0 * s, alpha(theme.chest, seen));
-            for x in [-9.0, 9.0] {
-                p.line_segment([c + vec2(x, -3.2) * s, c + vec2(x, 3.2) * s], Stroke::new(1.8 * s, iron));
+            label(p);
+            for x in [-3.2, 3.2] {
+                p.line_segment([c + vec2(x, -2.6) * s, c + vec2(x, 2.6) * s], Stroke::new(1.2 * s, iron));
             }
         }
         Motif::Blossom => {
             for i in 0..5 {
                 let way = egui::Vec2::angled((i as f32 - 1.25) * std::f32::consts::TAU / 5.0);
-                p.circle_filled(c + way * 4.3 * s, 3.3 * s, alpha(theme.chest, seen));
+                p.circle_filled(c + way * 2.3 * s, 1.9 * s, gold);
             }
-            p.circle_filled(c, 1.9 * s, alpha(theme.paper, seen));
+            p.circle_filled(c, 1.0 * s, iron);
         }
     }
 }

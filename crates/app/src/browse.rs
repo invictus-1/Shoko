@@ -715,7 +715,7 @@ impl Browser {
         let home = ui.interact(logo.expand(8.0), ui.scope_id().with("home"), Sense::click()).on_hover_text("Home");
         home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Home"));
         let k = ui.ctx().animate_bool_with_time(home.id, home.hovered() || home.has_focus(), 0.15);
-        Chest { open: [k, k * 0.6, k * 0.3], ..Default::default() }.paint(ui.painter(), logo);
+        Chest { open: [k, k * 0.5], ..Default::default() }.paint(ui.painter(), logo);
         if home.clicked() {
             *act = Some(Act::Home);
         }
