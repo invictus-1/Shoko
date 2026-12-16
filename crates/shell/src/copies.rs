@@ -94,18 +94,33 @@ pub fn finished(dir: &Path, created: &std::collections::HashSet<PathBuf>) {
     }
 }
 
-fn verified(dir: &Path) -> Option<(Recorded, Vec<Recorded>)> {
-    let note = receipt(dir)?;
+/// The text of a receipt, if it can be one.
+fn text(note: &Path) -> Option<String> {
     let m = note.symlink_metadata().ok()?;
     if !m.is_file() || crate::is_link(&m) || m.len() > 128 {
         return None;
     }
-    let (value, paths) = fingerprint(dir)?;
-    let record = Recorded::read(&note)?;
-    (value == fs::read_to_string(&note).ok()?).then_some((record, paths))
+    fs::read_to_string(note).ok()
 }
 
-/// Skip all unrecorded jobs. A broken or busy folder may need manual attention.
+fn verified(dir: &Path) -> Option<(Recorded, Vec<Recorded>)> {
+    let note = receipt(dir)?;
+    let written = text(&note)?;
+    let (value, paths) = fingerprint(dir)?;
+    let record = Recorded::read(&note)?;
+    (value == written).then_some((record, paths))
+}
+
+/// Explorer moves a drop's files out of the job folder, and a cancelled drop never gets any. `remove_dir` only ever
+/// takes an empty folder, so nobody's file can go with it.
+fn emptied(dir: &Path) {
+    let Some(note) = receipt(dir) else { return };
+    if fs::remove_dir(dir).is_ok() && text(&note).is_some_and(|t| t.starts_with("Shoko copies 1\n")) {
+        let _ = fs::remove_file(note);
+    }
+}
+
+/// Skip all unrecorded jobs, except empty ones. A broken or busy folder may need manual attention.
 pub fn sweep(root: &Path, expired_only: bool) {
     if !plain(root) {
         return;
@@ -130,7 +145,7 @@ pub fn discard(dir: &Path) {
     if !plain(dir) {
         return;
     }
-    let Some((note, paths)) = verified(dir) else { return };
+    let Some((note, paths)) = verified(dir) else { return emptied(dir) };
     for item in paths.into_iter().rev() {
         if !item.path.parent().is_some_and(plain) || !item.unchanged() {
             return;
@@ -162,4 +177,42 @@ fn changed_copies_are_never_approved() {
     assert!(verified(&dir).is_none());
     assert!(receipt(&root.join("family")).is_none());
     assert!(receipt(&root.join("take-weekend")).is_none());
+}
+
+#[test]
+fn emptied_jobs_go_and_nothing_else_does() {
+    let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("shoko-emptied-{id}"));
+    fs::create_dir(&root).unwrap();
+    let job = |name: &str| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        dir
+    };
+    // Dropped: recorded, then Explorer moved the file away.
+    let dropped = job("take-123456789abc");
+    File::create_new(dropped.join("first")).unwrap();
+    finished(&dropped, &["first".into()].into());
+    fs::remove_file(dropped.join("first")).unwrap();
+    // Cancelled: no receipt.
+    let cancelled = job("take-123456789abd");
+    // Someone added a file after the drop.
+    let added = job("take-123456789abe");
+    File::create_new(added.join("first")).unwrap();
+    finished(&added, &["first".into()].into());
+    fs::remove_file(added.join("first")).unwrap();
+    fs::write(added.join("theirs"), "theirs").unwrap();
+    // An empty folder of another name, and a note that isn't ours beside an empty job.
+    let other = job("take-weekend");
+    let noted = job("take-123456789abf");
+    fs::write(receipt(&noted).unwrap(), "theirs").unwrap();
+
+    sweep(&root, true);
+    assert!(dropped.exists() && cancelled.exists(), "a job from today may still be in use");
+    sweep(&root, false);
+    assert!(!dropped.exists() && !receipt(&dropped).unwrap().exists());
+    assert!(!cancelled.exists() && !noted.exists());
+    assert_eq!(fs::read_to_string(added.join("theirs")).unwrap(), "theirs");
+    assert!(other.exists() && receipt(&noted).unwrap().exists());
+    fs::remove_dir_all(&root).unwrap();
 }
