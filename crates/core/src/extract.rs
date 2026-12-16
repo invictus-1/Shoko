@@ -305,7 +305,7 @@ fn join(from: &Path, to: &Path, rule: &Rule, report: &mut Report) -> Result<()> 
         }
     }
     merge(&work, &to, rule, &chosen, report)?;
-    drop(source);
+    source.release();
     let _ = fs::remove_dir_all(from);
     Ok(())
 }

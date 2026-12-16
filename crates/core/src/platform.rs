@@ -29,6 +29,11 @@ pub fn is_link(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+impl HeldDirectory {
+    /// Lets go of the folder before the end of the scope. (On other systems there is nothing to let go of.)
+    pub(crate) fn release(self) {}
+}
+
 #[cfg(windows)]
 pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
     use std::os::windows::fs::OpenOptionsExt;
