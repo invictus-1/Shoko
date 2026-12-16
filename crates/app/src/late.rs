@@ -315,6 +315,34 @@ mod tests {
         }
     }
 
+    /// From the main chat's check: a wrong password, then the right one, for an archive with a folder in it.
+    #[test]
+    fn a_password_retry_keeps_a_folder_in_place() {
+        let dir = std::env::temp_dir().join(format!("shoko-late-folder-{}", crate::app::stamp()));
+        let into = dir.join("into");
+        std::fs::create_dir_all(dir.join("album")).unwrap();
+        std::fs::create_dir_all(&into).unwrap();
+        let text = "hello ".repeat(5000);
+        std::fs::write(dir.join("album").join("a.txt"), &text).unwrap();
+        std::fs::create_dir(into.join("album")).unwrap();
+        let archive = dir.join("folder.zip");
+        let options = CreateOptions { password: Password::new("right"), ..Default::default() };
+        create_zip(&archive, &[dir.join("album")], &options, &Control::default()).unwrap();
+        let options = ExtractOptions { destination: Destination::Direct, ..Default::default() };
+        let task = Task::Take { archive, into: into.clone(), options };
+        let (mut answers, mut asked) = (vec!["right", "wrong"], 0);
+        let end = unpack(task, &into, &[into.join("album")], |_, _| {
+            asked += 1;
+            Ok(answers.pop().map(str::to_owned))
+        });
+        assert!(matches!(end, End::Ready(_)));
+        assert_eq!(asked, 2);
+        let left: Vec<_> = std::fs::read_dir(&into).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, ["album"]);
+        assert_eq!(std::fs::read_to_string(into.join("album").join("a.txt")).unwrap(), text);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn no_answer_means_no_drop() {
         let (_dir, task, into) = locked("no.zip", Some("right"));
