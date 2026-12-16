@@ -508,7 +508,7 @@ mod tests {
         }
     }
 
-    /// The files are filled only on the thread that started the drag, which is where the password is asked.
+    /// A thread that has ended can't hand its drag to a new thread that happens to get the same number.
     #[test]
     fn an_exited_owner_cannot_be_replaced() {
         let owner = std::thread::spawn(|| Own::new(String::from("sample"))).join().unwrap();
@@ -520,6 +520,7 @@ mod tests {
         assert_eq!(local.get(), Some(&12));
     }
 
+    /// The files are filled only on the thread that started the drag, which is where the password is asked.
     #[test]
     fn another_thread_never_fills() {
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
