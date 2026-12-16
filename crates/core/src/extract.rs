@@ -133,7 +133,7 @@ pub fn test(archive: &Path, options: &ExtractOptions, control: &Control) -> Resu
 pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
     let archive = &Format::first_part(archive);
     let format = Format::detect(archive)?;
-    fs::create_dir_all(into).map_err(|e| Error::io(into, e))?;
+    let _held = platform::hold_folders(into, true).map_err(|e| Error::io(into, e))?;
     let direct = options.destination == Destination::Direct || matches!(format, Format::Single(_));
     if direct && options.conflict != Conflict::Ask {
         let mut report = unpack(archive, format, Some(into), options, control)?;
@@ -178,6 +178,7 @@ fn unpack(
     options: &ExtractOptions,
     control: &Control,
 ) -> Result<Report> {
+    let _root = into.map(|d| platform::hold(d).map_err(|e| Error::io(d, e))).transpose()?;
     let mark = into.and_then(|_| web_mark(archive));
     let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
     out.protect(own_files(archive));
@@ -292,6 +293,8 @@ fn place(from: &Path, into: &Path, name: &str, rule: &Rule, report: &mut Report)
 fn join(from: &Path, to: &Path, rule: &Rule, report: &mut Report) -> Result<()> {
     // Full paths have no length limit on Windows.
     let full = |p: &Path| fs::canonicalize(p).map_err(|e| Error::io(p, e));
+    let source = platform::hold(from).map_err(|e| Error::io(from, e))?;
+    let _dest = platform::hold(to).map_err(|e| Error::io(to, e))?;
     let (work, to) = (full(from)?, full(to)?);
     let mut chosen = HashMap::new();
     if rule.conflict == Conflict::Ask {
@@ -302,12 +305,14 @@ fn join(from: &Path, to: &Path, rule: &Rule, report: &mut Report) -> Result<()> 
         }
     }
     merge(&work, &to, rule, &chosen, report)?;
+    drop(source);
     let _ = fs::remove_dir_all(from);
     Ok(())
 }
 
 /// Every file that could take the place of one that is there, in the order people expect.
 fn clashes(from: &Path, to: &Path, at: &str, rule: &Rule, items: &mut Vec<PathBuf>, found: &mut Vec<Clash>) {
+    let (Ok(_source), Ok(_dest)) = (platform::hold(from), platform::hold(to)) else { return };
     let mut inside: Vec<_> = fs::read_dir(from).into_iter().flatten().flatten().map(|i| i.path()).collect();
     inside.sort_by_cached_key(|p| (p.is_dir(), p.to_string_lossy().to_lowercase()));
     for item in inside {
@@ -333,7 +338,10 @@ fn clashes(from: &Path, to: &Path, at: &str, rule: &Rule, items: &mut Vec<PathBu
 
 /// Moves everything into a folder that exists. `chosen` has the answers, if there was a question.
 fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict>, report: &mut Report) -> Result<()> {
-    for item in fs::read_dir(from).map_err(|e| Error::io(from, e))?.flatten() {
+    let _source = platform::hold(from).map_err(|e| Error::io(from, e))?;
+    let _dest = platform::hold(to).map_err(|e| Error::io(to, e))?;
+    for item in fs::read_dir(from).map_err(|e| Error::io(from, e))? {
+        let item = item.map_err(|e| Error::io(from, e))?;
         let (item, mut target) = (item.path(), to.join(item.file_name()));
         let name = item.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if let Ok(there) = fs::symlink_metadata(&target) {

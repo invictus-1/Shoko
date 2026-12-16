@@ -85,7 +85,7 @@ pub(crate) struct Output<'a> {
     produced: AtomicU64,
     skipped: AtomicU64,
     files: AtomicU64,
-    dirs: Mutex<HashSet<PathBuf>>,
+    dirs: Mutex<HashMap<PathBuf, crate::HeldDirectory>>,
     /// Lowercased paths taken by this archive, with the last number handed out for each.
     claimed: Mutex<HashMap<String, u32>>,
     /// Where each file went, for formats that store equal files only once.
@@ -225,13 +225,13 @@ impl<'a> Output<'a> {
         let Some(root) = &self.root else { return Ok(PathBuf::new()) };
         let mut dir = root.clone();
         dir.extend(components);
-        if components.is_empty() || lock(&self.dirs).contains(&dir) {
+        if components.is_empty() || lock(&self.dirs).contains_key(&dir) {
             return Ok(dir);
         }
         let mut at = root.clone();
         for c in components {
             at.push(c);
-            if lock(&self.dirs).contains(&at) {
+            if lock(&self.dirs).contains_key(&at) {
                 continue;
             }
             match fs::create_dir(&at) {
@@ -247,7 +247,8 @@ impl<'a> Output<'a> {
                 }
                 Err(e) => return Err(Error::io(&at, e)),
             }
-            lock(&self.dirs).insert(at.clone());
+            let held = crate::platform::hold(&at).map_err(|e| Error::io(&at, e))?;
+            lock(&self.dirs).insert(at.clone(), held);
         }
         Ok(dir)
     }
@@ -308,7 +309,9 @@ impl<'a> Output<'a> {
                         self.note(format!("{} already exists, skipped", printable(name)));
                         return Ok(None);
                     }
-                    Conflict::Overwrite if !target.is_dir() && !self.is_protected(&target) => {
+                    Conflict::Overwrite
+                        if target.symlink_metadata().is_ok_and(|m| m.is_file()) && !self.is_protected(&target) =>
+                    {
                         // Write beside it and swap at the end, so a bad archive cannot destroy the original.
                         let (temp, file) = self.create_temp(&dir, name)?;
                         break wrap(Some(file), temp, Some(target));
