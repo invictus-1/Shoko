@@ -21,8 +21,7 @@ fn receipt(dir: &Path) -> Option<PathBuf> {
 }
 
 fn plain(dir: &Path) -> bool {
-    dir.is_absolute()
-        && dir.ancestors().all(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0))
+    dir.is_absolute() && dir.ancestors().all(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir() && !crate::is_link(&m)))
 }
 
 #[derive(PartialEq, Hash)]
@@ -37,7 +36,7 @@ struct Recorded {
 impl Recorded {
     fn read(path: &Path) -> Option<Self> {
         let m = path.symlink_metadata().ok()?;
-        if m.file_attributes() & 0x400 != 0 || !(m.is_file() || m.is_dir()) {
+        if crate::is_link(&m) || !(m.is_file() || m.is_dir()) {
             return None;
         }
         Some(Self {
@@ -98,7 +97,7 @@ pub fn finished(dir: &Path, created: &std::collections::HashSet<PathBuf>) {
 fn verified(dir: &Path) -> Option<(Recorded, Vec<Recorded>)> {
     let note = receipt(dir)?;
     let m = note.symlink_metadata().ok()?;
-    if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() > 128 {
+    if !m.is_file() || crate::is_link(&m) || m.len() > 128 {
         return None;
     }
     let (value, paths) = fingerprint(dir)?;

@@ -86,9 +86,8 @@ impl Settings {
         let Some(file) = file() else { return false };
         let saved = shoko_core::hold_folders(jobs::parent(&file), true).and_then(|_held| {
             use std::io::Write;
-            use std::os::windows::fs::MetadataExt;
             match file.symlink_metadata() {
-                Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => {}
+                Ok(m) if m.is_file() && !shoko_core::is_link(&m) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 _ => return Err(std::io::ErrorKind::InvalidData.into()),
             }

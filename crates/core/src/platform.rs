@@ -12,16 +12,26 @@ pub struct HeldDirectory {
     _handle: std::fs::File,
 }
 
-#[cfg(any(windows, test))]
-fn ordinary_directory(attributes: u32) -> bool {
-    const DIRECTORY: u32 = 0x10;
+/// A link: a junction, a symbolic link or a mount point. Windows marks these as reparse points whose tag has the
+/// "name surrogate" bit (0x20000000). Other reparse points are ordinary files and folders that stay where they are,
+/// such as OneDrive's files on demand (Desktop and Documents) or deduplicated files, so they are never refused.
+#[cfg(test)]
+fn link_tag(attributes: u32, tag: u32) -> bool {
     const REPARSE: u32 = 0x400;
-    attributes & (DIRECTORY | REPARSE) == DIRECTORY
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    attributes & REPARSE != 0 && tag & NAME_SURROGATE != 0
+}
+
+/// Whether `meta`, read without following links (`symlink_metadata`, or an open file), is a link as `link_tag`
+/// defines it. Rust's standard library reads the reparse tag (`FileAttributeTagInfo`) for this and applies the same
+/// rule; `std_reads_the_tag` checks that on real folders.
+pub fn is_link(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
 }
 
 #[cfg(windows)]
 pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::fs::OpenOptionsExt;
     const ATTRIBUTES: u32 = 0x80;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -30,7 +40,8 @@ pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
         .share_mode(3) // read and write, without sharing delete or rename
         .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
         .open(dir)?;
-    if !ordinary_directory(file.metadata()?.file_attributes()) {
+    let meta = file.metadata()?;
+    if !meta.is_dir() || is_link(&meta) {
         return Err(io::Error::other("expected an ordinary folder, without a link"));
     }
     Ok(HeldDirectory { _handle: file })
@@ -38,7 +49,8 @@ pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
 
 #[cfg(not(windows))]
 pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
-    if !dir.symlink_metadata()?.is_dir() {
+    let meta = dir.symlink_metadata()?;
+    if !meta.is_dir() || is_link(&meta) {
         return Err(io::Error::other("expected an ordinary folder, without a link"));
     }
     Ok(HeldDirectory {})
@@ -67,11 +79,55 @@ pub fn hold_folders(path: &Path, create: bool) -> io::Result<Vec<HeldDirectory>>
 }
 
 #[test]
-fn redirected_folders_are_never_destinations() {
-    assert!(ordinary_directory(0x10));
-    for flags in [0, 0x80, 0x400, 0x410, 0x411, 0x1410] {
-        assert!(!ordinary_directory(flags));
+fn only_name_surrogates_are_links() {
+    // Made-up folders: plain, then OneDrive files on demand, deduplication and an unknown non-surrogate tag.
+    for (attributes, tag) in
+        [(0x10, 0), (0x410, 0x9000_601A), (0x410, 0x9000_001A), (0x420, 0x8000_0013), (0x410, 0x1234)]
+    {
+        assert!(!link_tag(attributes, tag), "{attributes:#x} {tag:#x}");
     }
+    // Junction (mount point), symbolic link, and a made-up surrogate.
+    for tag in [0xA000_0003, 0xA000_000C, 0x2000_0042] {
+        assert!(link_tag(0x410, tag) && link_tag(0x400, tag), "{tag:#x}");
+    }
+    // Without the reparse attribute the tag means nothing.
+    assert!(!link_tag(0x10, 0xA000_0003));
+}
+
+/// Real folders on this PC: a junction is a link, a plain folder isn't, and a reparse point with a tag that isn't a
+/// name surrogate (Windows' app aliases, when there are any) isn't either.
+#[cfg(windows)]
+#[test]
+fn std_reads_the_tag() {
+    use std::os::windows::fs::MetadataExt;
+    let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("shoko-tag-{id}"));
+    let (inside, junction) = (dir.join("inside"), dir.join("junction"));
+    std::fs::create_dir_all(&inside).unwrap();
+    let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&junction).arg(&inside).output();
+    assert!(made.unwrap().status.success());
+    let meta = junction.symlink_metadata().unwrap();
+    assert!(meta.file_attributes() & 0x400 != 0 && is_link(&meta));
+    assert!(!is_link(&inside.symlink_metadata().unwrap()));
+    assert!(hold_folders(&inside, false).is_ok());
+    assert!(hold_folders(&junction, false).is_err());
+    assert!(hold_folders(&junction.join("new"), true).is_err());
+    assert!(!inside.join("new").exists());
+    if let Some(aliases) = std::env::var_os("LOCALAPPDATA").map(|l| Path::new(&l).join("Microsoft\\WindowsApps")) {
+        let alias = aliases.read_dir().into_iter().flatten().flatten().map(|e| e.path()).find(|p| {
+            p.extension().is_some_and(|e| e == "exe")
+                && p.symlink_metadata().is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+        });
+        if let Some(alias) = alias {
+            assert!(!is_link(&alias.symlink_metadata().unwrap()), "{}", alias.display());
+        }
+    }
+    std::fs::remove_dir(&junction).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn redirected_folders_are_never_destinations() {
     let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("shoko-held-{id}"));
     std::fs::create_dir(&dir).unwrap();

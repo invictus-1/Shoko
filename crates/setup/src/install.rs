@@ -439,8 +439,9 @@ fn forget_copies(copies: &Path, raised: bool) {
     }
 }
 
-fn ordinary(attributes: u32, folder: bool) -> bool {
-    attributes & 0x400 == 0 && (attributes & 0x10 != 0) == folder
+/// `link` from `shoko_shell::is_link`: a junction, symbolic link or mount point. A OneDrive folder is not one.
+fn ordinary(attributes: u32, link: bool, folder: bool) -> bool {
+    !link && (attributes & 0x10 != 0) == folder
 }
 
 fn checked_path(path: &Path, folder: bool) -> bool {
@@ -450,7 +451,7 @@ fn checked_path(path: &Path, folder: bool) -> bool {
     }
     for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         match fs::symlink_metadata(p) {
-            Ok(m) if ordinary(m.file_attributes(), folder || p != path) => {}
+            Ok(m) if ordinary(m.file_attributes(), shoko_shell::is_link(&m), folder || p != path) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
             _ => return false,
         }
@@ -472,11 +473,14 @@ fn check_location(dir: &Path) -> Result<(), String> {
 
 #[test]
 fn both_modes_require_plain_paths() {
-    assert!(ordinary(0x10, true));
-    assert!(ordinary(0x80, false));
+    assert!(ordinary(0x10, false, true));
+    assert!(ordinary(0x80, false, false));
+    // A reparse point that isn't a link, like a OneDrive folder or file on demand, is ordinary.
+    assert!(ordinary(0x410, false, true) && ordinary(0x420, false, false));
     for flags in [0x400, 0x410, 0x420, 0x1410] {
-        assert!(!ordinary(flags, true) && !ordinary(flags, false));
+        assert!(!ordinary(flags, true, true) && !ordinary(flags, true, false));
     }
+    assert!(!ordinary(0x10, false, false) && !ordinary(0x80, false, true));
     assert!(check_location(Path::new("relative")).is_err());
     let root = std::env::temp_dir().join("Shoko").join("..").join("another");
     assert!(check_location(&root).is_err());
@@ -643,9 +647,8 @@ mod tests {
 /// Check before closing the app, changing registration or removing any shortcuts.
 /// A missing leaf is normal. An unreadable or redirected ancestor is not.
 fn removal_root(root: &std::path::Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
     removal_chain(root, |p| match std::fs::symlink_metadata(p) {
-        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Ok(m) => m.is_dir() && !shoko_shell::is_link(&m),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     })
 }

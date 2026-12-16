@@ -10,6 +10,13 @@
 
 pub mod copies;
 
+/// A junction, symbolic link or mount point, read without following it (`symlink_metadata` or an open file).
+/// Rust's standard library reads the reparse tag and counts only "name surrogates" (tag bit 0x20000000), so other
+/// reparse points, such as OneDrive's files on demand, are ordinary. The same rule as `shoko_core::is_link`.
+pub fn is_link(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 /// Left, top, normal width and height in workspace pixels, followed by the
 /// maximized and minimized flags. A minimized window can also restore maximized.
 pub type Placement = [i32; 6];

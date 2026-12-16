@@ -41,7 +41,6 @@ fn batch(path: &Path, text: &str) -> Option<Vec<PathBuf>> {
 fn gather_in(dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
     let text: Option<Vec<&str>> = files.iter().map(|f| f.to_str()).collect();
     use std::io::Write;
-    use std::os::windows::fs::MetadataExt;
     let Ok(_held) = shoko_core::hold_folders(dir, true) else { return files };
     let Some(text) = text.filter(|list| list.iter().all(|p| !p.contains(['\r', '\n']) && Path::new(p).is_absolute()))
     else {
@@ -70,11 +69,7 @@ fn gather_in(dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
         .custom_flags(0x00200000)
         .open(dir.join("leader"))
         .and_then(|f| {
-            if f.metadata()?.file_attributes() & 0x400 == 0 {
-                Ok(f)
-            } else {
-                Err(std::io::ErrorKind::InvalidInput.into())
-            }
+            if !shoko_core::is_link(&f.metadata()?) { Ok(f) } else { Err(std::io::ErrorKind::InvalidInput.into()) }
         });
     let lock = match lock.map(|l| (l.try_lock(), l)) {
         Ok((Ok(()), lock)) => lock,
@@ -107,7 +102,7 @@ fn gather_in(dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
     for path in found {
         // Gathering can take a while, so only what was there long before it is a leftover.
         let Ok(meta) = path.symlink_metadata() else { continue };
-        if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+        if !meta.is_file() || shoko_core::is_link(&meta) {
             continue;
         }
         let written = meta.modified();

@@ -51,7 +51,7 @@ fn duplicate(exe: &Path, copy: &Path) -> io::Result<(Vec<File>, File)> {
     }
     let mut held = File::options().read(true).share_mode(1).custom_flags(0x00200000).open(copy)?;
     let m = held.metadata()?;
-    if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() != original.len() as u64 {
+    if !m.is_file() || shoko_shell::is_link(&m) || m.len() != original.len() as u64 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();

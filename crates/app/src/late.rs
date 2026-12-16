@@ -158,9 +158,8 @@ pub struct Placeholder {
 }
 
 fn ordinary(path: &Path) -> Option<std::fs::Metadata> {
-    use std::os::windows::fs::MetadataExt;
     let m = path.symlink_metadata().ok()?;
-    (m.file_attributes() & 0x400 == 0 && (m.is_dir() || m.is_file())).then_some(m)
+    (!shoko_core::is_link(&m) && (m.is_dir() || m.is_file())).then_some(m)
 }
 
 fn placeholder(path: &Path) -> Option<Placeholder> {
