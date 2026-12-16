@@ -355,6 +355,11 @@ fn unregister(places: &Places) {
 }
 
 pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
+    let local = places.local.join("Shoko");
+    if !removal_root(&places.dir) || !removal_root(&places.roaming.join("Shoko")) || !removal_root(&places.copies)
+        || !removal_root(&local.join("Problems")) || !removal_root(&local.join("spool")) {
+        return Err("The program or data folder is linked or unreadable. Nothing was removed.".into());
+    }
     step(job, 0.05, "Removing files");
     let exe = places.exe();
     let raised = shoko_shell::raised();
@@ -628,5 +633,41 @@ mod tests {
         forget(&roaming, &local, false);
         assert!(other.join(r"local\spool").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+/// Check before closing the app, changing registration or removing any shortcuts.
+/// A missing leaf is normal. An unreadable or redirected ancestor is not.
+fn removal_root(root: &std::path::Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    removal_chain(root, |p| match std::fs::symlink_metadata(p) {
+        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+fn removal_chain(root: &std::path::Path, check: impl FnMut(&std::path::Path) -> bool) -> bool {
+    use std::path::{Component, Prefix};
+    root.is_absolute() && matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && root.file_name().is_some()
+        && !root.to_string_lossy().split(['/', '\\']).skip(1).any(|s| s.contains(':') || s.ends_with([' ', '.']))
+        && root.ancestors().collect::<Vec<_>>().into_iter().rev().all(check)
+}
+
+#[test]
+fn both_modes_stop_before_a_linked_root() {
+    use std::path::Path;
+    let root = Path::new(r"Q:\Sample\Books\Local");
+    assert!(removal_chain(root, |_| true));
+    for denied in root.ancestors() {
+        let mut reached = false;
+        assert!(!removal_chain(root, |p| {
+            assert!(!reached);
+            reached = p == denied;
+            !reached
+        }));
+        assert!(reached);
+    }
+    for bad in [r"relative", r"Q:\Sample\..\Local", r"Q:\Sample. \Local", r"Q:\", r"\\server\share\App"] {
+        assert!(!removal_chain(Path::new(bad), |_| true));
     }
 }
