@@ -284,7 +284,9 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
     let setup = std::fs::read(file).map_err(|e| format!("The update couldn't be read ({e})."))?;
     match genuine(&setup, &sig.stdout, &release.version) {
         true => {
-            shoko_shell::copies::finished(folder);
+            if let Ok(relative) = file.strip_prefix(folder) {
+                shoko_shell::copies::finished(folder, &[relative.to_owned()].into());
+            }
             Ok(Verified { path: file.to_path_buf(), _file: held, _parents: parents })
         }
         false => {

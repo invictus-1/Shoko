@@ -33,12 +33,12 @@ pub struct Loading {
     pub nest: Option<TempDir>,
 }
 
-/// A folder that is deleted when nobody needs it any more.
+/// A nested archive copy. Only a still-matching inventory can be discarded.
 pub struct TempDir(pub PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        shoko_shell::copies::discard(&self.0);
     }
 }
 

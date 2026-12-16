@@ -63,6 +63,8 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Someone chose to leave some files in the archive.
     pub skipped: bool,
+    /// Relative paths made during a selection, for short-lived Explorer copies.
+    pub created: HashSet<PathBuf>,
 }
 
 /// Keeps one file in memory instead of writing it.
@@ -86,6 +88,7 @@ pub(crate) struct Output<'a> {
     skipped: AtomicU64,
     files: AtomicU64,
     dirs: Mutex<HashMap<PathBuf, crate::HeldDirectory>>,
+    created: Mutex<HashSet<PathBuf>>,
     /// Lowercased paths taken by this archive, with the last number handed out for each.
     claimed: Mutex<HashMap<String, u32>>,
     /// Where each file went, for formats that store equal files only once.
@@ -126,6 +129,7 @@ impl<'a> Output<'a> {
             skipped: AtomicU64::new(0),
             files: AtomicU64::new(0),
             dirs: Mutex::default(),
+            created: Mutex::default(),
             claimed: Mutex::default(),
             places: Mutex::default(),
             protected: HashSet::new(),
@@ -235,7 +239,7 @@ impl<'a> Output<'a> {
                 continue;
             }
             match fs::create_dir(&at) {
-                Ok(()) => {}
+                Ok(()) => self.remember_copy(&at),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     let meta = fs::symlink_metadata(&at).map_err(|e| Error::io(&at, e))?;
                     if meta.file_type().is_symlink() {
@@ -386,6 +390,18 @@ impl<'a> Output<'a> {
         self.check_total(total + self.produced.load(Relaxed))
     }
 
+    fn remember_copy(&self, path: &Path) {
+        if self.selection.is_some()
+            && let Some(root) = &self.root
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            let mut paths = lock(&self.created);
+            if paths.len() < 20_001 {
+                paths.insert(relative.to_owned());
+            }
+        }
+    }
+
     pub fn into_report(self) -> Report {
         Report {
             files: self.files.into_inner(),
@@ -394,6 +410,7 @@ impl<'a> Output<'a> {
             problems: self.problems.into_inner().unwrap_or_else(PoisonError::into_inner),
             notes: self.notes.into_inner().unwrap_or_else(PoisonError::into_inner),
             skipped: false,
+            created: self.created.into_inner().unwrap_or_else(PoisonError::into_inner),
         }
     }
 }
@@ -455,6 +472,8 @@ impl OutFile<'_> {
             drop(file);
             if let Some(target) = &self.replace {
                 fs::rename(&self.path, target).map_err(|e| Error::io(target, e))?;
+            } else {
+                self.out.remember_copy(&self.path);
             }
         }
         self.done = true;

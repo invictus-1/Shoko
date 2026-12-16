@@ -545,7 +545,11 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
         }
         Task::Peek { archive, into, file, options, nest } => {
             let mut outcome = many(&[archive], "Opened", started, batch, control, |a| {
-                told(Problem::Unpack, extract(a, &into, &options, control))
+                let report = told(Problem::Unpack, extract(a, &into, &options, control))?;
+                if report.problems.is_empty() {
+                    shoko_shell::copies::finished(&into, &report.created);
+                }
+                Ok(report)
             });
             if !nest && outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
                 // Changes to this copy would not reach the archive. Programs then offer to save elsewhere.
@@ -553,14 +557,17 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                     rights.set_readonly(true);
                     let _ = std::fs::set_permissions(&file, rights);
                 }
-                shoko_shell::copies::finished(&into);
                 open(&file);
             }
             outcome.result = None;
             outcome
         }
         Task::Take { archive, into, options, .. } => many(&[archive], "Unpacked", started, batch, control, |a| {
-            told(Problem::Unpack, extract(a, &into, &options, control))
+            let report = told(Problem::Unpack, extract(a, &into, &options, control))?;
+            if report.problems.is_empty() {
+                shoko_shell::copies::finished(&into, &report.created);
+            }
+            Ok(report)
         }),
         Task::Edit { archive, change, options, done } => match edit(&archive, &change, &options, control) {
             Ok(r) => Outcome { title: done, problems: r.problems, result: Some(archive), ..Default::default() },

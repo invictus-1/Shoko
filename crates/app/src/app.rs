@@ -657,7 +657,6 @@ impl App {
     /// The files in `into` are ready to paste.
     fn unpacked(&mut self, into: &Path) {
         let files: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
-        shoko_shell::copies::finished(into);
         match files.is_empty() {
             true => self.say("There was nothing to unpack."),
             false => self.copied(&files),
@@ -733,9 +732,6 @@ impl App {
         let fill = move || {
             let end = late::unpack(task.clone(), &to, &wanted, late::ask);
             let ready = matches!(end, End::Ready(_));
-            if ready {
-                shoko_shell::copies::finished(&to);
-            }
             *slot.borrow_mut() = Some(end);
             ready
         };

@@ -25,9 +25,39 @@ fn plain(dir: &Path) -> bool {
         && dir.ancestors().all(|d| d.symlink_metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0))
 }
 
+#[derive(PartialEq, Hash)]
+struct Recorded {
+    path: PathBuf,
+    created: u64,
+    changed: u64,
+    bytes: u64,
+    directory: bool,
+}
+
+impl Recorded {
+    fn read(path: &Path) -> Option<Self> {
+        let m = path.symlink_metadata().ok()?;
+        if m.file_attributes() & 0x400 != 0 || !(m.is_file() || m.is_dir()) {
+            return None;
+        }
+        Some(Self {
+            path: path.to_owned(),
+            created: m.creation_time(),
+            changed: m.last_write_time(),
+            bytes: m.file_size(),
+            directory: m.is_dir(),
+        })
+    }
+
+    fn unchanged(&self) -> bool {
+        Self::read(&self.path)
+            .is_some_and(|m| if self.directory { m.directory && m.created == self.created } else { &m == self })
+    }
+}
+
 // No file names or archive contents in the receipt. A missing, changed, linked or unreadable
 // item, even deep in a folder, invalidates the whole job. Cap the work on very large trees.
-fn fingerprint(dir: &Path) -> Option<(String, Vec<PathBuf>)> {
+fn fingerprint(dir: &Path) -> Option<(String, Vec<Recorded>)> {
     if !plain(dir) {
         return None;
     }
@@ -36,14 +66,11 @@ fn fingerprint(dir: &Path) -> Option<(String, Vec<PathBuf>)> {
     let mut pending = vec![dir.to_owned()];
     let mut budget = 20_000usize;
     while let Some(path) = pending.pop() {
-        let m = path.symlink_metadata().ok()?;
-        if m.file_attributes() & 0x400 != 0 || !(m.is_dir() || m.is_file()) {
-            return None;
-        }
-        paths.push(path.clone());
-        path.hash(&mut hash);
-        (m.creation_time(), m.last_write_time(), m.file_size(), m.is_dir()).hash(&mut hash);
-        if m.is_dir() {
+        let entry = Recorded::read(&path)?;
+        entry.hash(&mut hash);
+        let folder = entry.directory;
+        paths.push(entry);
+        if folder {
             let mut entries = Vec::new();
             for item in path.read_dir().ok()? {
                 budget = budget.checked_sub(1)?;
@@ -57,23 +84,26 @@ fn fingerprint(dir: &Path) -> Option<(String, Vec<PathBuf>)> {
 }
 
 /// Call once, before another program receives the completed copies.
-pub fn finished(dir: &Path) {
+pub fn finished(dir: &Path, created: &std::collections::HashSet<PathBuf>) {
     if let Some(note) = receipt(dir)
-        && let Some((value, _)) = fingerprint(dir)
+        && let Some((value, paths)) = fingerprint(dir)
+        && paths.len() == created.len() + 1
+        && paths.iter().skip(1).all(|p| p.path.strip_prefix(dir).is_ok_and(|name| created.contains(name)))
         && let Ok(mut file) = File::create_new(note)
     {
         let _ = file.write_all(value.as_bytes());
     }
 }
 
-fn verified(dir: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
+fn verified(dir: &Path) -> Option<(Recorded, Vec<Recorded>)> {
     let note = receipt(dir)?;
     let m = note.symlink_metadata().ok()?;
     if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() > 128 {
         return None;
     }
     let (value, paths) = fingerprint(dir)?;
-    (value == fs::read_to_string(&note).ok()?).then_some((note, paths))
+    let record = Recorded::read(&note)?;
+    (value == fs::read_to_string(&note).ok()?).then_some((record, paths))
 }
 
 /// Skip all unrecorded jobs. A broken or busy folder may need manual attention.
@@ -93,21 +123,26 @@ pub fn sweep(root: &Path, expired_only: bool) {
                 continue;
             }
         }
-        let Some((note, paths)) = verified(&dir) else { continue };
-        // Only use the list we verified. New arrivals keep their folder.
-        for path in paths.into_iter().rev() {
-            let Ok(meta) = path.symlink_metadata() else { break };
-            if meta.file_attributes() & 0x400 != 0 || !path.parent().is_some_and(plain) {
-                break;
-            }
-            let done = if meta.is_dir() { fs::remove_dir(&path) } else { fs::remove_file(&path) };
-            if done.is_err() {
-                break;
-            }
+        discard(&dir);
+    }
+}
+
+pub fn discard(dir: &Path) {
+    if !plain(dir) {
+        return;
+    }
+    let Some((note, paths)) = verified(dir) else { return };
+    for item in paths.into_iter().rev() {
+        if !item.path.parent().is_some_and(plain) || !item.unchanged() {
+            return;
         }
-        if matches!(dir.try_exists(), Ok(false)) {
-            let _ = fs::remove_file(note);
+        let done = if item.directory { fs::remove_dir(&item.path) } else { fs::remove_file(&item.path) };
+        if done.is_err() {
+            return;
         }
+    }
+    if note.path.parent().is_some_and(plain) && note.unchanged() {
+        let _ = fs::remove_file(note.path);
     }
 }
 
@@ -120,7 +155,9 @@ fn changed_copies_are_never_approved() {
     fs::create_dir(&dir).unwrap();
     File::create_new(dir.join("first")).unwrap();
     assert!(verified(&dir).is_none());
-    finished(&dir);
+    finished(&dir, &["unexpected".into()].into());
+    assert!(verified(&dir).is_none());
+    finished(&dir, &["first".into()].into());
     assert!(verified(&dir).is_some());
     File::create_new(dir.join("later")).unwrap();
     assert!(verified(&dir).is_none());

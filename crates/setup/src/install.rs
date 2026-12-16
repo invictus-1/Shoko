@@ -500,7 +500,7 @@ mod tests {
         fs::File::create_new(copies.join("keep")).unwrap();
         forget_copies(&copies, false);
         assert!(dir.join("page").exists());
-        shoko_shell::copies::finished(&dir);
+        shoko_shell::copies::finished(&dir, &["page".into()].into());
         forget_copies(&copies, true);
         assert!(dir.join("page").exists());
         forget_copies(&copies, false);
