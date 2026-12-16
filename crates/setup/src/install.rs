@@ -165,9 +165,15 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
         }
         _ => format!("Setup couldn't write to {} ({e}).", dir.display()),
     };
+    check_location(dir)?;
     fs::create_dir_all(dir).map_err(cant)?;
+    check_location(dir)?;
     let new = dir.join("Shoko.exe.new");
-    fs::write(&new, bytes).map_err(cant)?;
+    {
+        use std::io::Write;
+        let mut pending = fs::File::create_new(&new).map_err(cant)?;
+        pending.write_all(&bytes).and_then(|()| pending.sync_all()).map_err(cant)?;
+    }
     if exe.exists() {
         // A running exe can be renamed but not replaced. Shoko deletes the old one when it next starts.
         let old = dir.join("Shoko.exe.old");
@@ -337,10 +343,9 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
 /// Removes the settings, the list of recent archives, the list of problems and the right-click scratch
 /// folder. Only files Shoko makes go, never whatever else is there.
 ///
-/// Anyone can put a link in place of these folders, so with an administrator's rights nothing behind one is
-/// removed. Without those rights a link is one the person made themself, to keep a folder on another drive.
-fn forget(roaming: &Path, local: &Path, raised: bool) {
-    let trusted = |dir: &Path| !raised || fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+/// Never assume a linked profile or subfolder belongs to this app.
+fn forget(roaming: &Path, local: &Path, _raised: bool) {
+    let trusted = |dir: &Path| checked_path(dir, true) && dir.is_dir();
     if trusted(roaming) {
         for name in ["recent.txt", "settings.txt"] {
             let _ = fs::remove_file(roaming.join(name));
@@ -364,16 +369,16 @@ fn forget(roaming: &Path, local: &Path, raised: bool) {
         }
     }
     let spool = local.join("spool");
-    if raised && trusted(&spool) {
+    if trusted(&spool) {
         // Someone may swap a folder for a link right now, so nothing goes but files with Shoko's own names.
         for job in ["zip", "7z", "fast", "add", "extract-here", "convert", "test", "problems"] {
+            if !trusted(&spool.join(job)) {
+                continue;
+            }
             let _ = fs::remove_file(spool.join(job).join("leader"));
             let _ = fs::remove_dir(spool.join(job));
         }
         let _ = fs::remove_dir(spool);
-    } else if !raised {
-        // If this one is a link, only the link goes.
-        let _ = fs::remove_dir_all(spool);
     }
     let _ = fs::remove_dir(local);
 }
@@ -405,17 +410,52 @@ fn clear(dir: &Path, raised: bool) {
     let _ = fs::remove_dir(dir);
 }
 
-/// Only Shoko's own files, then the folder if nothing else is in it.
-///
-/// With an administrator's rights nothing at all goes if the folder is a link: anyone could have put one there
-/// to lead this to files that aren't Shoko's. This comes first, so the shortcuts and the entry in Windows'
-/// list of apps stay too, and the uninstaller can be run again.
-fn remove_files(dir: &Path, raised: bool) -> Result<(), String> {
-    if raised && fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
-        return Err("Shoko's folder is a link to another folder, and as administrator nothing behind a link is \
-                    removed. Nothing was. Run this without those rights."
-            .to_owned());
+fn ordinary(attributes: u32, folder: bool) -> bool {
+    attributes & 0x400 == 0 && (attributes & 0x10 != 0) == folder
+}
+
+fn checked_path(path: &Path, folder: bool) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return false;
     }
+    for p in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(p) {
+            Ok(m) if ordinary(m.file_attributes(), folder || p != path) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn check_location(dir: &Path) -> Result<(), String> {
+    if !checked_path(dir, true)
+        || [EXE, "Shoko.exe.old", "Shoko.exe.new", UNINSTALLER]
+            .into_iter()
+            .chain(NOTICES.map(|n| n.0))
+            .any(|name| !checked_path(&dir.join(name), false))
+    {
+        return Err("Shoko couldn't check its folder or found a link. Check the location and try again.".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn both_modes_require_plain_paths() {
+    assert!(ordinary(0x10, true));
+    assert!(ordinary(0x80, false));
+    for flags in [0x400, 0x410, 0x420, 0x1410] {
+        assert!(!ordinary(flags, true) && !ordinary(flags, false));
+    }
+    assert!(check_location(Path::new("relative")).is_err());
+    let root = std::env::temp_dir().join("Shoko").join("..").join("another");
+    assert!(check_location(&root).is_err());
+}
+
+/// Check first in both modes, including the parents of a moved installation.
+fn remove_files(dir: &Path, _raised: bool) -> Result<(), String> {
+    check_location(dir)?;
     let exe = dir.join(EXE);
     if exe.exists() {
         fs::remove_file(exe).map_err(|_| "Shoko is still open. Close it, then try again.".to_owned())?;
@@ -512,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_install_folder_is_left_alone_as_administrator() {
+    fn a_linked_install_folder_is_left_alone_in_both_modes() {
         let root = std::env::temp_dir().join(format!("shoko-install-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let (dir, other) = (root.join("Shoko"), root.join("other"));
@@ -526,10 +566,9 @@ mod tests {
         assert!(other.join(EXE).exists() && other.join(UNINSTALLER).exists());
         assert_eq!(left(&other), 4);
         assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
-        // The person's own rights: the link is theirs, so Shoko's files behind it go, and theirs stays.
-        remove_files(&dir, false).unwrap();
-        assert!(!other.join(EXE).exists() && !other.join(UNINSTALLER).exists());
-        assert_eq!(left(&other), 1);
+        remove_files(&dir, false).unwrap_err();
+        assert!(other.join(EXE).exists() && other.join(UNINSTALLER).exists());
+        assert_eq!(left(&other), 4);
         // A real folder goes as before, with an administrator's rights too.
         fs::remove_dir(&dir).unwrap_or_else(|_| drop(fs::remove_file(&dir)));
         fs::create_dir(&dir).unwrap();
@@ -572,9 +611,9 @@ mod tests {
         forget(&roaming, &local, true);
         assert!(other.join(r"roaming\settings.txt").exists() && other.join(r"local\Problems\problems.txt").exists());
         assert!(other.join(r"local\spool\zip\leader").exists());
-        // The person's own rights: it goes.
+        // The same stop applies without administrator rights.
         forget(&roaming, &local, false);
-        assert!(!other.join(r"roaming\settings.txt").exists() && !other.join(r"local\Problems").exists());
+        assert!(other.join(r"roaming\settings.txt").exists() && other.join(r"local\Problems").exists());
 
         // The same one folder further down.
         fs::remove_dir_all(&mine).unwrap();
