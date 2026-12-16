@@ -356,8 +356,12 @@ fn unregister(places: &Places) {
 
 pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
     let local = places.local.join("Shoko");
-    if !removal_root(&places.dir) || !removal_root(&places.roaming.join("Shoko")) || !removal_root(&places.copies)
-        || !removal_root(&local.join("Problems")) || !removal_root(&local.join("spool")) {
+    if !removal_root(&places.dir)
+        || !removal_root(&places.roaming.join("Shoko"))
+        || !removal_root(&places.copies)
+        || !removal_root(&local.join("Problems"))
+        || !removal_root(&local.join("spool"))
+    {
         return Err("The program or data folder is linked or unreadable. Nothing was removed.".into());
     }
     step(job, 0.05, "Removing files");
@@ -647,7 +651,8 @@ fn removal_root(root: &std::path::Path) -> bool {
 }
 fn removal_chain(root: &std::path::Path, check: impl FnMut(&std::path::Path) -> bool) -> bool {
     use std::path::{Component, Prefix};
-    root.is_absolute() && matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+    root.is_absolute()
+        && matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         && root.file_name().is_some()
         && !root.to_string_lossy().split(['/', '\\']).skip(1).any(|s| s.contains(':') || s.ends_with([' ', '.']))
         && root.ancestors().collect::<Vec<_>>().into_iter().rev().all(check)
