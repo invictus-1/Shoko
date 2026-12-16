@@ -1376,7 +1376,7 @@ impl App {
         if let State::Ready(setup) = &self.updates.state
             && !busy
         {
-            match shoko_shell::quietly(|| std::process::Command::new(setup).arg("--update").spawn()) {
+            match shoko_shell::quietly(|| std::process::Command::new(&setup.path).arg("--update").spawn()) {
                 Ok(_) => {
                     self.updates.state = State::Idle;
                     ctx.send_viewport_cmd(ViewportCommand::Close);

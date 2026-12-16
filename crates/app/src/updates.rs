@@ -45,7 +45,14 @@ type Answer<T> = mpsc::Receiver<Result<T, String>>;
 pub struct Loading {
     release: Release,
     file: PathBuf,
-    result: Answer<PathBuf>,
+    result: Answer<Verified>,
+}
+
+// Keep the checked file and its parent folders open through process creation.
+pub struct Verified {
+    pub path: PathBuf,
+    _file: std::fs::File,
+    _parents: Vec<shoko_core::HeldDirectory>,
 }
 
 pub enum State {
@@ -57,7 +64,7 @@ pub enum State {
     Found(Release),
     Loading(Loading),
     /// Checked and ready to run.
-    Ready(PathBuf),
+    Ready(Verified),
     Failed(String),
 }
 
@@ -147,7 +154,7 @@ impl Updates {
         let (send, result) = mpsc::channel();
         let (r, f, ctx) = (release.clone(), file.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = send.send(fetch(&r, &f).map(|()| f));
+            let _ = send.send(fetch(&r, &f));
             ctx.request_repaint();
         });
         self.state = State::Loading(Loading { release, file, result });
@@ -233,26 +240,32 @@ fn number(version: &str) -> Option<(u32, u32, u32)> {
     }
 }
 
-fn fetch(release: &Release, file: &Path) -> Result<(), String> {
+fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let save_error = |e: std::io::Error| {
+        note(Problem::UpdateSave, &e);
+        format!("The update couldn't be saved ({e}).")
+    };
     let folder = crate::jobs::parent(file);
-    let result = std::fs::create_dir_all(folder)
-        .map_err(|e| {
-            note(Problem::UpdateSave, &e);
-            format!("The update couldn't be saved ({e}).")
-        })
-        .and_then(|()| fetch_into(release, file));
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(folder);
-    }
-    result
-}
-
-fn fetch_into(release: &Release, file: &Path) -> Result<(), String> {
+    let mut parents = shoko_core::hold_folders(crate::jobs::parent(folder), true).map_err(save_error)?;
+    std::fs::create_dir(folder).map_err(save_error)?;
+    parents.extend(shoko_core::hold_folders(folder, false).map_err(save_error)?);
+    let output = std::fs::File::create_new(file).map_err(save_error)?;
     let mut command = curl(&release.url(REPO), 1800);
-    command.args(["--fail", "--max-filesize", &release.size.to_string(), "-o"]).arg(file);
-    if !command.output().is_ok_and(|o| o.status.success()) {
+    command.args(["--fail", "--max-filesize", &release.size.to_string()]).stdout(output);
+    let downloaded = command.output().is_ok_and(|o| o.status.success());
+    drop(command);
+    if !downloaded {
         note(Problem::UpdateDownload, Detail::None);
         return Err("The download stopped. Try again.".into());
+    }
+    // Open the entry itself. Refuse links and sharing for write or delete.
+    let held =
+        std::fs::File::options().read(true).custom_flags(0x0020_0000).share_mode(1).open(file).map_err(save_error)?;
+    let meta = held.metadata().map_err(save_error)?;
+    if !meta.is_file() || !exact_size(release, meta.len()) {
+        note(Problem::UpdateDamaged, Detail::None);
+        return Err("The downloaded file did not match the update.".into());
     }
     let sums = shoko_core::checksums(file, &Default::default()).map_err(|e| {
         crate::jobs::trouble(Problem::UpdateSave, &e);
@@ -260,7 +273,7 @@ fn fetch_into(release: &Release, file: &Path) -> Result<(), String> {
     })?;
     if sums.sha256 != release.sha256 {
         note(Problem::UpdateDamaged, Detail::None);
-        return Err("The download was damaged, so Shoko threw it away.".into());
+        return Err("The download was damaged. Shoko won't run it.".into());
     }
     let mut command = curl(&format!("{}.sig", release.url(REPO)), 30);
     let out = command.args(["--fail", "--max-filesize", "4000"]).output();
@@ -270,12 +283,22 @@ fn fetch_into(release: &Release, file: &Path) -> Result<(), String> {
     })?;
     let setup = std::fs::read(file).map_err(|e| format!("The update couldn't be read ({e})."))?;
     match genuine(&setup, &sig.stdout, &release.version) {
-        true => Ok(()),
+        true => Ok(Verified { path: file.to_path_buf(), _file: held, _parents: parents }),
         false => {
             note(Problem::UpdateUnsafe, Detail::None);
-            Err("The update isn't signed by Shoko's maker, so Shoko threw it away.".into())
+            Err("Shoko couldn't verify the maker's signature. The update won't run.".into())
         }
     }
+}
+
+fn exact_size(release: &Release, bytes: u64) -> bool {
+    bytes == release.size && (1..=MOST).contains(&bytes)
+}
+
+fn signed_name(comment: &str, version: &str) -> bool {
+    let name = format!("Shoko-Setup-{version}.exe");
+    let mut files = comment.split('\t').filter_map(|p| p.trim().strip_prefix("file:"));
+    files.next() == Some(name.as_str()) && files.next().is_none()
 }
 
 /// Signed with the suite's key, and for this version: an old setup can't pose as a new one.
@@ -284,8 +307,7 @@ fn genuine(setup: &[u8], sig: &[u8], version: &str) -> bool {
         let sig = String::from_utf8(base64(sig)?).ok()?;
         let sig = minisign_verify::Signature::decode(&sig).ok()?;
         minisign_verify::PublicKey::from_base64(KEY).ok()?.verify(setup, &sig, false).ok()?;
-        let name = format!("Shoko-Setup-{version}.exe");
-        sig.trusted_comment().split('\t').any(|p| p.trim().strip_prefix("file:") == Some(&name)).then_some(())
+        signed_name(sig.trusted_comment(), version).then_some(())
     };
     check().is_some()
 }
@@ -329,6 +351,19 @@ mod tests {
         assert!(genuine(&setup, &sig, VERSION));
         assert!(!genuine(&setup, &sig, "99.0.0"), "another version");
         assert!(!genuine(&setup[1..], &sig, VERSION), "another file");
+    }
+
+    #[test]
+    fn only_one_matching_name_and_exact_length() {
+        let good = "timestamp:1\tfile:Shoko-Setup-1.2.3.exe";
+        assert!(signed_name(good, "1.2.3"));
+        assert!(!signed_name(good, "1.2.4"));
+        assert!(!signed_name(&format!("{good}\tfile:other.exe"), "1.2.3"));
+        let release = parse(&answer("v1.2.3", ""), "o/r").unwrap();
+        for size in [0, 8, 10, MOST + 1] {
+            assert!(!exact_size(&release, size));
+        }
+        assert!(exact_size(&release, 9));
     }
 
     #[test]
