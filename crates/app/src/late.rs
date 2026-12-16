@@ -87,18 +87,36 @@ pub const NO_ROOM: &str = "Windows' folder for temporary files can't be used rig
 
 /// Unpacks into `into`, and asks as often as it takes. The program that takes the drop was told about
 /// `files`, so it is exactly those that have to be there at the end.
-pub fn unpack(
+#[cfg(test)]
+fn unpack(
+    task: Task,
+    into: &Path,
+    files: &[PathBuf],
+    ask: impl FnMut(Question, &Path) -> io::Result<Option<String>>,
+) -> End {
+    let Some(saved) = placeholders(into, files) else { return End::Refused(SAME_NAME) };
+    fill(task, into, files, &saved, ask)
+}
+
+pub fn fill(
     mut task: Task,
     into: &Path,
     files: &[PathBuf],
+    saved: &[Placeholder],
     mut ask: impl FnMut(Question, &Path) -> io::Result<Option<String>>,
 ) -> End {
+    let Ok(_held) = shoko_core::hold_folders(into, false) else { return End::Refused(NO_ROOM) };
+    if !same(into, files) && !same(into, &[]) {
+        return End::Refused(SAME_NAME);
+    }
+    if let Err(e) = clear(into, saved) {
+        note(Problem::DragPrepare, &e);
+        return End::Refused(NO_ROOM);
+    }
     let mut typed = None;
     loop {
-        // What is there only stood for the files, or is left from the try before. If it stayed, the files
-        // would get other names, and empty ones would be dropped.
-        if let Err(e) = empty(into) {
-            note(Problem::DragPrepare, &e);
+        // A password retry may reuse our reservation, never another attempt's files.
+        if !same(into, &[]) {
             return End::Refused(NO_ROOM);
         }
         let job = Job::start(task.clone());
@@ -131,21 +149,80 @@ pub fn unpack(
     }
 }
 
-/// Removes the folder. Antivirus or the program under the mouse may still be looking at it for a moment.
-fn empty(into: &Path) -> io::Result<()> {
-    let since = Instant::now();
-    loop {
-        match std::fs::remove_dir_all(into) {
-            Err(_) if into.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) => return Ok(()),
-            Err(_) if since.elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(25)),
-            done => return done,
-        }
-    }
+#[derive(PartialEq)]
+pub struct Placeholder {
+    path: PathBuf,
+    created: u64,
+    changed: u64,
+    folder: bool,
 }
 
-/// Whether the folder has these, by their exact names, and nothing else.
+fn ordinary(path: &Path) -> Option<std::fs::Metadata> {
+    use std::os::windows::fs::MetadataExt;
+    let m = path.symlink_metadata().ok()?;
+    (m.file_attributes() & 0x400 == 0 && (m.is_dir() || m.is_file())).then_some(m)
+}
+
+fn placeholder(path: &Path) -> Option<Placeholder> {
+    use std::os::windows::fs::MetadataExt;
+    let m = ordinary(path)?;
+    if if m.is_dir() { path.read_dir().ok()?.next().is_some() } else { m.len() != 0 } {
+        return None;
+    }
+    Some(Placeholder {
+        path: path.to_owned(),
+        created: m.creation_time(),
+        changed: m.last_write_time(),
+        folder: m.is_dir(),
+    })
+}
+
+pub fn placeholders(into: &Path, files: &[PathBuf]) -> Option<Vec<Placeholder>> {
+    if same(into, &[]) {
+        return Some(vec![]);
+    }
+    if !same(into, files) {
+        return None;
+    }
+    files.iter().map(|p| placeholder(p)).collect()
+}
+
+pub fn clear(into: &Path, saved: &[Placeholder]) -> io::Result<()> {
+    let _held = shoko_core::hold_folders(into, false)?;
+    let names: Vec<_> = saved.iter().map(|p| p.path.clone()).collect();
+    if !same(into, &names) || saved.iter().any(|s| placeholder(&s.path).as_ref() != Some(s)) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let since = Instant::now();
+    for item in saved {
+        loop {
+            if placeholder(&item.path).as_ref() != Some(item) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let result = if item.folder { std::fs::remove_dir(&item.path) } else { std::fs::remove_file(&item.path) };
+            match result {
+                Err(_) if since.elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(25)),
+                done => {
+                    done?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A read error is different from an empty folder.
 fn same(into: &Path, files: &[PathBuf]) -> bool {
-    let mut there: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
+    let Ok(entries) = std::fs::read_dir(into) else { return false };
+    let mut there = Vec::new();
+    for item in entries {
+        let Ok(item) = item else { return false };
+        if there.len() >= files.len() || ordinary(&item.path()).is_none() {
+            return false;
+        }
+        there.push(item.path());
+    }
     let mut wanted = files.to_vec();
     there.sort();
     wanted.sort();
@@ -194,6 +271,26 @@ mod tests {
     fn arrived(into: &Path) -> bool {
         let names: Vec<_> = std::fs::read_dir(into).unwrap().map(|f| f.unwrap().file_name()).collect();
         names == ["a.txt"] && std::fs::read(into.join("a.txt")).unwrap().len() == 30_000
+    }
+
+    #[test]
+    fn a_change_before_drop_stops_the_job() {
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("shoko-hold-{stamp}"));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("first");
+        let second = dir.join("folder");
+        std::fs::File::create_new(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let files = [first.clone(), second.clone()];
+        let saved = placeholders(&dir, &files).unwrap();
+        assert!(same(&dir, &files));
+        assert!(!same(&dir, &files[..1]));
+        assert!(!same(&first, &[]));
+        std::fs::File::create_new(second.join("keep")).unwrap();
+        assert!(placeholders(&dir, &files).is_none());
+        assert!(placeholder(&first).is_some());
+        assert!(saved.iter().any(|s| placeholder(&s.path).as_ref() != Some(s)));
     }
 
     #[test]

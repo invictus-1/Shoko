@@ -713,6 +713,7 @@ impl App {
         if !drag {
             return self.start(task);
         }
+        let Ok(_held) = shoko_core::hold_folders(&into, false) else { return self.say(late::NO_ROOM) };
         // Windows needs something to drag, so these are empty until the mouse button comes up.
         let mut files = Vec::new();
         for (name, is_dir) in tops {
@@ -722,22 +723,27 @@ impl App {
                 Ok(()) => files.push(path),
                 Err(e) => {
                     note(Problem::DragPrepare, &e);
-                    let _ = std::fs::remove_dir_all(into);
                     return self.say(late::NO_ROOM);
                 }
             }
         }
+        let Some(saved) = late::placeholders(&into, &files).filter(|s| s.len() == files.len()) else {
+            return self.say(late::NO_ROOM);
+        };
+        let saved = Rc::new(saved);
+        let before = saved.clone();
         let end = Rc::new(RefCell::new(None));
         let (slot, to, wanted) = (end.clone(), into.clone(), files.clone());
         let fill = move || {
-            let end = late::unpack(task.clone(), &to, &wanted, late::ask);
+            let end = late::fill(task.clone(), &to, &wanted, &before, late::ask);
             let ready = matches!(end, End::Ready(_));
             *slot.borrow_mut() = Some(end);
             ready
         };
         self.let_go = true;
-        if !shoko_shell::drag_late(&files, fill) {
-            let _ = std::fs::remove_dir_all(into);
+        if !shoko_shell::drag_late(&files, fill) && end.borrow().is_none() && late::clear(&into, &saved).is_ok() {
+            drop(_held);
+            let _ = std::fs::remove_dir(&into);
         }
         match end.take() {
             // The open archive keeps the password, so it is asked for only once.
@@ -1036,8 +1042,7 @@ impl App {
                     self.close_job(ui);
                     return self.unpacked(&into);
                 }
-                Task::Take { into, .. } => {
-                    let _ = std::fs::remove_dir_all(into);
+                Task::Take { .. } => {
                     outcome.result = None;
                 }
                 Task::Peek { into, file, nest: true, .. } => {
