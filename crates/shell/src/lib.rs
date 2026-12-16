@@ -35,7 +35,7 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, Common::ITEMIDLIST, DefSubclassProc, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
@@ -192,23 +192,22 @@ impl Source {
 /// calls a drag's source only on the thread that started the drag. On any other thread this hands out nothing,
 /// and if the last reference goes there, what it holds is left as it is rather than dropped on the wrong thread.
 struct Own<T> {
-    thread: u32,
+    thread: std::thread::ThreadId,
     value: ManuallyDrop<T>,
 }
 
 impl<T> Own<T> {
     fn new(value: T) -> Own<T> {
-        // SAFETY: asks Windows a plain question about this thread.
-        Own { thread: unsafe { GetCurrentThreadId() }, value: ManuallyDrop::new(value) }
+        // Rust's ID stays unique even if Windows reuses the numeric OS ID.
+        Own { thread: std::thread::current().id(), value: ManuallyDrop::new(value) }
     }
 
     fn mine(&self) -> bool {
-        // SAFETY: as above.
-        self.thread == unsafe { GetCurrentThreadId() }
+        self.thread == std::thread::current().id()
     }
 
     fn get(&self) -> Option<&T> {
-        self.mine().then_some(&*self.value)
+        if self.mine() { Some(&self.value) } else { None }
     }
 }
 
@@ -228,7 +227,7 @@ unsafe impl<T> Sync for Own<T> {}
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() {
+        if escape.as_bool() || !self.fill.mine() {
             return DRAGDROP_S_CANCEL;
         }
         if keys.contains(MK_LBUTTON) {
@@ -415,6 +414,17 @@ mod tests {
     }
 
     /// The files are filled only on the thread that started the drag, which is where the password is asked.
+    #[test]
+    fn an_exited_owner_cannot_be_replaced() {
+        let owner = std::thread::spawn(|| Own::new(String::from("sample"))).join().unwrap();
+        assert!(owner.get().is_none());
+        for _ in 0..4 {
+            std::thread::scope(|scope| scope.spawn(|| assert!(owner.get().is_none())).join().unwrap());
+        }
+        let local = Own::new(12);
+        assert_eq!(local.get(), Some(&12));
+    }
+
     #[test]
     fn another_thread_never_fills() {
         let calls = std::rc::Rc::new(std::cell::Cell::new(0));
