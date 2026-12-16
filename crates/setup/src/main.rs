@@ -17,7 +17,65 @@ mod install;
 mod items;
 mod win;
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+fn hold_temp(dir: &Path) -> io::Result<Vec<File>> {
+    if !dir.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    dir.ancestors()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|p| {
+            let held = File::options().access_mode(0x80).share_mode(3).custom_flags(0x02200000).open(p)?;
+            if held.metadata()?.file_attributes() & 0x410 != 0x10 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(held)
+        })
+        .collect()
+}
+
+// Hold the new copy and its parents until Windows has started it.
+fn duplicate(exe: &Path, copy: &Path) -> io::Result<(Vec<File>, File)> {
+    let dirs = hold_temp(copy.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let original = std::fs::read(exe)?;
+    {
+        let mut output = File::options().write(true).create_new(true).share_mode(0).open(copy)?;
+        output.write_all(&original)?;
+        output.sync_all()?;
+    }
+    let mut held = File::options().read(true).share_mode(1).custom_flags(0x00200000).open(copy)?;
+    let m = held.metadata()?;
+    if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() != original.len() as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    held.read_to_end(&mut bytes)?;
+    if bytes != original {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((dirs, held))
+}
+
+#[test]
+fn a_busy_uninstall_name_is_never_reused() {
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("shoko-clone-{stamp}"));
+    std::fs::create_dir(&dir).unwrap();
+    let (src, dst) = (dir.join("sample"), dir.join("copy"));
+    File::create_new(&src).unwrap().write_all(b"example").unwrap();
+    let lock = duplicate(&src, &dst).unwrap();
+    assert!(File::options().write(true).open(&dst).is_err());
+    drop(lock);
+    assert!(duplicate(&src, &dst).is_err());
+    assert_eq!(std::fs::read(&dst).unwrap(), b"example");
+    assert!(hold_temp(&src).is_err());
+}
 use std::process::Command;
 
 fn main() -> eframe::Result {
@@ -40,12 +98,14 @@ fn main() -> eframe::Result {
     // The uninstaller lives in the folder it removes, so it continues from a temporary copy.
     if uninstall && !from_temp {
         let copy = std::env::temp_dir().join(format!("shoko-uninstall-{}.exe", std::process::id()));
-        if std::fs::copy(&exe, &copy).is_ok() {
+        if let Ok(guard) = duplicate(&exe, &copy) {
             let mut command = Command::new(&copy);
             command.args(["--uninstall", "--from-temp"]);
             if quiet {
                 // A script waits for the answer, so this one has to stay and clean up after itself.
-                if let Ok(status) = command.arg("--quiet").status() {
+                if let Ok(mut child) = command.arg("--quiet").spawn() {
+                    drop(guard);
+                    let Ok(status) = child.wait() else { std::process::exit(1) };
                     // Still needed if it did not work.
                     step_aside(installed_copy && status.success(), true);
                     std::process::exit(status.code().unwrap_or(1));
@@ -54,6 +114,14 @@ fn main() -> eframe::Result {
                 return Ok(());
             }
         }
+        if quiet {
+            std::process::exit(1)
+        }
+        rfd::MessageDialog::new()
+            .set_title("Shoko")
+            .set_description("Shoko could not prepare a safe temporary copy. Uninstall stopped.")
+            .show();
+        return Ok(());
     }
     let places = test.as_deref().map_or_else(install::Places::real, install::Places::test);
     if quiet && test.is_none() && mode == app::Mode::Ask {
@@ -111,7 +179,20 @@ fn without_window(uninstall: bool, places: &install::Places, e: &eframe::Error) 
 /// if `folder` and it's empty.
 fn step_aside(on: bool, folder: bool) {
     let Some(exe) = std::env::current_exe().ok().filter(|_| on) else { return };
-    let _ = std::fs::rename(&exe, std::env::temp_dir().join(format!("shoko-uninstalled-{}.tmp", std::process::id())));
+    let temp = std::env::temp_dir();
+    let Ok(_held) = hold_temp(&temp) else { return };
+    if !folder
+        && (exe.parent() != Some(&temp)
+            || !exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("shoko-uninstall-") && n.ends_with(".exe")))
+    {
+        return;
+    }
+    if !win::move_new(&exe, &temp.join(format!("shoko-uninstalled-{}.tmp", std::process::id()))) {
+        return;
+    }
     if let Some(dir) = exe.parent().filter(|_| folder) {
         let _ = std::fs::remove_dir(dir);
     }

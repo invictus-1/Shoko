@@ -32,6 +32,18 @@ pub fn only_windows_libraries() {
     let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
 }
 
+/// Never replace someone else's file when moving a running setup out of the way.
+pub fn move_new(source: &Path, destination: &Path) -> bool {
+    // SAFETY: both path strings remain alive until the synchronous call returns.
+    unsafe {
+        windows::Win32::Storage::FileSystem::MoveFileW(
+            &HSTRING::from(source.as_os_str()),
+            &HSTRING::from(destination.as_os_str()),
+        )
+        .is_ok()
+    }
+}
+
 pub enum Folder {
     StartMenu,
     Desktop,
