@@ -97,7 +97,10 @@ fn main() -> eframe::Result {
 
     // The uninstaller lives in the folder it removes, so it continues from a temporary copy.
     if uninstall && !from_temp {
-        let copy = std::env::temp_dir().join(format!("shoko-uninstall-{}.exe", std::process::id()));
+        // A new name each time, so a copy left from an earlier run (or one with a reused process number) never
+        // stops this one.
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+        let copy = std::env::temp_dir().join(format!("shoko-uninstall-{stamp:x}.exe"));
         if let Ok(guard) = duplicate(&exe, &copy) {
             let mut command = Command::new(&copy);
             command.args(["--uninstall", "--from-temp"]);
@@ -190,7 +193,8 @@ fn step_aside(on: bool, folder: bool) {
     {
         return;
     }
-    if !win::move_new(&exe, &temp.join(format!("shoko-uninstalled-{}.tmp", std::process::id()))) {
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    if !win::move_new(&exe, &temp.join(format!("shoko-uninstalled-{stamp:x}.tmp"))) {
         return;
     }
     if let Some(dir) = exe.parent().filter(|_| folder) {
