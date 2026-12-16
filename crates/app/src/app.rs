@@ -2067,9 +2067,5 @@ fn two_drops_never_share_a_folder() {
 /// Files opened from inside an archive are temporary copies. Those go after a week. Ones that were
 /// dragged or copied elsewhere, and downloaded updates, go after a day.
 fn tidy() {
-    // An update leaves the previous exe behind if it was running.
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_file_name("Shoko.exe.old"));
-    }
     shoko_shell::copies::sweep(&peek_dir(), true);
 }

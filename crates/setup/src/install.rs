@@ -168,41 +168,34 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
     check_location(dir)?;
     fs::create_dir_all(dir).map_err(cant)?;
     check_location(dir)?;
+    let occupied = [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|n| dir.join(n).exists());
+    if occupied && (!installation(dir) || !installed(places).is_some_and(|here| same(&here.dir, dir))) {
+        return Err("There are other files with the same names here. Choose an empty folder in Options.".into());
+    }
     let new = dir.join("Shoko.exe.new");
     {
         use std::io::Write;
         let mut pending = fs::File::create_new(&new).map_err(cant)?;
         pending.write_all(&bytes).and_then(|()| pending.sync_all()).map_err(cant)?;
     }
-    if exe.exists() {
-        // A running exe can be renamed but not replaced. Shoko deletes the old one when it next starts.
-        let old = dir.join("Shoko.exe.old");
-        let _ = fs::remove_file(&old);
-        if rename(&exe, &old).is_err() {
+    // Replace in one rename. While the old app is running, leave it in place.
+    if let Err(error) = rename(&new, &exe) {
+        if fs::read(&new).is_ok_and(|data| data == bytes) {
             let _ = fs::remove_file(&new);
-            return Err("Shoko is busy. Close it, then try again.".into());
         }
-        if let Err(e) = rename(&new, &exe) {
-            // Better the old one than none.
-            let _ = rename(&old, &exe);
-            let _ = fs::remove_file(&new);
-            return Err(cant(e));
-        }
-        let _ = fs::remove_file(&old);
-    } else {
-        rename(&new, &exe).map_err(cant)?;
+        return Err(if exe.exists() { "Close Shoko, then try again.".into() } else { cant(error) });
     }
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
         // The old place may be a link too, so the same care as when uninstalling.
         let _ = remove_files(&old.dir, shoko_shell::raised());
     }
     for (name, text) in NOTICES {
-        fs::write(dir.join(name), text).map_err(cant)?;
+        replace(dir, name, text.as_bytes()).map_err(cant)?;
     }
     let uninstaller = dir.join(UNINSTALLER);
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     if !same(&me, &uninstaller) {
-        fs::copy(me, &uninstaller).map_err(cant)?;
+        replace(dir, UNINSTALLER, &fs::read(me).map_err(cant)?).map_err(cant)?;
     }
 
     step(job, 0.6, "Adding shortcuts");
@@ -250,6 +243,48 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
     }
     step(job, 1.0, "Done");
     Ok(())
+}
+
+// Renaming a fresh file also avoids writing through a second hard link.
+fn replace(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let pending = dir.join(format!("{name}.new"));
+    {
+        let mut file = fs::File::create_new(&pending)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+    }
+    rename(&pending, &dir.join(name))
+}
+
+fn installation(dir: &Path) -> bool {
+    [EXE, UNINSTALLER].into_iter().all(|n| dir.join(n).is_file())
+        && NOTICES.iter().enumerate().all(|(index, (name, source))| {
+            let path = dir.join(name);
+            if !fs::metadata(&path).is_ok_and(|m| m.len() <= 4_000_000) {
+                return false;
+            }
+            fs::read_to_string(path).is_ok_and(|text| match index {
+                2 => text.starts_with("Shoko is built with the work of many people."),
+                _ => text.replace("\r\n", "\n") == source.replace("\r\n", "\n"),
+            })
+        })
+}
+
+#[test]
+fn names_alone_are_not_an_installation() {
+    let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("shoko-record-{id}"));
+    fs::create_dir(&root).unwrap();
+    for name in [EXE, UNINSTALLER] {
+        fs::File::create_new(root.join(name)).unwrap();
+    }
+    assert!(!installation(&root));
+    for (name, text) in NOTICES {
+        use std::io::Write;
+        fs::File::create_new(root.join(name)).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+    assert!(installation(&root));
 }
 
 /// Antivirus likes to look at a new exe for a moment, and nobody can move it meanwhile.
@@ -323,6 +358,9 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
     step(job, 0.05, "Removing files");
     let exe = places.exe();
     let raised = shoko_shell::raised();
+    if !installed(places).is_some_and(|item| same(&item.dir, &places.dir)) {
+        return Err("Shoko couldn't confirm its registered location. Nothing was removed.".into());
+    }
     remove_files(&places.dir, raised)?;
     step(job, 0.4, "Removing shortcuts");
     remove_shortcut(&places.start_menu.join(LINK), &exe);
@@ -438,11 +476,14 @@ fn both_modes_require_plain_paths() {
 /// Check first in both modes, including the parents of a moved installation.
 fn remove_files(dir: &Path, _raised: bool) -> Result<(), String> {
     check_location(dir)?;
+    if !installation(dir) {
+        return Err("Shoko couldn't verify its files here. Nothing was removed.".into());
+    }
     let exe = dir.join(EXE);
     if exe.exists() {
         fs::remove_file(exe).map_err(|_| "Shoko is still open. Close it, then try again.".to_owned())?;
     }
-    for name in ["Shoko.exe.old", "Shoko.exe.new", UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)) {
+    for name in [UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)) {
         let _ = fs::remove_file(dir.join(name));
     }
     let _ = fs::remove_dir(dir);
@@ -529,6 +570,10 @@ mod tests {
         fs::remove_dir(&dir).unwrap_or_else(|_| drop(fs::remove_file(&dir)));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join(EXE), "made up").unwrap();
+        fs::write(dir.join(UNINSTALLER), "made up").unwrap();
+        for (name, text) in NOTICES {
+            fs::write(dir.join(name), text).unwrap();
+        }
         remove_files(&dir, true).unwrap();
         assert!(!dir.exists());
         fs::remove_dir_all(&root).unwrap();
