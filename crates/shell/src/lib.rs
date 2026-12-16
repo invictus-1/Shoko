@@ -53,7 +53,10 @@ pub fn placement(window: isize) -> Option<Placement> {
     valid_place(p).then_some(p)
 }
 
-pub fn restore(window: isize, place: Placement, allow_minimize: bool) {
+/// Puts the window where it was left. Shoko is only ever started by hand (it never starts with Windows), so like
+/// every app in the suite it then opens normally even if it was quit minimized: restored, or maximized if it was
+/// maximized before it was minimized.
+pub fn restore(window: isize, place: Placement) {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::*;
     use windows::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*};
@@ -77,22 +80,14 @@ pub fn restore(window: isize, place: Placement, allow_minimize: bool) {
             return;
         }
         let dpi = (GetDpiForWindow(hwnd) as i32).clamp(96, 768);
-        let [left, top, w, h, big, small] = fit(place, area, dpi);
+        let [left, top, w, h, big, _minimized] = fit(place, area, dpi);
         let mut state = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if GetWindowPlacement(hwnd, &mut state).is_err() {
             return;
         }
         state.rcNormalPosition = RECT { left, top, right: left + w, bottom: top + h };
-        let minimize = small == 1 && allow_minimize;
-        state.flags = if minimize && big == 1 { WPF_RESTORETOMAXIMIZED } else { Default::default() };
-        state.showCmd = if minimize {
-            SW_SHOWMINNOACTIVE
-        } else if big == 1 {
-            SW_SHOWMAXIMIZED
-        } else {
-            SW_SHOWNORMAL
-        }
-        .0 as u32;
+        state.flags = Default::default();
+        state.showCmd = if big == 1 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }.0 as u32;
         let _ = SetWindowPlacement(hwnd, &state);
     }
 }

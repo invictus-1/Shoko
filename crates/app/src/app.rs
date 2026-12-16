@@ -304,7 +304,6 @@ impl App {
         let windows_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
         install(&cc.egui_ctx, settings.look(windows_dark));
         title_bar(&cc.egui_ctx, &settings);
-        let home = matches!(start, Start::Home);
         let main = matches!(start, Start::Home | Start::Settings | Start::Browse(_));
         let mut app = App {
             small,
@@ -352,7 +351,7 @@ impl App {
             if main && !small {
                 app.main_window = Some(window.hwnd.get());
                 if let Some(place) = app.settings.window {
-                    shoko_shell::restore(window.hwnd.get(), place, home && !crashed);
+                    shoko_shell::restore(window.hwnd.get(), place);
                 }
             }
         }
