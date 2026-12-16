@@ -247,9 +247,11 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
         format!("The update couldn't be saved ({e}).")
     };
     let folder = crate::jobs::parent(file);
-    let mut parents = shoko_core::hold_folders(crate::jobs::parent(folder), true).map_err(save_error)?;
+    let parents = shoko_core::hold_folders(crate::jobs::parent(folder), true).map_err(save_error)?;
     std::fs::create_dir(folder).map_err(save_error)?;
-    parents.extend(shoko_core::hold_folders(folder, false).map_err(save_error)?);
+    // Declared before the file handles, so on failure it runs after they are closed.
+    let mut leftover = Leftover { file, parents, kept: false };
+    leftover.parents.extend(shoko_core::hold_folders(folder, false).map_err(save_error)?);
     let output = std::fs::File::create_new(file).map_err(save_error)?;
     let mut command = curl(&release.url(REPO), 1800);
     command.args(["--fail", "--max-filesize", &release.size.to_string()]).stdout(output);
@@ -287,11 +289,30 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
             if let Ok(relative) = file.strip_prefix(folder) {
                 shoko_shell::copies::finished(folder, &[relative.to_owned()].into());
             }
-            Ok(Verified { path: file.to_path_buf(), _file: held, _parents: parents })
+            leftover.kept = true;
+            Ok(Verified { path: file.to_path_buf(), _file: held, _parents: std::mem::take(&mut leftover.parents) })
         }
         false => {
             note(Problem::UpdateUnsafe, Detail::None);
             Err("Shoko couldn't verify the maker's signature. The update won't run.".into())
+        }
+    }
+}
+
+/// A download that failed or didn't check out goes again, with the new folder Shoko made for it seconds before.
+/// The file goes while its folders are still held (so nobody can swap them), the empty folder after.
+struct Leftover<'a> {
+    file: &'a Path,
+    parents: Vec<shoko_core::HeldDirectory>,
+    kept: bool,
+}
+
+impl Drop for Leftover<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = std::fs::remove_file(self.file);
+            self.parents.clear();
+            let _ = std::fs::remove_dir(crate::jobs::parent(self.file));
         }
     }
 }
@@ -334,6 +355,20 @@ fn base64(text: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_download_leaves_nothing() {
+        let folder = std::env::temp_dir().join(format!("shoko-update-test-{}", crate::app::stamp()));
+        let file = folder.join(SETUP);
+        for kept in [false, true] {
+            let parents = shoko_core::hold_folders(&folder, true).unwrap();
+            std::fs::write(&file, "half a download").unwrap();
+            drop(Leftover { file: &file, parents, kept });
+            assert_eq!(file.exists(), kept);
+            assert_eq!(folder.exists(), kept);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     fn answer(tag: &str, notes: &str) -> String {
         let asset = |name: &str, size: u64, sum: char| {
