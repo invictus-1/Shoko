@@ -8,6 +8,8 @@
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
+pub mod copies;
+
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;

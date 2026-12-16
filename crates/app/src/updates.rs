@@ -283,7 +283,10 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
     })?;
     let setup = std::fs::read(file).map_err(|e| format!("The update couldn't be read ({e})."))?;
     match genuine(&setup, &sig.stdout, &release.version) {
-        true => Ok(Verified { path: file.to_path_buf(), _file: held, _parents: parents }),
+        true => {
+            shoko_shell::copies::finished(folder);
+            Ok(Verified { path: file.to_path_buf(), _file: held, _parents: parents })
+        }
         false => {
             note(Problem::UpdateUnsafe, Detail::None);
             Err("Shoko couldn't verify the maker's signature. The update won't run.".into())

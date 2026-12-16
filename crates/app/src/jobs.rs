@@ -553,6 +553,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                     rights.set_readonly(true);
                     let _ = std::fs::set_permissions(&file, rights);
                 }
+                shoko_shell::copies::finished(&into);
                 open(&file);
             }
             outcome.result = None;

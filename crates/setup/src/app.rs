@@ -348,7 +348,7 @@ impl Setup {
         let buttons = (age - 0.6) / 0.45;
         if self.uninstall {
             let about = match self.places.copies.exists() {
-                true => r"Except copies of files another program has open, in %TEMP%\Shoko.",
+                true => r"Open or unverified copies may remain in %TEMP%\Shoko.",
                 false => "Everything it added has been removed.",
             };
             self.words(ui.painter(), full, age, "Shoko is gone", about);

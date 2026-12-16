@@ -383,31 +383,13 @@ fn forget(roaming: &Path, local: &Path, _raised: bool) {
     let _ = fs::remove_dir(local);
 }
 
-/// Removes the temporary copies of files that came out of archives. Whatever another program has open
-/// stays. If there is a link in the folder or in its place, only the link goes.
+/// Only verified job contents. Uninstall must not trust a user's temporary
+/// folder with elevated rights, or remove the folder just because it is named Shoko.
 fn forget_copies(copies: &Path, raised: bool) {
-    for wait in [0, 250, 250, 500] {
-        std::thread::sleep(std::time::Duration::from_millis(wait));
-        clear(copies, raised);
-        if fs::symlink_metadata(copies).is_err() {
-            return;
-        }
+    if !raised && checked_path(copies, true) {
+        shoko_shell::copies::sweep(copies, false);
+        let _ = fs::remove_dir(copies);
     }
-}
-
-fn clear(dir: &Path, raised: bool) {
-    // Stops at the first file that is in use, so then the others are tried one by one. Not with an
-    // administrator's rights: someone could put a link in the way between two steps.
-    if fs::remove_dir_all(dir).is_ok() || raised || !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-        return;
-    }
-    for item in fs::read_dir(dir).into_iter().flatten().flatten() {
-        match item.file_type() {
-            Ok(kind) if kind.is_dir() => clear(&item.path(), raised),
-            _ => drop(fs::remove_file(item.path())),
-        }
-    }
-    let _ = fs::remove_dir(dir);
 }
 
 fn ordinary(attributes: u32, folder: bool) -> bool {
@@ -508,47 +490,21 @@ mod tests {
     }
 
     #[test]
-    fn temporary_copies_go_too() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let root = std::env::temp_dir().join(format!("shoko-copies-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (copies, mine) = (root.join("Shoko"), root.join("mine"));
-        let fill = || {
-            fs::create_dir_all(copies.join(r"take-1\album")).unwrap();
-            for file in [r"take-1\album\a.txt", r"take-1\album\b.txt", r"take-1\album\c.txt", r"take-1\d.txt"] {
-                fs::write(copies.join(file), "x").unwrap();
-            }
-            // Opened files are read-only.
-            let opened = copies.join("18f0");
-            fs::create_dir_all(&opened).unwrap();
-            fs::write(opened.join("e.txt"), "x").unwrap();
-            let mut rights = fs::metadata(opened.join("e.txt")).unwrap().permissions();
-            rights.set_readonly(true);
-            fs::set_permissions(opened.join("e.txt"), rights).unwrap();
-        };
-        fs::create_dir_all(&mine).unwrap();
-        fs::write(mine.join("photo.txt"), "x").unwrap();
-        for raised in [false, true] {
-            fill();
-            link(&copies.join("link"), &mine);
-            forget_copies(&copies, raised);
-            assert!(!copies.exists() && mine.join("photo.txt").exists());
-            link(&copies, &mine);
-            forget_copies(&copies, raised);
-            assert!(fs::symlink_metadata(&copies).is_err() && mine.join("photo.txt").exists());
-        }
-        // One is open in another program: the rest goes.
-        fill();
-        let held = copies.join(r"take-1\album\b.txt");
-        let open = fs::File::options().read(true).share_mode(1).open(&held).unwrap();
+    fn only_verified_temporary_copies_go() {
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("shoko-copies-{id}"));
+        let copies = root.join("Shoko");
+        let dir = copies.join("take-abcdef012345");
+        fs::create_dir_all(&dir).unwrap();
+        fs::File::create_new(dir.join("page")).unwrap();
+        fs::File::create_new(copies.join("keep")).unwrap();
         forget_copies(&copies, false);
-        assert!(held.exists());
-        let left = |d: &Path| fs::read_dir(d).unwrap().count();
-        assert_eq!((left(&copies), left(&copies.join("take-1")), left(held.parent().unwrap())), (1, 1, 1));
-        drop(open);
+        assert!(dir.join("page").exists());
+        shoko_shell::copies::finished(&dir);
+        forget_copies(&copies, true);
+        assert!(dir.join("page").exists());
         forget_copies(&copies, false);
-        assert!(!copies.exists());
-        fs::remove_dir_all(&root).unwrap();
+        assert!(!dir.exists() && copies.join("keep").exists());
     }
 
     #[test]

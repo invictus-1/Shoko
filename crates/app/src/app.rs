@@ -657,6 +657,7 @@ impl App {
     /// The files in `into` are ready to paste.
     fn unpacked(&mut self, into: &Path) {
         let files: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
+        shoko_shell::copies::finished(into);
         match files.is_empty() {
             true => self.say("There was nothing to unpack."),
             false => self.copied(&files),
@@ -732,6 +733,9 @@ impl App {
         let fill = move || {
             let end = late::unpack(task.clone(), &to, &wanted, late::ask);
             let ready = matches!(end, End::Ready(_));
+            if ready {
+                shoko_shell::copies::finished(&to);
+            }
             *slot.borrow_mut() = Some(end);
             ready
         };
@@ -851,6 +855,9 @@ impl App {
             Act::Blocked => self.say("Blocked: this file tries to unpack outside the folder you choose."),
             Act::Open(id) => {
                 let into = peek_dir().join(stamp());
+                if reserve_take(&into).is_err() {
+                    return self.say(late::NO_ROOM);
+                }
                 let (file, selection) = browser.peek(id, &into);
                 let (destination, selection) = (Destination::Direct, Some(selection));
                 let options = ExtractOptions { destination, encoding, password, selection, ..Default::default() };
@@ -2041,7 +2048,7 @@ fn peek_dir() -> PathBuf {
 
 fn reserve_take(into: &Path) -> std::io::Result<()> {
     // Two windows may read the same clock tick. Only the one that made the folder may use it.
-    std::fs::create_dir_all(jobs::parent(into))?;
+    let _parent = shoko_core::hold_folders(jobs::parent(into), true)?;
     std::fs::create_dir(into)
 }
 
@@ -2063,13 +2070,5 @@ fn tidy() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_file_name("Shoko.exe.old"));
     }
-    for entry in std::fs::read_dir(peek_dir()).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let days = if name.starts_with("take-") || name.starts_with("update-") { 1 } else { 7 };
-        let limit = Duration::from_secs(days * 24 * 3600);
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > limit));
-        if old && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+    shoko_shell::copies::sweep(&peek_dir(), true);
 }
