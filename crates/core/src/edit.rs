@@ -90,7 +90,7 @@ struct Workplace(PathBuf, #[allow(dead_code)] Unfinished);
 
 impl Workplace {
     fn new(dir: &Path, what: &str) -> Result<Workplace> {
-        let path = make_dir(dir, &format!(".{what}-{}", std::process::id()))?;
+        let path = make_dir(dir, &crate::tidy::work_name(what)?)?;
         let note = Unfinished::new(&path);
         Ok(Workplace(path, note))
     }

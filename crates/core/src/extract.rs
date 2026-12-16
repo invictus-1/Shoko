@@ -142,7 +142,7 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     }
     // Unpack into a private folder first, then look at what came out. This works for every
     // format without reading the archive twice, and a cancelled job leaves nothing behind.
-    let work = make_dir(into, &format!(".unpacking-{}", std::process::id()))?;
+    let work = make_dir(into, &crate::tidy::work_name("unpacking")?)?;
     let _note = Unfinished::new(&work);
     match unpack(archive, format, Some(&work), options, control) {
         Ok(mut report) => {

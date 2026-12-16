@@ -5,7 +5,6 @@
 //! Both use locks on small files in the temporary folder. Windows lifts them when a program ends,
 //! however it ends.
 
-use crate::output::create_numbered;
 use crate::{Control, Result};
 use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -18,7 +17,7 @@ const ROWS: u64 = 64;
 
 fn folder(name: &str) -> Option<PathBuf> {
     let dir = std::env::temp_dir().join("Shoko-work").join(name);
-    fs::create_dir_all(&dir).ok()?;
+    let _held = crate::hold_folders(&dir, true).ok()?;
     Some(dir)
 }
 
@@ -48,57 +47,107 @@ impl Unfinished {
     }
 }
 
+/// New work has an unpredictable name, never a user's archive name.
+pub(crate) fn work_name(kind: &str) -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|e| crate::Error::Unsupported(format!("no random numbers ({e})")))?;
+    Ok(format!(".shoko-{kind}-{:032x}", u128::from_le_bytes(bytes)))
+}
+
+fn identity(path: &Path, folder: bool) -> Option<&str> {
+    let name = path.file_name()?.to_str()?.strip_prefix(".shoko-")?;
+    let (kind, id) = name.split_once('-')?;
+    let known = if folder { matches!(kind, "unpacking" | "changing" | "converting") } else { kind == "partial" };
+    if !known {
+        return None;
+    }
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+fn created(meta: &fs::Metadata) -> Option<u128> {
+    Some(meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())
+}
+
 fn note(dir: &Path, path: &Path) -> Option<(PathBuf, File)> {
     let path = std::path::absolute(path).ok()?;
-    let (note, mut file) = create_numbered(dir, &format!("{}.txt", std::process::id())).ok()?;
-    let written = file.try_lock().is_ok() && file.write_all(path.to_str()?.as_bytes()).is_ok();
-    written.then_some((note, file))
+    let meta = path.symlink_metadata().ok()?;
+    let id = identity(&path, meta.is_dir())?;
+    let note = dir.join(format!("{id}.work"));
+    let text = format!("Shoko 2\n{}\n{}", created(&meta)?, path.to_str()?);
+    let mut file = File::create_new(&note).ok()?;
+    file.try_lock().ok()?;
+    file.write_all(text.as_bytes()).ok()?;
+    Some((note, file))
 }
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
         if let Some((note, file)) = self.0.take() {
             drop(file);
-            let _ = fs::remove_file(note);
+            if let Some(parent) = note.parent()
+                && let Ok(_held) = crate::hold_folders(parent, false)
+            {
+                let _ = fs::remove_file(note);
+            }
         }
     }
 }
 
-/// Deletes what a crash or a power cut left half done.
+/// Only an exact pair can qualify. Old notes are just paths, so leave them alone.
+fn recorded<'a>(note: &Path, text: &'a str) -> Option<(&'a Path, u128, bool)> {
+    let (stamp, raw) = text.strip_prefix("Shoko 2\n")?.split_once('\n')?;
+    let path = Path::new(raw);
+    if !path.is_absolute()
+        || raw.contains(['\n', '\r', '\0'])
+        || path.components().any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    {
+        return None;
+    }
+    let folder = identity(path, true).is_some();
+    let id = identity(path, folder)?;
+    (note.file_name()?.to_str()? == format!("{id}.work")).then_some((path, stamp.parse().ok()?, folder))
+}
+
 pub fn tidy_up() {
-    if let Some(dir) = folder("unfinished") {
+    if let Some(dir) = folder("unfinished")
+        && let Ok(_held) = crate::hold_folders(&dir, false)
+    {
         tidy(&dir);
     }
 }
 
 fn tidy(dir: &Path) {
-    for note in fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
-        let Ok(mut file) = File::options().read(true).write(true).open(&note) else { continue };
-        // Locked: that one is still working.
-        if file.try_lock().is_err() {
+    for item in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let note = item.path();
+        if note.extension().is_none_or(|e| e != "work") || !item.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
+        let Ok(mut file) = File::options().read(true).write(true).open(&note) else { continue };
         let mut text = String::new();
-        let _ = file.read_to_string(&mut text);
-        let path = Path::new(&text);
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let ours = [".unpacking-", ".changing-", ".converting-"].iter().any(|s| name.starts_with(s));
-        if path.is_absolute() && (ours || name.contains(".partial")) {
-            // On a drive that is not here right now. It may come back.
-            if path.parent().is_some_and(|p| !p.exists()) {
-                continue;
-            }
-            let _ = match fs::symlink_metadata(path) {
-                Ok(m) if m.is_dir() => fs::remove_dir_all(path),
-                Ok(m) if m.is_file() => fs::remove_file(path),
-                _ => Ok(()),
-            };
-            if fs::symlink_metadata(path).is_ok() {
-                continue;
-            }
+        if file.try_lock().is_err()
+            || !file.metadata().is_ok_and(|m| m.len() <= 131072)
+            || file.read_to_string(&mut text).is_err()
+        {
+            continue;
         }
-        drop(file);
-        let _ = fs::remove_file(&note);
+        let Some((path, stamp, folder)) = recorded(&note, &text) else { continue };
+        let Ok(_parent) = crate::hold_folders(path.parent().unwrap(), false) else { continue };
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        let kind_matches = if folder { meta.is_dir() } else { meta.is_file() };
+        if created(&meta) != Some(stamp) || !kind_matches {
+            continue;
+        }
+        // A nonempty directory may contain somebody else's files. Never walk it.
+        let done = if folder { fs::remove_dir(path) } else { fs::remove_file(path) };
+        if done.is_ok() {
+            drop(file);
+            let _ = fs::remove_file(&note);
+        }
     }
 }
 
@@ -107,24 +156,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn leftovers_go_and_the_rest_stays() {
-        let dir = std::env::temp_dir().join(format!("shoko-tidy-{}", std::process::id()));
-        let (notes, files) = (dir.join("notes"), dir.join("files"));
-        fs::create_dir_all(&notes).unwrap();
-        for name in [".changing-1/deep", ".changing-2/deep", "my photos/deep"] {
-            fs::create_dir_all(files.join(name)).unwrap();
+    fn unverified_work_is_left_alone() {
+        let dir = std::env::temp_dir();
+        let id = "0123456789abcdef0123456789abcdef";
+        let marker = dir.join(format!("{id}.work"));
+        let partial = dir.join(format!(".shoko-partial-{id}"));
+        let record = |path: &Path| format!("Shoko 2\n42\n{}", path.display());
+        assert_eq!(recorded(&marker, &record(&partial)), Some((partial.as_path(), 42, false)));
+        assert!(recorded(&marker, &partial.to_string_lossy()).is_none());
+        assert!(recorded(&dir.join("other.work"), &record(&partial)).is_none());
+        for name in ["family.partial.zip", ".changing-1", ".unpacking-2", ".shoko-partial-1", "partial"] {
+            assert!(recorded(&marker, &record(&dir.join(name))).is_none());
         }
-        fs::write(files.join("a.zip.partial"), "half").unwrap();
-        let working = note(&notes, &files.join(".changing-2")).unwrap();
-        for left in [".changing-1", "my photos", "a.zip.partial"] {
-            drop(note(&notes, &files.join(left)).unwrap());
-        }
-        tidy(&notes);
-        let mut left: Vec<_> = fs::read_dir(&files).unwrap().flatten().map(|e| e.file_name()).collect();
-        left.sort();
-        assert_eq!(left, [".changing-2", "my photos"], "only ours, and not while someone works on it");
-        assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
-        drop(working);
-        let _ = fs::remove_dir_all(&dir);
+        let work = dir.join(format!(".shoko-unpacking-{id}"));
+        assert_eq!(recorded(&marker, &record(&work)), Some((work.as_path(), 42, true)));
     }
 }

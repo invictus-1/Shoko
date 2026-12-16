@@ -347,6 +347,9 @@ impl App {
             shoko_shell::at_sign_out(window.hwnd.get(), shoko_problems::finish);
         }
         std::thread::spawn(move || {
+            if shoko_shell::raised() {
+                return;
+            }
             shoko_core::tidy_up();
             if !small {
                 tidy();

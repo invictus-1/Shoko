@@ -287,7 +287,7 @@ impl<'a> Sink<'a> {
     }
 
     fn add_part(&mut self) -> Result<()> {
-        let made = create_numbered(self.dir, &format!("{}.partial", self.name))?;
+        let made = create_numbered(self.dir, &crate::tidy::work_name("partial")?)?;
         self.notes.push(Unfinished::new(&made.0));
         self.files.push(made);
         Ok(())
