@@ -10,6 +10,97 @@
 
 pub mod copies;
 
+/// Left, top, normal width and height in workspace pixels, followed by the
+/// maximized and minimized flags. A minimized window can also restore maximized.
+pub type Placement = [i32; 6];
+
+pub fn valid_place([x, y, w, h, big, small]: Placement) -> bool {
+    (-500_000..=500_000).contains(&x)
+        && (-500_000..=500_000).contains(&y)
+        && (1..=100_000).contains(&w)
+        && (1..=100_000).contains(&h)
+        && matches!(big, 0 | 1)
+        && matches!(small, 0 | 1)
+}
+
+fn fit(mut p: Placement, area: [i32; 4], dpi: i32) -> Placement {
+    let [x, y, w, h] = area;
+    p[2] = p[2].max(576 * dpi / 96).min(w);
+    p[3] = p[3].max(440 * dpi / 96).min(h);
+    if p[0] < x || p[1] < y || p[0] + p[2] > x + w || p[1] + p[3] > y + h {
+        p[0] = x + (w - p[2]) / 2;
+        p[1] = y + (h - p[3]) / 2;
+    }
+    p
+}
+
+pub fn placement(window: isize) -> Option<Placement> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let mut state = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    // SAFETY: the caller passes the main window and the output lives through this call.
+    unsafe { GetWindowPlacement(HWND(window as _), &mut state) }.ok()?;
+    let r = state.rcNormalPosition;
+    let small = matches!(state.showCmd, 2 | 6 | 7 | 11);
+    let big = state.showCmd == SW_SHOWMAXIMIZED.0 as u32 || small && state.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0;
+    let p = [r.left, r.top, r.right.checked_sub(r.left)?, r.bottom.checked_sub(r.top)?, big.into(), small.into()];
+    valid_place(p).then_some(p)
+}
+
+pub fn restore(window: isize, place: Placement, allow_minimize: bool) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*};
+    if !valid_place(place) {
+        return;
+    }
+    let hwnd = HWND(window as _);
+    let [left, top, w, h, ..] = place;
+    let rect = RECT { left, top, right: left + w, bottom: top + h };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: the window is owned by this UI thread. All structures live through these calls.
+    unsafe {
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY);
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let a = info.rcWork;
+        // WINDOWPLACEMENT uses workspace coordinates, including on screens left of the main one.
+        let area = [info.rcMonitor.left, info.rcMonitor.top, a.right - a.left, a.bottom - a.top];
+        if area[2] <= 0 || area[3] <= 0 {
+            return;
+        }
+        let dpi = (GetDpiForWindow(hwnd) as i32).clamp(96, 768);
+        let [left, top, w, h, big, small] = fit(place, area, dpi);
+        let mut state = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(hwnd, &mut state).is_err() {
+            return;
+        }
+        state.rcNormalPosition = RECT { left, top, right: left + w, bottom: top + h };
+        let minimize = small == 1 && allow_minimize;
+        state.flags = if minimize && big == 1 { WPF_RESTORETOMAXIMIZED } else { Default::default() };
+        state.showCmd = if minimize {
+            SW_SHOWMINNOACTIVE
+        } else if big == 1 {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_SHOWNORMAL
+        }
+        .0 as u32;
+        let _ = SetWindowPlacement(hwnd, &state);
+    }
+}
+
+#[test]
+fn normal_rectangle_survives_a_missing_monitor() {
+    let p = [-1500, 100, 1200, 800, 1, 1];
+    assert_eq!(fit(p, [-1920, 0, 1920, 1040], 96), p);
+    assert_eq!(fit(p, [0, 0, 1920, 1040], 96), [360, 120, 1200, 800, 1, 1]);
+    assert_eq!(fit([0, 0, 1, 1, 0, 0], [0, 0, 1600, 900], 144), [0, 0, 864, 660, 0, 0]);
+    assert_eq!(fit(p, [0, 0, 960, 720], 96), [0, 0, 960, 720, 1, 1]);
+    assert!(!valid_place([i32::MAX, 0, 1, 1, 1, 1]));
+    assert!(!valid_place([0, 0, 800, 600, 0, 2]));
+}
+
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;

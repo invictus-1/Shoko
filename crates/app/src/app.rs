@@ -265,6 +265,7 @@ enum Answer {
 pub struct App {
     /// A progress or dialog window from the right-click menu, not the main one.
     small: bool,
+    main_window: Option<isize>,
     settings: Settings,
     /// The settings page is open.
     page: bool,
@@ -303,8 +304,11 @@ impl App {
         let windows_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
         install(&cc.egui_ctx, settings.look(windows_dark));
         title_bar(&cc.egui_ctx, &settings);
+        let home = matches!(start, Start::Home);
+        let main = matches!(start, Start::Home | Start::Settings | Start::Browse(_));
         let mut app = App {
             small,
+            main_window: None,
             settings,
             page: false,
             problems: None,
@@ -345,6 +349,12 @@ impl App {
             && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
         {
             shoko_shell::at_sign_out(window.hwnd.get(), shoko_problems::finish);
+            if main && !small {
+                app.main_window = Some(window.hwnd.get());
+                if let Some(place) = app.settings.window {
+                    shoko_shell::restore(window.hwnd.get(), place, home && !crashed);
+                }
+            }
         }
         std::thread::spawn(move || {
             if shoko_shell::raised() {
@@ -1330,6 +1340,11 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(place) = self.main_window.and_then(shoko_shell::placement)
+            && !shoko_shell::raised()
+        {
+            Settings::remember_window(place);
+        }
         if let Some(job) = &self.job {
             job.stop();
         }

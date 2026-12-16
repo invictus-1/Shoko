@@ -37,6 +37,7 @@ pub struct Settings {
     pub checked: u64,
     /// A version the user does not want.
     pub skip: String,
+    pub window: Option<shoko_shell::Placement>,
 }
 
 impl Default for Settings {
@@ -52,6 +53,7 @@ impl Default for Settings {
             updates: true,
             checked: 0,
             skip: String::new(),
+            window: None,
         }
     }
 }
@@ -65,10 +67,39 @@ impl Settings {
         Settings::parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
     }
 
+    pub fn remember_window(place: shoko_shell::Placement) {
+        let Some(path) = file() else { return };
+        let Ok(_held) = shoko_core::hold_folders(jobs::parent(&path), true) else { return };
+        let mut current = match std::fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return note(Problem::SettingsSave, &e),
+        };
+        if current.window != Some(place) {
+            current.window = Some(place);
+            current.save();
+        }
+    }
+
     /// False if it could not be saved.
     pub fn save(&self) -> bool {
         let Some(file) = file() else { return false };
-        let saved = std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(&file, self.text()));
+        let saved = shoko_core::hold_folders(jobs::parent(&file), true).and_then(|_held| {
+            use std::io::Write;
+            use std::os::windows::fs::MetadataExt;
+            match file.symlink_metadata() {
+                Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(std::io::ErrorKind::InvalidData.into()),
+            }
+            let temp = file.with_extension(format!("{}.new", crate::app::stamp()));
+            {
+                let mut out = std::fs::File::create_new(&temp)?;
+                out.write_all(self.text().as_bytes())?;
+                out.sync_all()?;
+            }
+            std::fs::rename(temp, &file)
+        });
         saved.inspect_err(|e| note(Problem::SettingsSave, e)).is_ok()
     }
 
@@ -88,6 +119,7 @@ impl Settings {
             updates: pick(self.updates, &before.updates, now.updates),
             checked: pick(self.checked, &before.checked, now.checked),
             skip: pick(self.skip, &before.skip, now.skip),
+            window: pick(self.window, &before.window, now.window),
         }
     }
 
@@ -110,6 +142,16 @@ impl Settings {
                 "updates" => s.updates = flag(s.updates),
                 "checked" => s.checked = value.parse().unwrap_or(0),
                 "skip" => s.skip = value.to_owned(),
+                "window" => {
+                    s.window = value
+                        .split_whitespace()
+                        .take(7)
+                        .map(str::parse::<i32>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()
+                        .and_then(|p| p.try_into().ok())
+                        .filter(|p| shoko_shell::valid_place(*p));
+                }
                 _ => {}
             }
         }
@@ -119,9 +161,13 @@ impl Settings {
     fn text(&self) -> String {
         let theme = self.theme.and_then(|i| THEMES.get(i)).map_or("Windows", |t| t.name);
         let Settings { tidy, reveal, bin, pack, level, recent, updates, checked, skip, .. } = self;
+        let window = self
+            .window
+            .map(|[x, y, w, h, big, small]| format!("window={x} {y} {w} {h} {big} {small}\n"))
+            .unwrap_or_default();
         format!(
             "theme={theme}\ntidy={tidy}\nreveal={reveal}\nbin={bin}\nformat={pack}\nlevel={level}\nrecent={recent}\n\
-             updates={updates}\nchecked={checked}\nskip={skip}\n"
+             updates={updates}\nchecked={checked}\nskip={skip}\n{window}"
         )
     }
 
@@ -364,6 +410,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_settings_and_bad_coordinates_start_centered() {
+        for line in [
+            "level=2",
+            "window=0 0 1 1 0",
+            "window=0 0 -300 680 1 1",
+            "window=0 0 880 680 1 1 2",
+            "window=0 0 880 680 1 -1",
+        ] {
+            assert_eq!(Settings::parse(line).window, None);
+        }
+        let later = Settings::parse("window=-1280 10 1000 600 1 1");
+        let old = Settings::default();
+        assert_eq!(old.clone().over(&old, later.clone()), later);
+    }
+
+    #[test]
     fn two_windows_keep_each_others_choices() {
         let before = Settings::default();
         let other = Settings { bin: true, ..before.clone() };
@@ -384,6 +446,7 @@ mod tests {
             updates: false,
             checked: 5,
             skip: "1.2.3".into(),
+            window: Some([-1200, 0, 1040, 680, 1, 1]),
         };
         assert_eq!(Settings::parse(&s.text()), s);
         let named = Settings { theme: Some(3), ..Default::default() };
