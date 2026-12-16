@@ -169,22 +169,15 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
     fs::create_dir_all(dir).map_err(cant)?;
     check_location(dir)?;
     let occupied = [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|n| dir.join(n).exists());
-    if occupied && (!installation(dir) || !installed(places).is_some_and(|here| same(&here.dir, dir))) {
-        return Err("There are other files with the same names here. Choose an empty folder in Options.".into());
-    }
-    let new = dir.join("Shoko.exe.new");
-    {
-        use std::io::Write;
-        let mut pending = fs::File::create_new(&new).map_err(cant)?;
-        pending.write_all(&bytes).and_then(|()| pending.sync_all()).map_err(cant)?;
-    }
-    // Replace in one rename. While the old app is running, leave it in place.
-    if let Err(error) = rename(&new, &exe) {
-        if fs::read(&new).is_ok_and(|data| data == bytes) {
-            let _ = fs::remove_file(&new);
+    if occupied {
+        if !installation(dir) || !installed(places).is_some_and(|here| same(&here.dir, dir)) {
+            return Err("There are other files with the same names here. Choose an empty folder in Options.".into());
         }
-        return Err(if exe.exists() { "Close Shoko, then try again.".into() } else { cant(error) });
+        // Our own folder, checked: what an earlier update set aside or a crash left half-written can go.
+        sweep_stages(dir);
     }
+    let new = write_stage(dir, EXE, &bytes).map_err(cant)?;
+    put_in_place(&new, &exe).map_err(|e| e.map_or_else(|| "Shoko is busy. Close it, then try again.".into(), cant))?;
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
         // The old place may be a link too, so the same care as when uninstalling.
         let _ = remove_files(&old.dir, shoko_shell::raised());
@@ -245,29 +238,136 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
     Ok(())
 }
 
-// Renaming a fresh file also avoids writing through a second hard link.
-fn replace(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let pending = dir.join(format!("{name}.new"));
-    {
-        let mut file = fs::File::create_new(&pending)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
+/// Moves the new program over the old one. A running Shoko (a second window, a job from Explorer) can be renamed but
+/// not replaced, so it is set aside first; that copy goes now if it can, or at the next update or uninstall. `None`
+/// means the old one couldn't even be moved aside. Either way the new one is gone and the old one is in place.
+fn put_in_place(new: &Path, exe: &Path) -> Result<(), Option<io::Error>> {
+    let give_up = |e| {
+        let _ = fs::remove_file(new);
+        e
+    };
+    if !exe.exists() {
+        return rename(new, exe).map_err(|e| give_up(Some(e)));
     }
-    rename(&pending, &dir.join(name))
+    let aside = stage_name(exe.parent().unwrap_or(Path::new(".")), EXE, "old");
+    rename(exe, &aside).map_err(|_| give_up(None))?;
+    if let Err(e) = rename(new, exe) {
+        // Better the old one than none.
+        let _ = rename(&aside, exe);
+        return Err(give_up(Some(e)));
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
 }
 
+#[test]
+fn an_update_works_while_shoko_runs() {
+    let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("shoko-running-{id}"));
+    fs::create_dir(&root).unwrap();
+    let exe = root.join(EXE);
+    // Any small program stands in for Shoko: Windows' own ping, waiting a few seconds.
+    let system = std::env::var_os("SystemRoot").map_or(PathBuf::from(r"C:\Windows"), PathBuf::from);
+    fs::copy(system.join(r"System32\PING.EXE"), &exe).unwrap();
+    let mut running = std::process::Command::new(&exe)
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(fs::write(&exe, b"x").is_err(), "a running program can't be written");
+    let new = write_stage(&root, EXE, b"MZ new version").unwrap();
+    put_in_place(&new, &exe).unwrap();
+    assert_eq!(fs::read(&exe).unwrap(), b"MZ new version");
+    let names =
+        || fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    let set_aside = names().into_iter().filter(|n| n != EXE).collect::<Vec<_>>();
+    assert!(set_aside.len() == 1 && is_stage(&set_aside[0]) && set_aside[0].ends_with(".old"), "{set_aside:?}");
+    running.kill().unwrap();
+    running.wait().unwrap();
+    // The next update (or uninstall) in this checked folder clears it.
+    sweep_stages(&root);
+    assert_eq!(names(), [EXE]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+// Renaming a fresh file also avoids writing through a second hard link.
+fn replace(dir: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    let pending = write_stage(dir, name, contents)?;
+    rename(&pending, &dir.join(name)).inspect_err(|_| {
+        let _ = fs::remove_file(&pending);
+    })
+}
+
+/// A name beside `name` that nothing has used: `Shoko.exe.<stamp>.new` for a file being written, `.old` for one set
+/// aside. A copy a crash left behind never blocks the next install, and `sweep_stages` knows them by their shape.
+fn stage_name(dir: &Path, name: &str, kind: &str) -> PathBuf {
+    loop {
+        let stamp = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() ^ u128::from(std::process::id());
+        let path = dir.join(format!("{name}.{stamp:x}.{kind}"));
+        if fs::symlink_metadata(&path).is_err() {
+            return path;
+        }
+    }
+}
+
+fn write_stage(dir: &Path, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
+    use std::io::Write;
+    for _ in 0..10 {
+        let pending = stage_name(dir, name, "new");
+        let mut file = match fs::File::create_new(&pending) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            file => file?,
+        };
+        if let Err(e) = file.write_all(contents).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&pending);
+            return Err(e);
+        }
+        return Ok(pending);
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Whether `file` is one of ours being written or set aside: `<our name>.new` or `.old` (older setups), or
+/// `<our name>.<hex>.new` or `.old`.
+fn is_stage(file: &str) -> bool {
+    [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|name| {
+        let Some(rest) = file.strip_prefix(name).and_then(|r| r.strip_prefix('.')) else { return false };
+        let stamp = rest.strip_suffix(".new").or_else(|| rest.strip_suffix(".old"));
+        matches!(rest, "new" | "old")
+            || stamp.is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    })
+}
+
+/// Only in Shoko's own folder, after it was checked: removes plain files `is_stage` knows. One still in use (a
+/// Shoko window open since before the last update) stays until next time.
+fn sweep_stages(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let plain = entry.path().symlink_metadata().is_ok_and(|m| m.is_file() && !shoko_shell::is_link(&m));
+        if plain && entry.file_name().to_str().is_some_and(is_stage) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Shoko's two programs are there and are programs. The notices (licence and terms) are no evidence: their text
+/// changes between versions and older versions had fewer, so where one is present it only has to be a plain file.
+/// The registration is checked as well wherever this decides anything.
 fn installation(dir: &Path) -> bool {
-    [EXE, UNINSTALLER].into_iter().all(|n| dir.join(n).is_file())
-        && NOTICES.iter().enumerate().all(|(index, (name, source))| {
-            let path = dir.join(name);
-            if !fs::metadata(&path).is_ok_and(|m| m.len() <= 4_000_000) {
-                return false;
-            }
-            fs::read_to_string(path).is_ok_and(|text| match index {
-                2 => text.starts_with("Shoko is built with the work of many people."),
-                _ => text.replace("\r\n", "\n") == source.replace("\r\n", "\n"),
-            })
+    let program = |name| {
+        let path = dir.join(name);
+        let plain = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !shoko_shell::is_link(&m));
+        let mut start = [0; 2];
+        plain
+            && fs::File::open(&path).and_then(|mut f| io::Read::read_exact(&mut f, &mut start)).is_ok()
+            && start == *b"MZ"
+    };
+    program(EXE)
+        && program(UNINSTALLER)
+        && NOTICES.iter().all(|(name, _)| match fs::symlink_metadata(dir.join(name)) {
+            Ok(m) => m.is_file() && !shoko_shell::is_link(&m),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
         })
 }
 
@@ -279,12 +379,46 @@ fn names_alone_are_not_an_installation() {
     for name in [EXE, UNINSTALLER] {
         fs::File::create_new(root.join(name)).unwrap();
     }
-    assert!(!installation(&root));
-    for (name, text) in NOTICES {
-        use std::io::Write;
-        fs::File::create_new(root.join(name)).unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(!installation(&root), "empty files aren't programs");
+    for name in [EXE, UNINSTALLER] {
+        fs::write(root.join(name), b"MZ made up").unwrap();
     }
+    assert!(installation(&root), "older versions had fewer notices");
+    // Notices from an older version, with other text: still Shoko's, so an update or uninstall goes ahead.
+    fs::write(root.join("License.txt"), "MIT License\n").unwrap();
+    fs::write(root.join("Additional terms.txt"), "# Additional terms, an older wording\n").unwrap();
     assert!(installation(&root));
+    fs::remove_file(root.join("License.txt")).unwrap();
+    fs::create_dir(root.join("License.txt")).unwrap();
+    assert!(!installation(&root), "a folder where a notice should be");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn leftovers_never_block_and_go_only_when_ours() {
+    let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("shoko-stages-{id}"));
+    fs::create_dir(&root).unwrap();
+    for stale in ["Shoko.exe.new", "Shoko.exe.old", "License.txt.new", "Shoko.exe.1a2b3c.old"] {
+        fs::write(root.join(stale), "left by a crash").unwrap();
+    }
+    let staged = write_stage(&root, EXE, b"MZ new").unwrap();
+    assert!(is_stage(staged.file_name().unwrap().to_str().unwrap()));
+    replace(&root, "License.txt", b"new text").unwrap();
+    assert_eq!(fs::read(root.join("License.txt")).unwrap(), b"new text");
+    let theirs = ["Shoko.exe.new.txt", "Shoko.exe.backup", "Shoko.exe.xyz.old", "My.exe.old", "Shoko.exe.old.new"];
+    for name in theirs {
+        assert!(!is_stage(name), "{name}");
+        fs::write(root.join(name), "someone else's").unwrap();
+    }
+    sweep_stages(&root);
+    let mut left: Vec<_> =
+        fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    let mut expected: Vec<_> = theirs.iter().map(|n| n.to_string()).chain(["License.txt".to_owned()]).collect();
+    expected.sort();
+    assert_eq!(left, expected);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// Antivirus likes to look at a new exe for a moment, and nobody can move it meanwhile.
@@ -461,10 +595,7 @@ fn checked_path(path: &Path, folder: bool) -> bool {
 
 fn check_location(dir: &Path) -> Result<(), String> {
     if !checked_path(dir, true)
-        || [EXE, "Shoko.exe.old", "Shoko.exe.new", UNINSTALLER]
-            .into_iter()
-            .chain(NOTICES.map(|n| n.0))
-            .any(|name| !checked_path(&dir.join(name), false))
+        || [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|name| !checked_path(&dir.join(name), false))
     {
         return Err("Shoko couldn't check its folder or found a link. Check the location and try again.".into());
     }
@@ -499,6 +630,7 @@ fn remove_files(dir: &Path, _raised: bool) -> Result<(), String> {
     for name in [UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)) {
         let _ = fs::remove_file(dir.join(name));
     }
+    sweep_stages(dir);
     let _ = fs::remove_dir(dir);
     Ok(())
 }
@@ -582,8 +714,8 @@ mod tests {
         // A real folder goes as before, with an administrator's rights too.
         fs::remove_dir(&dir).unwrap_or_else(|_| drop(fs::remove_file(&dir)));
         fs::create_dir(&dir).unwrap();
-        fs::write(dir.join(EXE), "made up").unwrap();
-        fs::write(dir.join(UNINSTALLER), "made up").unwrap();
+        fs::write(dir.join(EXE), "MZ made up").unwrap();
+        fs::write(dir.join(UNINSTALLER), "MZ made up").unwrap();
         for (name, text) in NOTICES {
             fs::write(dir.join(name), text).unwrap();
         }
