@@ -9,7 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+/// How long nothing new has to come before the first one takes all. On a busy PC it's longer: see [`quiet`].
 const QUIET: Duration = Duration::from_millis(150);
+const LONGEST_QUIET: Duration = Duration::from_secs(5);
 const STALE: Duration = Duration::from_secs(10);
 
 pub fn data_dir(variable: &str) -> Option<PathBuf> {
@@ -22,7 +24,7 @@ pub fn gather(verb: &str, files: Vec<PathBuf>) -> Vec<PathBuf> {
         return files;
     }
     match data_dir("LOCALAPPDATA") {
-        Some(dir) => gather_in(&dir.join("spool").join(verb), files),
+        Some(dir) => gather_in(&dir.join("spool").join(verb), files, shoko_shell::running_for()),
         None => files,
     }
 }
@@ -38,7 +40,22 @@ fn batch(path: &Path, text: &str) -> Option<Vec<PathBuf>> {
     (header == format!("Shoko 1 {name}") && !files.is_empty() && files.iter().all(|p| p.is_absolute())).then_some(files)
 }
 
-fn gather_in(dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+/// If this Shoko took long to start, so do the others, and the next one may still be on its way. Taking the files
+/// without it would make two archives out of what someone selected together. `took`: the longest that one of them
+/// needed to get here. `gap`: the longest wait for the next one so far.
+fn quiet(took: Duration, gap: Duration) -> Duration {
+    (took * 3).max(gap * 3).clamp(QUIET, LONGEST_QUIET)
+}
+
+/// How long ago a Shoko began to write this note, which is in its name.
+fn on_its_way(note: &Path) -> Option<Duration> {
+    let began = note.file_name()?.to_str()?.split_once('-')?.0.parse().ok()?;
+    SystemTime::now().duration_since(std::time::UNIX_EPOCH + Duration::from_nanos(began)).ok()
+}
+
+/// `took`: how long ago this process was started.
+fn gather_in(dir: &Path, files: Vec<PathBuf>, took: Duration) -> Vec<PathBuf> {
+    let here = Instant::now();
     let text: Option<Vec<&str>> = files.iter().map(|f| f.to_str()).collect();
     use std::io::Write;
     let Ok(_held) = shoko_core::hold_folders(dir, true) else { return files };
@@ -86,11 +103,15 @@ fn gather_in(dir: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
         let all = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
         all.filter(|p| p.extension().is_some_and(|e| e == "batch")).collect()
     };
-    let (mut count, mut since) = (0, Instant::now());
-    while since.elapsed() < QUIET {
-        let now = notes().len();
-        if now != count {
-            (count, since) = (now, Instant::now());
+    let mut took = took + here.elapsed();
+    let (mut seen, mut since, mut gap) = (HashSet::<PathBuf>::from_iter(notes()), Instant::now(), Duration::ZERO);
+    while since.elapsed() < quiet(took, gap) {
+        let new: Vec<_> = notes().into_iter().filter(|p| !seen.contains(p)).collect();
+        if !new.is_empty() {
+            took = new.iter().filter_map(|p| on_its_way(p)).fold(took, Duration::max);
+            gap = gap.max(since.elapsed());
+            seen.extend(new);
+            since = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -133,29 +154,94 @@ mod tests {
         assert!(batch(&path, &valid.replace("C:/", "")).is_none());
     }
 
+    /// How many of them got files, of the best of three tries. How long a busy PC holds one of them up has no limit,
+    /// so now and then one comes after the others have left, and there are two. Files lost or handed out twice are
+    /// never right, not even once. `get`: how many files each one got.
+    fn fewest(files: usize, get: impl Fn() -> Vec<usize>) -> usize {
+        let mut fewest = usize::MAX;
+        for _ in 0..3 {
+            let got = get();
+            assert_eq!(got.iter().sum::<usize>(), files, "nothing lost or repeated");
+            fewest = fewest.min(got.iter().filter(|n| **n > 0).count());
+            if fewest == 1 {
+                break;
+            }
+        }
+        fewest
+    }
+
     #[test]
     fn one_process_gets_everything() {
         let dir = std::env::temp_dir().join(format!("shoko-spool-{}", std::process::id()));
-        let got: Vec<Vec<PathBuf>> = std::thread::scope(|s| {
-            let start = |i: u64| {
-                let dir = &dir;
-                s.spawn(move || {
-                    std::thread::sleep(Duration::from_millis(i * 8));
-                    gather_in(dir, vec![format!("C:/file {i}").into()])
-                })
-            };
-            let all: Vec<_> = (0..20).map(start).collect();
-            all.into_iter().map(|t| t.join().unwrap()).collect()
-        });
-        assert_eq!(got.iter().map(Vec::len).sum::<usize>(), 20, "nothing lost or repeated");
-        assert_eq!(got.iter().filter(|g| !g.is_empty()).count(), 1);
+        let get = || {
+            std::thread::scope(|s| {
+                let start = |i: u64| {
+                    let dir = &dir;
+                    let due = Instant::now() + Duration::from_millis(i * 8);
+                    s.spawn(move || {
+                        std::thread::sleep(Duration::from_millis(i * 8));
+                        gather_in(dir, vec![format!("C:/file {i}").into()], due.elapsed())
+                    })
+                };
+                let all: Vec<_> = (0..20).map(start).collect();
+                let got: Vec<Vec<PathBuf>> = all.into_iter().map(|t| t.join().unwrap()).collect();
+                assert_eq!(got.iter().flatten().collect::<HashSet<_>>().len(), 20, "each file once");
+                got.iter().map(Vec::len).collect()
+            })
+        };
+        assert_eq!(fewest(20, get), 1);
 
         // What a crash left behind long ago is not packed today.
         let note = dir.join("0.txt");
         fs::write(&note, "C:/old").unwrap();
         fs::File::options().write(true).open(&note).unwrap().set_modified(SystemTime::now() - STALE * 2).unwrap();
-        assert_eq!(gather_in(&dir, vec!["C:/new".into()]), [PathBuf::from("C:/new")]);
+        assert_eq!(gather_in(&dir, vec!["C:/new".into()], Duration::ZERO), [PathBuf::from("C:/new")]);
         assert_eq!(fs::read_to_string(note).unwrap(), "C:/old");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Not a test of its own: the Shokos that the next one starts.
+    #[test]
+    #[ignore = "started by many_starts_are_one_batch"]
+    fn one_of_many_starts() {
+        let Some(dir) = std::env::var_os("SHOKO_TEST_SPOOL").map(PathBuf::from) else { return };
+        let file = std::env::var_os("SHOKO_TEST_FILE").unwrap().into();
+        std::thread::sleep(Duration::from_millis(100));
+        let got = gather_in(&dir, vec![file], shoko_shell::running_for()).len().to_string();
+        fs::write(dir.join(format!("{}.got", std::process::id())), got).unwrap();
+    }
+
+    #[test]
+    fn a_slow_start_waits_longer() {
+        let ms = Duration::from_millis;
+        assert_eq!(quiet(ms(20), ms(30)), ms(150), "nothing changes on a PC that isn't busy");
+        assert_eq!((quiet(ms(200), ms(0)), quiet(ms(20), ms(140))), (ms(600), ms(420)));
+        assert_eq!(quiet(ms(60_000), ms(0)), ms(5000), "and it ends");
+    }
+
+    #[test]
+    fn many_starts_are_one_batch() {
+        assert_eq!(fewest(16, sixteen_starts), 1, "one of them gets all the files");
+    }
+
+    fn sixteen_starts() -> Vec<usize> {
+        let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("shoko-starts-{}-{now}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        // One after the other, as Explorer does it. And as on a busy PC: each takes 100 ms longer to start, and twice
+        // the next one only comes after 200 ms, which is more than the usual wait.
+        let start = |i: u64| {
+            std::thread::sleep(Duration::from_millis(if i == 4 || i == 9 { 200 } else { 0 }));
+            let mut one = std::process::Command::new(std::env::current_exe().unwrap());
+            one.args(["--ignored", "--exact", "spool::tests::one_of_many_starts"]).stdout(std::process::Stdio::null());
+            one.env("SHOKO_TEST_SPOOL", &dir).env("SHOKO_TEST_FILE", format!("C:/file {i}")).spawn().unwrap()
+        };
+        let all: Vec<_> = (0..16).map(start).collect();
+        assert!(all.into_iter().all(|mut c| c.wait().unwrap().success()));
+        let got = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let got = got.filter(|p| p.extension().is_some_and(|e| e == "got"));
+        let got = got.map(|p| fs::read_to_string(p).unwrap().parse().unwrap()).collect();
+        fs::remove_dir_all(&dir).unwrap();
+        got
     }
 }

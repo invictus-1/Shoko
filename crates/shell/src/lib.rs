@@ -109,8 +109,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Foundation::{
-    CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, HANDLE, HWND, LPARAM,
-    LRESULT, POINT, S_OK, WPARAM,
+    CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, FILETIME, HANDLE, HWND,
+    LPARAM, LRESULT, POINT, S_OK, WPARAM,
 };
 use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull,
@@ -130,7 +130,7 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcessToken};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, Common::ITEMIDLIST, DefSubclassProc, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
@@ -166,6 +166,28 @@ pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
         }
         result
     }
+}
+
+/// How long ago Windows started this process. Nothing if it can't say.
+pub fn running_for() -> std::time::Duration {
+    let (mut born, mut unused) = (FILETIME::default(), [FILETIME::default(); 3]);
+    let [a, b, c] = &mut unused;
+    // SAFETY: four places for a time each, all of them alive during the call.
+    if unsafe { GetProcessTimes(GetCurrentProcess(), &mut born, a, b, c) }.is_err() {
+        return std::time::Duration::ZERO;
+    }
+    // Both count tenths of a microsecond since 1601. Rust's clock starts 1970.
+    let born = u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+    std::time::Duration::from_nanos(now.saturating_sub(born).saturating_mul(100))
+}
+
+#[test]
+fn a_process_knows_its_age() {
+    let before = running_for();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let after = running_for();
+    assert!(after - before >= std::time::Duration::from_millis(25) && after < std::time::Duration::from_secs(600));
 }
 
 /// Whether someone chose "Run as administrator". Not where Windows gives every program those rights.
