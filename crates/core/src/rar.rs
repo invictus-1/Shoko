@@ -130,7 +130,7 @@ fn reading<'a>(password: Option<&'a Password>, limits: &Limits) -> ArchiveReadOp
     ArchiveReadOptions::with_optional_password(password.map(|p| p.text().as_bytes()))
         .with_max_header_count(limits.max_entries.saturating_add(1000))
         .with_max_header_bytes(512 * MB)
-        .with_rar50_dictionary_size_limit(MAX_DICTIONARY)
+        .with_max_rar50_dictionary_bytes(MAX_DICTIONARY)
         .with_threads(pipeline::threads())
 }
 
