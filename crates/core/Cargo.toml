@@ -21,7 +21,7 @@ lzma-rust2 = { version = "0.26.0", default-features = false, features = ["encode
 lzxd = "0.2.7"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 # Pinned: uses a part of it that is not promised to stay the same.
-rars = { version = "=0.13.2", default-features = false, features = ["encryption", "parallel"] }
+rars = { version = "=0.13.4", default-features = false, features = ["encryption", "parallel"] }
 rawzip = "0.5.3"
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
 sha1 = "0.11"
