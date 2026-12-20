@@ -23,7 +23,7 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 # Pinned: uses a part of it that is not promised to stay the same.
 rars = { version = "=0.13.2", default-features = false, features = ["encryption", "parallel"] }
 rawzip = "0.5.3"
-sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
+sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
 sha1 = "0.11"
 sha2 = "0.11"
 tar = { version = "0.4.46", default-features = false }
