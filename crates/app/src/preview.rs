@@ -216,11 +216,12 @@ fn read_disk(path: &Path, most: usize) -> shoko_core::Result<(Vec<u8>, bool)> {
     Ok((data, complete))
 }
 
-/// The library refuses pictures that would need more than 512 MB.
+/// Refuses pictures that would need more than 512 MB. Their header can claim any size.
 fn picture(data: &[u8], kind: ImageFormat) -> image::ImageResult<Look> {
     // Many files carry the wrong ending. Only kinds we know how to read can come out of this.
     let guessed = image::guess_format(data).ok().filter(|k| k.can_read()).unwrap_or(kind);
     let mut decoder = ImageReader::with_format(Cursor::new(data), guessed).into_decoder()?;
+    image::Limits::default().reserve(decoder.total_bytes())?;
     let turn = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(turn);
@@ -282,6 +283,10 @@ mod tests {
         assert_eq!(shown(b"", true), None);
         assert_eq!(shown(b"\xFF\xFE", true).unwrap(), "");
         assert!(picture(b"\x89PNG\r\n\x1a\n broken", ImageFormat::Png).is_err());
+        // 60,000 by 60,000, and not one pixel.
+        let mut huge = b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x60\xEA\0\0\x60\xEA\0\0\x01\0\x18\0".to_vec();
+        huge.resize(54, 0);
+        assert!(matches!(picture(&huge, ImageFormat::Bmp), Err(image::ImageError::Limits(_))));
         assert!(picture_kind("a.JPG").is_some() && picture_kind("a.tiff").is_none());
     }
 }
