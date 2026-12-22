@@ -110,6 +110,7 @@ pub(crate) struct Output<'a> {
     places: Mutex<Option<HashMap<String, PathBuf>>>,
     made: Mutex<Made>,
     /// Whether to remember everything that is made, and where to write that down for the next start.
+    all: bool,
     note: Option<&'a Unfinished>,
     problems: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
@@ -151,15 +152,16 @@ impl<'a> Output<'a> {
             claimed: Mutex::default(),
             places: Mutex::default(),
             made: Mutex::default(),
+            all: false,
             note: None,
             problems: Mutex::default(),
             notes: Mutex::default(),
         })
     }
 
-    /// Remembers everything that is made, for `into_report` and in this note.
-    pub fn keep_list(&mut self, note: &'a Unfinished) {
-        self.note = Some(note);
+    /// Writes everything that is made in this note. With `all`, `into_report` has that list as well.
+    pub fn keep_list(&mut self, note: &'a Unfinished, all: bool) {
+        (self.note, self.all) = (Some(note), all);
     }
 
     /// Keeps up to `most` bytes of what is selected, then stops the job.
@@ -401,7 +403,7 @@ impl<'a> Output<'a> {
     }
 
     fn remember_copy(&self, path: &Path, size: Option<u64>) {
-        if self.note.is_some()
+        if self.all
             && let Some(root) = &self.root
         {
             lock(&self.made).all.insert(inside(root, path), size);

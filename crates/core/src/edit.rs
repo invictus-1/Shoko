@@ -303,7 +303,8 @@ fn unpack_for(
     work.1.made(&base);
     let _held = platform::hold_folders(&base, false).map_err(|e| Error::io(&base, e))?;
     let everything = ExtractOptions { selection: None, ..options.clone() };
-    let (report, made) = unpack(archive, Format::detect(archive)?, Some(&base), Some(&work.1), &everything, control)?;
+    let (report, made) =
+        unpack(archive, Format::detect(archive)?, Some(&base), Some((&work.1, true)), &everything, control)?;
     if let Some(why) = report.problems.first() {
         return Err(would_lose(why));
     }

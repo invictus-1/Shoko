@@ -319,18 +319,27 @@ impl Record {
         for item in items {
             let Ok(name) = item.file_name().into_string() else { continue };
             let (path, name) = (item.path(), if at.is_empty() { name } else { format!("{at}/{name}") });
-            let (Some(thing), Ok(meta)) = (self.things.get(&name), path.symlink_metadata()) else { continue };
-            if crate::is_link(&meta) || created(&meta) != Some(thing.created) {
-                continue;
-            }
-            if thing.folder && meta.is_dir() {
-                self.clear(&path, &name, thing.created);
-            } else if !thing.folder && meta.is_file() && self.unchanged(thing, &meta) {
+            let Ok(meta) = path.symlink_metadata() else { continue };
+            let Some(born) = created(&meta).filter(|_| !crate::is_link(&meta)) else { continue };
+            let ours = match self.things.get(&name) {
+                Some(thing) => born == thing.created && thing.folder == meta.is_dir(),
+                None => self.last_moment(&meta),
+            };
+            if ours && meta.is_dir() {
+                self.clear(&path, &name, born);
+            } else if ours && meta.is_file() && self.things.get(&name).is_none_or(|t| self.unchanged(t, &meta)) {
                 let _ = fs::remove_file(&path);
             }
         }
         held.release();
         let _ = fs::remove_dir(folder);
+    }
+
+    /// Each thread makes a file before that gets on the list, so nearly every interruption leaves some. They are empty.
+    fn last_moment(&self, meta: &fs::Metadata) -> bool {
+        let moment = Duration::from_secs(2);
+        (meta.is_dir() || meta.len() == 0)
+            && meta.created().is_ok_and(|t| t <= self.alive + moment && t + moment >= self.alive)
     }
 
     fn unchanged(&self, thing: &Thing, meta: &fs::Metadata) -> bool {
@@ -349,6 +358,8 @@ pub struct Left {
     pub folder: PathBuf,
     /// Where it comes from, if that is known.
     pub archive: Option<PathBuf>,
+    /// `remove` can take it away, because the archive it comes from is still there unchanged.
+    pub removable: bool,
     note: PathBuf,
 }
 
@@ -359,6 +370,20 @@ impl Left {
         let doing = name.trim_start_matches(".shoko-").split('-').next().unwrap_or_default().to_owned();
         let archive = self.archive.as_ref().and_then(|a| a.file_name()).map(|n| n.to_string_lossy());
         format!("Shoko was interrupted while {doing} {}.", archive.as_deref().unwrap_or("an archive"))
+    }
+
+    /// The person doesn't want it. Only what Shoko made and nobody changed goes, and only while the archive is still
+    /// there unchanged. False if something stays.
+    pub fn remove(&self) -> bool {
+        let clear = || {
+            let _held = crate::hold_folders(self.note.parent()?, false).ok()?;
+            let file = File::options().read(true).write(true).open(&self.note).ok()?;
+            file.try_lock().ok()?;
+            let record = Record::read(&self.note, &file)?;
+            finish_up(self.note.clone(), file, &record, true)
+        };
+        clear();
+        gone(&self.folder)
     }
 
     /// The person knows. The folder stays, and nobody mentions it again.
@@ -400,12 +425,14 @@ fn tidy(dir: &Path) -> Vec<Left> {
     }
     // Unfinished archives can lie in one of the folders.
     records.sort_by_key(|r| r.2.folder);
-    records.into_iter().filter_map(|(note, file, record)| finish_up(note, file, &record)).collect()
+    records.into_iter().filter_map(|(note, file, record)| finish_up(note, file, &record, false)).collect()
 }
 
-fn finish_up(note: PathBuf, file: File, record: &Record) -> Option<Left> {
+/// `asked` if the person wants it gone.
+fn finish_up(note: PathBuf, file: File, record: &Record, asked: bool) -> Option<Left> {
     let path = &record.path;
     let _parent = crate::hold_folders(path.parent()?, false).ok()?;
+    let unpacked = path.file_name()?.to_str()?.starts_with(".shoko-unpacking-");
     if let Ok(meta) = path.symlink_metadata() {
         let kind_matches = if record.folder { meta.is_dir() } else { meta.is_file() };
         if created(&meta) != Some(record.created) || !kind_matches {
@@ -415,7 +442,7 @@ fn finish_up(note: PathBuf, file: File, record: &Record) -> Option<Left> {
             let _ = fs::remove_file(path);
         } else if fs::remove_dir(path).is_err()
             // The person asked for what was being unpacked, and may be using it.
-            && !path.file_name()?.to_str()?.starts_with(".shoko-unpacking-")
+            && (asked || !unpacked)
             && let Some(_archive) = record.archive()
         {
             // Without the prefix, Windows has a limit for long paths.
@@ -428,7 +455,8 @@ fn finish_up(note: PathBuf, file: File, record: &Record) -> Option<Left> {
         return None;
     }
     let archive = record.archive.first().and_then(|a| a.as_ref()).map(|a| plain(&a.0));
-    record.folder.then(|| Left { folder: plain(path), archive, note })
+    let removable = unpacked && !asked && !record.things.is_empty() && record.archive().is_some();
+    record.folder.then(|| Left { folder: plain(path), archive, removable, note })
 }
 
 #[cfg(test)]
@@ -512,6 +540,7 @@ mod tests {
         fn told(&self, left: &[Left]) {
             let [left] = left else { panic!("{left:?}") };
             assert_eq!((&left.folder, left.archive.as_deref()), (&self.work, Some(self.archive.as_path())));
+            assert!(!left.removable || left.what().contains("unpacking"));
             assert_eq!(self.notes(), 1);
         }
     }
@@ -601,6 +630,63 @@ mod tests {
         assert_eq!(scene.files(), ALL);
         fs::remove_dir_all(&scene.work).unwrap();
         assert_eq!((scene.tidy(), scene.notes()), (vec![], 0));
+    }
+
+    #[test]
+    fn unpacked_files_go_when_the_person_says_so() {
+        let (scene, note) = Scene::new("asked", "unpacking");
+        drop(note);
+        let left = scene.tidy();
+        assert!(left[0].removable && left[0].remove());
+        assert!(!scene.work.exists() && scene.archive.exists());
+        assert_eq!(scene.notes(), 0);
+    }
+
+    /// Found with a real interruption: files that were made, but not yet on the list.
+    #[test]
+    fn empty_files_of_the_last_moment_go_too() {
+        let last = |scene: &Scene| {
+            fs::write(scene.work.join("contents/sub/just made.txt"), "").unwrap();
+            fs::create_dir(scene.work.join("just made")).unwrap();
+        };
+        let (scene, note) = Scene::new("moment", "changing");
+        last(&scene);
+        drop(note);
+        assert_eq!(scene.tidy(), []);
+        assert!(!scene.work.exists());
+        // Long after it, they are somebody else's.
+        let (scene, note) = Scene::new("later", "changing");
+        last(&scene);
+        drop(note);
+        let file = fs::read_dir(scene.dir.join("notes")).unwrap().next().unwrap().unwrap().path();
+        let then = SystemTime::now() - Duration::from_secs(60);
+        File::options().write(true).open(file).unwrap().set_modified(then).unwrap();
+        scene.told(&scene.tidy());
+        assert!(scene.work.join("just made").exists() && scene.work.join("contents/sub/just made.txt").exists());
+    }
+
+    #[test]
+    fn what_somebody_changed_stays_even_then() {
+        let (scene, note) = Scene::new("kept", "unpacking");
+        drop(note);
+        let left = scene.tidy();
+        fs::write(scene.work.join("contents/a.txt"), "edited").unwrap();
+        fs::write(scene.work.join("mine.txt"), "mine").unwrap();
+        assert!(!left[0].remove());
+        assert_eq!(scene.files(), ["contents/a.txt", "mine.txt"]);
+        scene.told(&scene.tidy());
+    }
+
+    #[test]
+    fn without_its_archive_nothing_is_offered_or_removed() {
+        let (scene, note) = Scene::new("only", "unpacking");
+        drop(note);
+        let left = scene.tidy();
+        // It changes after the question was on the screen.
+        fs::write(&scene.archive, "another one").unwrap();
+        assert!(!left[0].remove());
+        assert!(!scene.tidy()[0].removable);
+        assert_eq!(scene.files(), ALL);
     }
 
     #[test]

@@ -141,7 +141,7 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     // format without reading the archive twice, and a job that stops leaves nothing behind.
     let work = make_dir(into, &crate::tidy::work_name("unpacking")?)?;
     let note = Unfinished::new(&work, Some(archive));
-    match unpack(archive, format, Some(&work), None, options, control) {
+    match unpack(archive, format, Some(&work), Some((&note, false)), options, control) {
         Ok((mut report, made)) => {
             let keep = (options.conflict != Conflict::Rename).then(|| own_files(archive));
             let rule = Rule {
@@ -196,20 +196,21 @@ pub(crate) fn web_mark(archive: &Path) -> Option<Vec<u8>> {
     Format::all_parts(archive).iter().find_map(|p| platform::read_web_mark(p))
 }
 
-/// Into a folder that nobody else uses. With `list`, it also returns everything that came out, and that note lists it.
+/// Into a folder that nobody else uses. The note in `list` lists everything that came
+/// out. With `true`, that is returned as well.
 pub(crate) fn unpack(
     archive: &Path,
     format: Format,
     into: Option<&Path>,
-    list: Option<&Unfinished>,
+    list: Option<(&Unfinished, bool)>,
     options: &ExtractOptions,
     control: &Control,
 ) -> Result<(Report, Made)> {
     let _root = into.map(|d| platform::hold(d).map_err(|e| Error::io(d, e))).transpose()?;
     let mark = into.and_then(|_| web_mark(archive));
     let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
-    if let Some(note) = list {
-        out.keep_list(note);
+    if let Some((note, all)) = list {
+        out.keep_list(note, all);
     }
     guard(|| read_into(&out, archive, format, options)).unwrap_or_else(|| Err(decoder_crashed()))?;
     Ok(out.into_report())

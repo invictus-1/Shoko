@@ -45,7 +45,8 @@ does the same beside the archive while it works. Quick look only uses memory. Co
 done, when a drag is cancelled or its question isn't answered, or by Shoko the next time it starts after one day (opened
 files: one week). Uninstalling removes them too, except those another program still has open. After a crash or a power
 cut, Shoko removes its half-done work the next time it starts, if the archive it comes from is still there unchanged.
-Anything it can't be sure about stays, and it tells you where. So do files it was unpacking for you. Opened files are
+What it was unpacking for you stays until you choose "Remove it"; then only files Shoko made and nobody changed go.
+Anything it can't be sure about stays, and it tells you where. Opened files are
 read-only copies, since changes to them would not reach the archive.
 
 ## Updates
