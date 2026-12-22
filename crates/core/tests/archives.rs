@@ -1336,3 +1336,87 @@ fn files_that_cannot_move_are_not_lost_without_a_word() {
     assert!(!tidy_up().iter().any(|l| l.folder.starts_with(&t.0)));
     assert!(work.join("b.txt").exists());
 }
+
+/// Nothing compressed, one block after another, without checksums.
+fn cab_with(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let data = files.iter().map(|f| f.1).collect::<Vec<_>>().concat();
+    let start = 44 + files.iter().map(|f| 17 + f.0.len()).sum::<usize>();
+    let mut cab = b"MSCF\0\0\0\0\0\0\0\0\0\0\0\0\x2C\0\0\0\0\0\0\0\x03\x01\x01\0".to_vec();
+    cab.extend((files.len() as u16).to_le_bytes());
+    cab.extend([0; 6]);
+    cab.extend((start as u32).to_le_bytes());
+    cab.extend((data.len().div_ceil(32 << 10) as u16).to_le_bytes());
+    cab.extend([0; 2]);
+    let mut at = 0u32;
+    for (name, data) in files {
+        cab.extend((data.len() as u32).to_le_bytes());
+        cab.extend(at.to_le_bytes());
+        cab.extend([0; 8]);
+        cab.extend(name.as_bytes());
+        cab.push(0);
+        at += data.len() as u32;
+    }
+    for block in data.chunks(32 << 10) {
+        cab.extend([0; 4]);
+        cab.extend([(block.len() as u16).to_le_bytes(); 2].concat());
+        cab.extend(block);
+    }
+    cab
+}
+
+#[test]
+fn a_cab_goes_on_right_after_a_file_that_could_not_be_written() {
+    let t = Temp::new();
+    // "b" is a file, so nothing can go into a folder of that name.
+    let big = noise(2 << 20, 3);
+    fs::write(t.join("a.cab"), cab_with(&[("b", &big), ("b/big", &big), ("c.txt", b"right")])).unwrap();
+    let report = x(&t.join("a.cab"), &t.join("o"), &direct()).unwrap();
+    assert_eq!((report.files, report.problems.len()), (2, 1), "{report:?}");
+    assert!(fs::read(t.join("o/b")).unwrap() == big);
+    assert_eq!(fs::read(t.join("o/c.txt")).unwrap(), b"right");
+}
+
+/// `git archive`, and so GitHub, puts a remark in front of the files.
+#[test]
+fn a_remark_for_the_whole_tar_is_no_file() {
+    let t = Temp::new();
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_ustar();
+    h.set_entry_type(tar::EntryType::XGlobalHeader);
+    h.set_size(52);
+    let remark = b"52 comment=0123456789abcdef0123456789abcdef01234567\n";
+    b.append_data(&mut h, "pax_global_header", &remark[..]).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(2);
+    b.append_data(&mut h, "code/main.rs", &b"ok"[..]).unwrap();
+    let archive = t.join("code.tar.gz");
+    fs::write(&archive, gzip(&b.into_inner().unwrap())).unwrap();
+    let listing = list(&archive, &direct(), &Control::default()).unwrap();
+    assert_eq!(listing.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["code/main.rs"]);
+    let report = x(&archive, &t.join("o"), &direct()).unwrap();
+    assert_eq!((report.files, report.problems.len()), (1, 0), "{report:?}");
+    convert(&archive, &t.join("code.7z"), create_7z, Default::default(), &direct(), &Control::default()).unwrap();
+}
+
+/// Before 1988, only a slash at the end of its name made a folder.
+#[test]
+fn folders_of_very_old_tars_are_folders() {
+    let t = Temp::new();
+    let mut all = Vec::new();
+    for (name, data) in [("dir/", ""), ("dir/a.txt", "a")] {
+        let mut h = tar::Header::new_old();
+        h.set_path(name).unwrap();
+        h.set_entry_type(tar::EntryType::new(0));
+        h.set_mode(0o644);
+        h.set_size(data.len() as u64);
+        h.set_cksum();
+        all.extend(h.as_bytes());
+        all.extend(data.as_bytes());
+        all.resize(all.len().next_multiple_of(512), 0);
+    }
+    all.extend([0; 1024]);
+    fs::write(t.join("old.tar"), all).unwrap();
+    let report = x(&t.join("old.tar"), &t.join("o"), &direct()).unwrap();
+    assert!(report.problems.is_empty() && report.notes.is_empty(), "{report:?}");
+    assert_eq!(tree(&t.join("o")), [("dir".into(), None), ("dir/a.txt".into(), Some(b"a".to_vec()))]);
+}

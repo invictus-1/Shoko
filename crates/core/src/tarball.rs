@@ -137,8 +137,14 @@ fn walk(
         let mut entry = entry.map_err(Error::corrupt)?;
         count += 1;
         limits.check_entries(count)?;
+        // A remark about the whole archive. `git archive` puts one in front, so every download from GitHub has it.
+        if entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         let kind = match entry.header().entry_type() {
             t if t.is_dir() => Kind::Folder,
+            // Very old tar programs had no other way to say it.
+            t if t.is_file() && entry.size() == 0 && entry.path_bytes().ends_with(b"/") => Kind::Folder,
             t if t.is_file() && is_sparse(&mut entry) => Kind::Sparse,
             t if t.is_file() || t == EntryType::Continuous || t == EntryType::GNUSparse => Kind::File,
             _ => Kind::Other,

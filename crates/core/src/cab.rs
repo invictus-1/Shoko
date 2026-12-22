@@ -158,10 +158,17 @@ impl Cab {
                         out.skip(n)?;
                         at += n as u64;
                     }
-                    let result =
-                        taker.file(path, Some(e.info.size), e.info.modified, &mut (&mut data).take(e.info.size));
-                    at = e.offset + e.info.size;
+                    let mut file = (&mut data).take(e.info.size);
+                    let result = taker.file(path, Some(e.info.size), e.info.modified, &mut file);
                     out.settle(&e.info.name, result)?;
+                    // What could not be written still lies in front of the next file.
+                    loop {
+                        match fill(&mut file, &mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => out.skip(n)?,
+                        }
+                    }
+                    at = e.offset + e.info.size;
                 }
             }
             Ok(())
