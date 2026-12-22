@@ -300,7 +300,16 @@ fn is_alias(target: &Path) -> bool {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
     // A link leads elsewhere on purpose, and nothing goes through it anyway.
     !fs::symlink_metadata(target).is_ok_and(|m| platform::is_link(&m))
-        && fs::canonicalize(target).map_or(true, |real| name(&real) != name(target))
+        && fs::canonicalize(target).map_or_else(|_| !is_listed(target), |real| name(&real) != name(target))
+}
+
+/// Whether its folder shows this name, which it never does for a short one. Some drives can't say what a file is
+/// really called.
+fn is_listed(target: &Path) -> bool {
+    let name = |n: &std::ffi::OsStr| n.to_string_lossy().to_lowercase();
+    let wanted = target.file_name().map(name);
+    let items = target.parent().and_then(|p| fs::read_dir(p).ok()).into_iter().flatten().flatten();
+    items.map(|i| name(&i.file_name())).any(|n| Some(n) == wanted)
 }
 
 fn files_in(path: &Path) -> u64 {
@@ -353,7 +362,13 @@ fn join(from: &Path, to: &Path, rule: &Rule, report: &mut Report) -> Result<()> 
     }
     merge(&work, &to, rule, &chosen, report)?;
     source.release();
-    let _ = fs::remove_dir_all(from);
+    // A drop only goes on when nothing else is in the folder, so somebody else's look at it is waited for.
+    for _ in 0..20 {
+        if fs::remove_dir_all(from).is_ok() || !from.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     Ok(())
 }
 
@@ -461,5 +476,28 @@ fn move_dir(from: &Path, into: &Path, name: &str) -> Result<PathBuf> {
             }
             Err(e) => return Err(Error::io(&target, e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_shows_only_real_names() {
+        let dir = std::env::temp_dir().join(format!("shoko-listed-{}", std::process::id()));
+        fs::create_dir_all(dir.join("Some folder")).unwrap();
+        fs::write(dir.join("A long file name.txt"), "").unwrap();
+        for (name, there) in [
+            ("A long file name.txt", true),
+            ("a LONG file name.TXT", true),
+            ("some folder", true),
+            ("ALONGF~1.TXT", false),
+            ("SOMEFO~1", false),
+            ("none/a.txt", false),
+        ] {
+            assert_eq!(is_listed(&dir.join(name)), there, "{name}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
