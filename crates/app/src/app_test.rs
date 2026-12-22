@@ -29,7 +29,13 @@ impl Desk {
         let ctx = egui::Context::default();
         install(&ctx, 0);
         let settings = Settings { recent: false, updates: false, ..Default::default() };
-        Desk { ctx, app: App::bare(settings, small), frame: eframe::Frame::_new_kittest(), time: 0.0, dir }
+        Desk {
+            ctx,
+            app: App::bare(Shared::made_up(settings), small),
+            frame: eframe::Frame::_new_kittest(),
+            time: 0.0,
+            dir,
+        }
     }
 
     fn input(&mut self, minimized: bool) -> egui::RawInput {
@@ -189,6 +195,67 @@ fn a_cancelled_question_leaves_no_answers() {
         d.key(Key::Escape);
         d.until("the end", |app| app.job.is_none());
     }
+}
+
+/// Windows has these letters in fonts of their own, which are only read when they show up.
+#[test]
+fn letters_of_other_scripts_are_not_boxes() {
+    let mut d = Desk::new(false);
+    let has = |d: &Desk, c| d.ctx.fonts_mut(|f| f.has_glyph(&font(14.0), c));
+    d.draw(vec![]);
+    // The usual fonts have none of them. On a PC without the others, there is nothing to load either.
+    assert!(!has(&d, '简') && !has(&d, 'ก'));
+    std::fs::write(d.dir.join("readme.txt"), "简体中文").unwrap();
+    d.open(d.dir.clone());
+    let ctx = d.ctx.clone();
+    d.app.look(1, &ctx);
+    d.until("Chinese", |_| ctx.fonts_mut(|f| f.has_glyph(&font(14.0), '简')));
+    d.app.preview = None;
+
+    let thai = d.file("ก.txt");
+    d.app.dialog = Some(Dialog::create(&d.app.settings, vec![d.dir.join("readme.txt")]));
+    d.draw(vec![]);
+    assert!(!has(&d, 'ก'));
+    if let Some(Dialog::Create(dialog)) = &mut d.app.dialog {
+        dialog.files.clear();
+        dialog.add(vec![thai]);
+    }
+    d.until("Thai", |_| ctx.fonts_mut(|f| f.has_glyph(&font(14.0), 'ก')));
+}
+
+#[test]
+fn the_disk_is_asked_once_for_each_name() {
+    use std::sync::atomic::AtomicUsize;
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let mut d = Desk::new(false);
+    let mut dialog = Dialog::create(&d.app.settings, vec![d.file("a.txt")]);
+    let Dialog::Create(new) = &mut dialog else { panic!() };
+    // Like a network folder that's switched off.
+    new.taken.exists = |p| {
+        ASKED.fetch_add(1, Relaxed);
+        std::thread::sleep(Duration::from_millis(300));
+        p.ends_with("b.zip")
+    };
+    d.app.dialog = Some(dialog);
+    let start = Instant::now();
+    (0..10).for_each(|_| d.draw(vec![]));
+    assert!(start.elapsed() < Duration::from_millis(300), "the window doesn't wait");
+    assert_eq!(ASKED.load(Relaxed), 1);
+    if let Some(Dialog::Create(new)) = &mut d.app.dialog {
+        new.name = "b".into();
+    }
+    let ctx = d.ctx.clone();
+    let start = Instant::now();
+    loop {
+        d.draw(vec![]);
+        let Some(Dialog::Create(new)) = &mut d.app.dialog else { panic!() };
+        match new.objection(&ctx) {
+            Some(text) => break assert_eq!(text, "b.zip already exists"),
+            None => assert!(start.elapsed() < Duration::from_secs(10)),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(ASKED.load(Relaxed), 2);
 }
 
 /// A tar where a newer version of a file was added behind the old one, as `tar -r` does.

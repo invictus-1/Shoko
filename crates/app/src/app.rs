@@ -8,7 +8,7 @@ use crate::jobs::{self, Job, Outcome, Pack, Stage, Task, count};
 use crate::late::{self, End, Question};
 use crate::preview::{Preview, Source, Wish};
 use crate::problem_page::ProblemPage;
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, Shared};
 use crate::spool::data_dir;
 use crate::updates::{self, State, Updates};
 use egui::{Align2, Key, Rect, Sense, Ui, UiBuilder, ViewportCommand, pos2, vec2};
@@ -72,6 +72,50 @@ struct CreateDialog {
     password: String,
     /// Off at first: seeing the text is what stops a typo from locking the files away.
     hidden: bool,
+    taken: Taken,
+    /// The names there are letters for.
+    lettered: String,
+}
+
+/// Which archive of that name is there already. Asked beside the window and once per name, because a network folder
+/// that is switched off takes long to answer.
+struct Taken {
+    /// What the last question was about, and whether it was in parts.
+    asked: Option<(PathBuf, bool)>,
+    answer: Option<mpsc::Receiver<Option<PathBuf>>>,
+    found: Option<PathBuf>,
+    exists: fn(&Path) -> bool,
+}
+
+impl Taken {
+    fn look(&mut self, output: PathBuf, parts: bool, ctx: &egui::Context) -> Option<&Path> {
+        if let Some(answer) = &self.answer {
+            match answer.try_recv() {
+                Ok(found) => (self.found, self.answer) = (found, None),
+                Err(mpsc::TryRecvError::Disconnected) => self.answer = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let now = Some((output, parts));
+        if self.asked != now {
+            self.found = None;
+            // One question at a time, however fast someone types.
+            if self.answer.is_none()
+                && let Some((output, _)) = &now
+            {
+                let mut first = output.clone().into_os_string();
+                first.push(".001");
+                let names = [Some(output.clone()), parts.then(|| first.into())];
+                let ((send, answer), exists, ctx) = (mpsc::channel(), self.exists, ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = send.send(names.into_iter().flatten().find(|p| exists(p)));
+                    ctx.request_repaint();
+                });
+                (self.asked, self.answer) = (now, Some(answer));
+            }
+        }
+        self.found.as_deref()
+    }
 }
 
 struct PasswordDialog {
@@ -199,6 +243,8 @@ impl Dialog {
             parts: 0,
             password: String::new(),
             hidden: false,
+            taken: Taken { asked: None, answer: None, found: None, exists: Path::exists },
+            lettered: String::new(),
         };
         dialog.add(files);
         Dialog::Create(dialog)
@@ -236,7 +282,7 @@ impl CreateDialog {
     }
 
     /// Why the Create button is off.
-    fn objection(&self) -> Option<String> {
+    fn objection(&mut self, ctx: &egui::Context) -> Option<String> {
         let name = self.name.trim();
         if self.files.is_empty() {
             return Some("Add some files first".into());
@@ -250,10 +296,20 @@ impl CreateDialog {
             });
         }
         let output = self.output();
-        let mut first = output.clone().into_os_string();
-        first.push(".001");
-        let taken = [(output, true), (first.into(), self.parts > 0)].into_iter().find(|(p, ask)| *ask && p.exists());
-        taken.map(|(p, _)| format!("{} already exists", p.file_name().unwrap_or_default().to_string_lossy()))
+        let taken = self.taken.look(output, self.parts > 0, ctx);
+        taken.map(|p| format!("{} already exists", p.file_name().unwrap_or_default().to_string_lossy()))
+    }
+
+    /// What the dialog shows for its files.
+    fn contents(&self) -> String {
+        match &self.files[..] {
+            [] => "Nothing yet".into(),
+            [one] => one.file_name().unwrap_or(one.as_os_str()).to_string_lossy().into_owned(),
+            [first, ..] => {
+                let first = first.file_name().unwrap_or_default().to_string_lossy();
+                format!("{first} and {} more", self.files.len() - 1)
+            }
+        }
     }
 }
 
@@ -270,7 +326,9 @@ pub struct App {
     /// A progress or dialog window from the right-click menu, not the main one.
     small: bool,
     main_window: Option<isize>,
-    settings: Settings,
+    settings: Shared,
+    /// The window had the keyboard when it last looked.
+    focused: bool,
     /// The settings page is open.
     page: bool,
     /// The list of problems is, on top of the settings.
@@ -315,7 +373,7 @@ struct Asked {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, start: Start, settings: Settings, small: bool, crashed: bool) -> App {
+    pub fn new(cc: &eframe::CreationContext, start: Start, settings: Shared, small: bool, crashed: bool) -> App {
         let windows_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
         install(&cc.egui_ctx, settings.look(windows_dark));
         title_bar(&cc.egui_ctx, &settings);
@@ -365,11 +423,12 @@ impl App {
     }
 
     /// Before anything was read or started.
-    fn bare(settings: Settings, small: bool) -> App {
+    fn bare(settings: Shared, small: bool) -> App {
         App {
             small,
             main_window: None,
             settings,
+            focused: true,
             page: false,
             problems: None,
             updates: Updates::new(),
@@ -1301,6 +1360,12 @@ impl eframe::App for App {
     /// Before each `ui`, and alone while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.job_over(ctx);
+        // Another window may have changed something meanwhile, like what happens to an archive after unpacking.
+        let focused = ctx.input(|i| i.raw.focused);
+        if focused && !std::mem::replace(&mut self.focused, focused) {
+            self.settings_again(ctx);
+        }
+        self.focused = focused;
         let calls = self.waits() && ctx.input(|i| i.viewport().minimized == Some(true));
         if calls && !self.called {
             let kind = egui::UserAttentionType::Informational;
@@ -1437,25 +1502,38 @@ impl App {
             Some(settings::Leave::Problems) => self.problems = Some(ProblemPage::default()),
             None => {}
         }
-        if new == self.settings {
+        if new == *self.settings {
             return;
-        }
-        if new.theme != self.settings.theme {
-            apply(ui.ctx(), new.look(self.windows_dark));
-            title_bar(ui.ctx(), &new);
         }
         if !new.recent {
             self.recent.clear();
             write_recent(&[]);
         }
-        self.keep(new);
+        self.keep(new, ui.ctx());
     }
 
-    fn keep(&mut self, settings: Settings) {
-        // Another window may have saved something else since this one opened.
-        self.settings = settings.over(&self.settings, Settings::load());
-        if !self.settings.save() {
+    fn keep(&mut self, settings: Settings, ctx: &egui::Context) {
+        let theme = self.settings.theme;
+        if !self.settings.keep(settings) {
             self.say("Your settings couldn't be saved.");
+        }
+        self.dress(theme, ctx);
+    }
+
+    fn settings_again(&mut self, ctx: &egui::Context) {
+        let theme = self.settings.theme;
+        self.settings.refresh();
+        if !self.settings.recent {
+            self.recent.clear();
+        }
+        self.dress(theme, ctx);
+    }
+
+    /// Puts on the theme if it isn't the one from `before`.
+    fn dress(&self, before: Option<usize>, ctx: &egui::Context) {
+        if self.settings.theme != before {
+            apply(ctx, self.settings.look(self.windows_dark));
+            title_bar(ctx, &self.settings);
         }
     }
 
@@ -1469,7 +1547,7 @@ impl App {
             apply(ctx, self.settings.look(self.windows_dark));
         }
         if self.updates.poll(ctx, self.settings.updates, self.settings.checked, &self.settings.skip) {
-            self.keep(Settings { checked: updates::now(), ..self.settings.clone() });
+            self.keep(Settings { checked: updates::now(), ..self.settings.clone() }, ctx);
         }
         if let State::Ready(setup) = &self.updates.state
             && !busy
@@ -1563,7 +1641,7 @@ impl App {
                         }
                         if button_at(ui, button(286.0, 58.0), "Skip", Kind::Quiet, true, 1.0) {
                             self.updates.card = false;
-                            self.keep(Settings { skip: version, ..self.settings.clone() });
+                            self.keep(Settings { skip: version, ..self.settings.clone() }, ui.ctx());
                         }
                     }
                     State::Failed(_) => {
@@ -2067,14 +2145,12 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, 36.0));
 
     label(ui, r, y + 18.0, "Contents");
-    let contents = match &d.files[..] {
-        [] => "Nothing yet".into(),
-        [one] => one.file_name().unwrap_or(one.as_os_str()).to_string_lossy().into_owned(),
-        [first, ..] => {
-            let first = first.file_name().unwrap_or_default().to_string_lossy();
-            format!("{first} and {} more", d.files.len() - 1)
-        }
-    };
+    let contents = d.contents();
+    let names = format!("{contents}{}{}", d.name, d.folder);
+    if d.lettered != names {
+        letters(ui.ctx(), std::iter::once(names.as_str()));
+        d.lettered = names;
+    }
     line(ui.painter(), pos2(x + 2.0, y + 18.0), &contents, font(14.0), theme().ink, w - 216.0);
     if button_at(ui, at(x + w - 204.0, y, 92.0), "Add files", Kind::Plain, true, 1.0) {
         d.add(rfd::FileDialog::new().set_parent(frame).pick_files().unwrap_or_default());
@@ -2119,10 +2195,10 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
         line(ui.painter(), pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
     }
 
-    let objection = d.objection().or_else(|| {
-        let ok = Path::new(d.folder.trim()).is_absolute();
-        (!ok).then(|| "Choose a folder to save in".into())
-    });
+    let objection = match Path::new(d.folder.trim()).is_absolute() {
+        false if !d.files.is_empty() => Some("Choose a folder to save in".into()),
+        _ => d.objection(ui.ctx()),
+    };
     if let Some(text) = &objection {
         line(ui.painter(), pos2(r.left(), r.bottom() - 20.0), text, font(13.0), theme().accent_ink, r.width() - 236.0);
     }

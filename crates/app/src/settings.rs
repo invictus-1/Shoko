@@ -10,7 +10,7 @@ use egui::{Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{CreateOptions, Destination, ExtractOptions};
 use shoko_look::*;
 use shoko_problems::{Detail, Problem, note};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const FORMATS: [&str; 3] = ["Zip, for anyone", "7z, smallest", "Fast, for you"];
 /// Safe for Discord and e-mail up to the USB sticks that can't hold bigger files.
@@ -62,29 +62,100 @@ fn file() -> Option<PathBuf> {
     data_dir("APPDATA").map(|d| d.join("settings.txt"))
 }
 
+/// The settings as one window has them, beside the file that all windows share.
+pub struct Shared {
+    now: Settings,
+    /// What the file said last. Whatever differs from it was changed here and isn't saved yet.
+    saved: Settings,
+    file: Option<PathBuf>,
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Settings;
+    fn deref(&self) -> &Settings {
+        &self.now
+    }
+}
+
+impl Shared {
+    pub fn load() -> Shared {
+        Shared::at(file())
+    }
+
+    pub fn at(file: Option<PathBuf>) -> Shared {
+        // Something may hold the file for a moment. Without it, a look and habits nobody chose would show up.
+        let read = |wait: u64| {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            Settings::read(file.as_deref()?).ok()
+        };
+        let saved = if file.is_some() { [0, 50, 100, 200].into_iter().find_map(read) } else { None };
+        let saved = saved.unwrap_or_default();
+        Shared { now: saved.clone(), saved, file }
+    }
+
+    #[cfg(test)]
+    pub fn made_up(now: Settings) -> Shared {
+        Shared { saved: now.clone(), now, file: None }
+    }
+
+    /// Uses `new` and saves it. False if that didn't work: then this window still keeps to it, the file stays as it
+    /// is, and the next time all of it is tried again.
+    pub fn keep(&mut self, new: Settings) -> bool {
+        self.now = new;
+        if !self.refresh() {
+            return false;
+        }
+        let done = self.file.as_deref().is_some_and(|f| self.now.save(f));
+        if done {
+            self.saved = self.now.clone();
+        }
+        done
+    }
+
+    /// Takes over what another window saved. False if the file can't be read now, which changes nothing.
+    pub fn refresh(&mut self) -> bool {
+        let read = self.file.as_deref().map(Settings::read);
+        match read {
+            Some(Ok(saved)) => {
+                self.now = self.now.clone().over(&self.saved, saved.clone());
+                self.saved = saved;
+                true
+            }
+            Some(Err(e)) => {
+                note(Problem::SettingsSave, &e);
+                false
+            }
+            None => false,
+        }
+    }
+}
+
 impl Settings {
-    pub fn load() -> Settings {
-        Settings::parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    /// Without a file, everything is as at the start. Any other error is one: the file is there and says something.
+    fn read(path: &Path) -> std::io::Result<Settings> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Self::parse(&text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn remember_window(place: shoko_shell::Placement) {
         let Some(path) = file() else { return };
         let Ok(_held) = shoko_core::hold_folders(jobs::parent(&path), true) else { return };
-        let mut current = match std::fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+        let mut current = match Self::read(&path) {
+            Ok(current) => current,
             Err(e) => return note(Problem::SettingsSave, &e),
         };
         if current.window != Some(place) {
             current.window = Some(place);
-            current.save();
+            current.save(&path);
         }
     }
 
     /// False if it could not be saved.
-    pub fn save(&self) -> bool {
-        let Some(file) = file() else { return false };
-        let saved = shoko_core::hold_folders(jobs::parent(&file), true).and_then(|_held| {
+    fn save(&self, file: &Path) -> bool {
+        let saved = shoko_core::hold_folders(jobs::parent(file), true).and_then(|_held| {
             use std::io::Write;
             match file.symlink_metadata() {
                 Ok(m) if m.is_file() && !shoko_core::is_link(&m) => {}
@@ -97,7 +168,7 @@ impl Settings {
                 out.write_all(self.text().as_bytes())?;
                 out.sync_all()?;
             }
-            std::fs::rename(temp, &file)
+            std::fs::rename(&temp, file).inspect_err(|_| drop(std::fs::remove_file(&temp)))
         });
         saved.inspect_err(|e| note(Problem::SettingsSave, e)).is_ok()
     }
@@ -422,6 +493,44 @@ mod tests {
         let later = Settings::parse("window=-1280 10 1000 600 1 1");
         let old = Settings::default();
         assert_eq!(old.clone().over(&old, later.clone()), later);
+    }
+
+    /// A settings file for one test.
+    fn made_up(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("shoko-{name}-{}-{}", std::process::id(), crate::app::stamp()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("settings.txt");
+        assert!(Settings { theme: Some(2), bin: true, level: 2, ..Default::default() }.save(&file));
+        file
+    }
+
+    #[test]
+    fn a_held_file_costs_no_settings() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = made_up("held");
+        let before = std::fs::read(&file).unwrap();
+        let mut here = Shared::at(Some(file.clone()));
+        let held = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+        assert!(!here.keep(Settings { reveal: true, ..here.clone() }), "said to the person");
+        assert!(here.reveal && here.bin && here.theme == Some(2), "this window goes on as it was");
+        assert!(!here.refresh());
+        drop(held);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        // The next change takes the first one along.
+        assert!(here.keep(Settings { checked: 5, ..here.clone() }));
+        let all = Settings { theme: Some(2), bin: true, level: 2, reveal: true, checked: 5, ..Default::default() };
+        assert_eq!(Settings::read(&file).unwrap(), all);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_window_hears_what_another_one_changed() {
+        let file = made_up("windows");
+        let (mut a, mut b) = (Shared::at(Some(file.clone())), Shared::at(Some(file.clone())));
+        assert!(a.keep(Settings { bin: false, recent: false, ..a.clone() }));
+        assert!(b.bin && b.refresh());
+        assert!(!b.bin && !b.recent && b.level == 2);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]

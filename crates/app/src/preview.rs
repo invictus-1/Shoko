@@ -102,7 +102,11 @@ impl Preview {
                 Ok(Look::Picture(image, full)) => {
                     State::Picture(ui.ctx().load_texture("preview", image, egui::TextureOptions::LINEAR), full)
                 }
-                Ok(Look::Text { text, cut }) => State::Text { text, cut },
+                Ok(Look::Text { text, cut }) => {
+                    // The file's name says nothing about what is in it.
+                    letters(ui.ctx(), std::iter::once(text.as_str()));
+                    State::Text { text, cut }
+                }
                 Ok(Look::Nothing(why)) => State::Nothing(why),
                 Err(Error::Password { wrong }) => return Some(Wish::Unlock { wrong }),
                 Err(e) => {
