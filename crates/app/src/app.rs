@@ -941,6 +941,7 @@ impl App {
             Act::NewArchive => self.dialog = Some(Dialog::create(&self.settings, vec![])),
             Act::Explorer => jobs::open(&archive),
             Act::Home => {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Title("Shoko".into()));
                 self.browser = None;
                 self.recent = read_recent();
             }

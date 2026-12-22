@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use shoko_core::*;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
@@ -30,14 +31,24 @@ Options:
   --password                      ask for a password (or read it from a pipe)
   --big                           allow archives that unpack to far more than their size
   --split MB                      cut a new archive into parts
-  --quiet                         no progress line";
+  --quiet                         no progress line
+
+A file whose name begins with -- needs its folder in front: .\\--name";
+
+/// `println!` and its relatives end the program with an error when nobody reads on, as in `shoko list big.zip | head`.
+macro_rules! say {
+    ($($text:tt)*) => {{ let _ = writeln!(std::io::stdout(), $($text)*); }};
+}
+macro_rules! tell {
+    ($($text:tt)*) => {{ let _ = write!(std::io::stderr(), $($text)*); }};
+}
 
 fn main() -> ExitCode {
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(message) => {
-            eprintln!("{message}");
+            tell!("{message}\n");
             ExitCode::from(2)
         }
     }
@@ -56,14 +67,14 @@ fn run() -> std::result::Result<bool, String> {
             Some("--to") => to = value()?.into(),
             Some("--direct") => options.destination = Destination::Direct,
             Some("--password") => {
-                eprint!("Password: ");
+                tell!("Password: ");
                 let mut line = String::new();
                 #[cfg(windows)]
                 let read = shoko_shell::unseen(|| std::io::stdin().read_line(&mut line));
                 #[cfg(not(windows))]
                 let read = std::io::stdin().read_line(&mut line);
                 read.map_err(|e| e.to_string())?;
-                eprintln!();
+                tell!("\n");
                 let password = Password::new(line.trim_end_matches(['\r', '\n']));
                 if password.is_none() {
                     return Err("no password given".into());
@@ -116,22 +127,22 @@ fn run() -> std::result::Result<bool, String> {
     #[cfg(not(windows))]
     let left = tidy_up();
     for l in left {
-        eprintln!("{} Some of its work is still here: {}", l.what(), l.folder.display());
+        tell!("{} Some of its work is still here: {}\n", l.what(), l.folder.display());
     }
-    let say = |e: Error| match e {
+    let why = |e: Error| match e {
         Error::Bomb(_) => format!("{e}. Add --big if you know where it comes from"),
         e => e.to_string(),
     };
     match command.as_str() {
         "list" => {
-            let listing = list(first, &options, &control).map_err(say)?;
+            let listing = list(first, &options, &control).map_err(why)?;
             let mut text = String::new();
             for e in &listing.entries {
                 let size = if e.is_dir { String::new() } else { e.size.to_string() };
                 let name: String = e.name.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect();
                 text += &format!("{size:>14}  {name}\n");
             }
-            println!("{text}{} entries", listing.entries.len());
+            say!("{text}{} entries", listing.entries.len());
             Ok(true)
         }
         "test" | "extract" => {
@@ -139,8 +150,8 @@ fn run() -> std::result::Result<bool, String> {
                 "test" => test(first, &options, &control),
                 _ => extract(first, &to, &options, &control),
             });
-            let report = report.map_err(say)?;
-            report.notes.iter().take(50).for_each(|n| println!("note: {n}"));
+            let report = report.map_err(why)?;
+            report.notes.iter().take(50).for_each(|n| say!("note: {n}"));
             let verb = match command.as_str() {
                 "test" => "checked".into(),
                 _ => format!("unpacked to {}", report.output.display()),
@@ -161,8 +172,8 @@ fn run() -> std::result::Result<bool, String> {
                 }
                 _ => return Err(USAGE.into()),
             }
-            let report = watch(&control, quiet, || edit(first, &change, &options, &control)).map_err(say)?;
-            println!("changed {}", report.output.display());
+            let report = watch(&control, quiet, || edit(first, &change, &options, &control)).map_err(why)?;
+            say!("changed {}", report.output.display());
             Ok(problems(&report.problems))
         }
         "convert" if let [output] = rest => {
@@ -174,8 +185,8 @@ fn run() -> std::result::Result<bool, String> {
                 _ => return Err(USAGE.into()),
             };
             let report = watch(&control, quiet, || convert(first, output, make, create, &options, &control));
-            let report = report.map_err(say)?;
-            report.notes.iter().take(50).for_each(|n| println!("note: {n}"));
+            let report = report.map_err(why)?;
+            report.notes.iter().take(50).for_each(|n| say!("note: {n}"));
             summary(&format!("created {}", report.output.display()), report.files, report.bytes_in, started);
             Ok(problems(&report.problems))
         }
@@ -185,10 +196,10 @@ fn run() -> std::result::Result<bool, String> {
                 "7z" => create_7z,
                 _ => create_fast,
             };
-            let report = watch(&control, quiet, || make(first, rest, &create, &control)).map_err(say)?;
+            let report = watch(&control, quiet, || make(first, rest, &create, &control)).map_err(why)?;
             summary(&format!("created {}", report.output.display()), report.files, report.bytes_in, started);
             let percent = report.bytes_out as f64 * 100.0 / report.bytes_in.max(1) as f64;
-            println!("{} bytes, {percent:.1}% of original", report.bytes_out);
+            say!("{} bytes, {percent:.1}% of original", report.bytes_out);
             Ok(problems(&report.problems))
         }
         _ => Err(USAGE.into()),
@@ -197,13 +208,13 @@ fn run() -> std::result::Result<bool, String> {
 
 fn summary(what: &str, files: u64, bytes: u64, started: Instant) {
     let secs = started.elapsed().as_secs_f64();
-    println!("{what}: {files} files, {bytes} bytes in {secs:.2}s ({:.0} MB/s)", bytes as f64 / 1e6 / secs);
+    say!("{what}: {files} files, {bytes} bytes in {secs:.2}s ({:.0} MB/s)", bytes as f64 / 1e6 / secs);
 }
 
 fn problems(list: &[String]) -> bool {
-    list.iter().take(50).for_each(|p| eprintln!("problem: {p}"));
+    list.iter().take(50).for_each(|p| tell!("problem: {p}\n"));
     if list.len() > 50 {
-        eprintln!("...and {} more problems", list.len() - 50);
+        tell!("...and {} more problems\n", list.len() - 50);
     }
     list.is_empty()
 }
@@ -222,11 +233,11 @@ fn watch<T: Send>(control: &Control, quiet: bool, job: impl FnOnce() -> T + Send
             if !quiet && !worker.is_finished() {
                 let mb = |n: &std::sync::atomic::AtomicU64| n.load(Relaxed) / 1_000_000;
                 let files = control.files_done.load(Relaxed);
-                eprint!("\r{:>7} of {} MB, {files} files   ", mb(&control.bytes_done), mb(&control.bytes_total));
+                tell!("\r{:>7} of {} MB, {files} files   ", mb(&control.bytes_done), mb(&control.bytes_total));
             }
         }
         if !quiet {
-            eprint!("\r{:60}\r", "");
+            tell!("\r{:60}\r", "");
         }
         worker.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
     })

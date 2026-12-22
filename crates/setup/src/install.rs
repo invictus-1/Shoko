@@ -124,7 +124,13 @@ pub fn installed(places: &Places) -> Option<Installed> {
     let key = places.uninstall_key();
     let dir = PathBuf::from(win::reg_get(&key, "InstallLocation")?);
     let version = win::reg_get(&key, "DisplayVersion").unwrap_or_default();
-    (dir.is_absolute() && dir.join(EXE).is_file()).then_some(Installed { dir, version })
+    let there = dir.join(EXE).is_file() || (missing(&dir.join(EXE)) && dir.join(UNINSTALLER).is_file());
+    (dir.is_absolute() && there).then_some(Installed { dir, version })
+}
+
+/// An antivirus can take Shoko.exe away and leave the rest. That must not be in the way of repairing or removing it.
+fn missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 #[derive(Default)]
@@ -133,6 +139,8 @@ pub struct Progress {
     /// Each step with where it begins.
     pub steps: Vec<(f32, &'static str)>,
     pub result: Option<Result<(), String>>,
+    /// The folder of an older copy that is still open and had to stay.
+    pub stays: Option<PathBuf>,
 }
 pub type Shared = Arc<Mutex<Progress>>;
 
@@ -153,7 +161,10 @@ pub fn payload() -> Result<Vec<u8>, String> {
 
 pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), String> {
     step(job, 0.02, "Unpacking");
-    let bytes = payload()?;
+    put(places, options, job, &payload()?)
+}
+
+fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<(), String> {
     step(job, 0.3, "Copying files");
     let (dir, exe) = (&places.dir, places.exe());
     if !dir.is_absolute() {
@@ -176,11 +187,15 @@ pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), St
         // Our own folder, checked: what an earlier update set aside or a crash left half-written can go.
         sweep_stages(dir);
     }
-    let new = write_stage(dir, EXE, &bytes).map_err(cant)?;
+    let new = write_stage(dir, EXE, bytes).map_err(cant)?;
     put_in_place(&new, &exe).map_err(|e| e.map_or_else(|| "Shoko is busy. Close it, then try again.".into(), cant))?;
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
         // The old place may be a link too, so the same care as when uninstalling.
-        let _ = remove_files(&old.dir, shoko_shell::raised());
+        if remove_files(&old.dir, shoko_shell::raised()).is_err()
+            && let Ok(mut job) = job.lock()
+        {
+            job.stays = Some(old.dir);
+        }
     }
     for (name, text) in NOTICES {
         replace(dir, name, text.as_bytes()).map_err(cant)?;
@@ -351,7 +366,7 @@ fn sweep_stages(dir: &Path) {
     }
 }
 
-/// Shoko's two programs are there and are programs. The notices (licence and terms) are no evidence: their text
+/// Shoko's two programs are there and are programs, or only the uninstaller is (see `missing`). The notices (licence and terms) are no evidence: their text
 /// changes between versions and older versions had fewer, so where one is present it only has to be a plain file.
 /// The registration is checked as well wherever this decides anything.
 fn installation(dir: &Path) -> bool {
@@ -363,7 +378,7 @@ fn installation(dir: &Path) -> bool {
             && fs::File::open(&path).and_then(|mut f| io::Read::read_exact(&mut f, &mut start)).is_ok()
             && start == *b"MZ"
     };
-    program(EXE)
+    (program(EXE) || missing(&dir.join(EXE)))
         && program(UNINSTALLER)
         && NOTICES.iter().all(|(name, _)| match fs::symlink_metadata(dir.join(name)) {
             Ok(m) => m.is_file() && !shoko_shell::is_link(&m),
@@ -392,6 +407,77 @@ fn names_alone_are_not_an_installation() {
     fs::create_dir(root.join("License.txt")).unwrap();
     assert!(!installation(&root), "a folder where a notice should be");
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// Folders and a part of the registry of its own for one test, like the self-test. Gone afterwards.
+#[cfg(test)]
+struct Trial(PathBuf, Places);
+
+#[cfg(test)]
+impl Trial {
+    fn new(name: &str) -> Trial {
+        let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("shoko-{name}-{id}"));
+        let mut places = Places::test(&root);
+        places.root = format!(r"Software\Shoko-selftest-{id}\");
+        Trial(root, places)
+    }
+
+    fn install(&self) -> Result<Option<PathBuf>, String> {
+        let (options, job) = (Options::current(&self.1), Shared::default());
+        put(&self.1, options, &job, b"MZ made up")?;
+        let stays = job.lock().unwrap().stays.take();
+        Ok(stays)
+    }
+
+    fn registered(&self) -> bool {
+        win::reg_get(&self.1.uninstall_key(), "DisplayName").is_some()
+            || win::reg_get(&self.1.menus()[0].0, "MUIVerb").is_some()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Trial {
+    fn drop(&mut self) {
+        win::reg_delete(self.1.root.trim_end_matches('\\'));
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_missing_program_can_be_repaired_and_removed() {
+    let trial = Trial::new("missing");
+    let exe = trial.1.exe();
+    assert_eq!(trial.install(), Ok(None));
+    fs::remove_file(&exe).unwrap();
+    assert_eq!(trial.install(), Ok(None));
+    assert_eq!(fs::read(&exe).unwrap(), b"MZ made up");
+    // Something else under that name isn't a missing one.
+    fs::write(&exe, "theirs").unwrap();
+    assert!(trial.install().is_err() && uninstall(&trial.1, &Default::default()).is_err());
+    assert_eq!(fs::read(&exe).unwrap(), b"theirs");
+    fs::remove_file(&exe).unwrap();
+    assert!(trial.registered());
+    uninstall(&trial.1, &Default::default()).unwrap();
+    assert!(!trial.registered() && !trial.1.dir.exists());
+    assert!(uninstall(&trial.1, &Default::default()).is_err(), "nothing is registered any more");
+}
+
+#[test]
+fn an_old_folder_that_has_to_stay_is_told() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut trial = Trial::new("moved");
+    trial.install().unwrap();
+    let old = trial.1.dir.clone();
+    // Like a program that runs: it can't be deleted.
+    let open = fs::File::options().read(true).share_mode(1).open(trial.1.exe()).unwrap();
+    trial.1.dir = trial.0.join("Other").join("Shoko");
+    assert_eq!(trial.install(), Ok(Some(old.clone())));
+    drop(open);
+    assert!(old.join(EXE).exists() && trial.1.exe().exists());
+    trial.1.dir = trial.0.join("Third").join("Shoko");
+    assert_eq!(trial.install(), Ok(None));
+    assert!(!trial.0.join("Other").join("Shoko").exists());
 }
 
 #[test]

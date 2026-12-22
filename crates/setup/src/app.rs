@@ -54,6 +54,8 @@ pub struct Setup {
     /// 1 while the options are open and the chest makes room.
     tucked: f32,
     cornered: bool,
+    /// The folder of an older copy that had to stay.
+    stays: Option<PathBuf>,
     test: Option<Test>,
 }
 
@@ -81,6 +83,7 @@ impl Setup {
             shown: 0.0,
             tucked: 0.0,
             cornered: false,
+            stays: None,
             test: test.map(|dir| Test {
                 dir,
                 step: 0,
@@ -147,7 +150,7 @@ impl Setup {
         }
         if result.is_some() && self.shown > 0.995 {
             self.shown = 1.0;
-            self.job = None;
+            self.stays = self.job.take().and_then(|j| j.lock().ok()?.stays.take());
             self.go(Screen::Done);
         }
     }
@@ -371,6 +374,12 @@ impl Setup {
             _ => "Open it and drop some files on the window.",
         };
         self.words(ui.painter(), full, age - 0.2, "Shoko is ready", about);
+        if let Some(old) = &self.stays {
+            let text =
+                format!("The old one was still open, so it stays in {}. You can delete that folder.", old.display());
+            let color = alpha(theme().muted, ease_out((age - 0.4) / 0.5));
+            centered(ui.painter(), pos2(full.center().x, 356.0), &text, font(13.0), color, 640.0);
+        }
         let button = |i: f32, w: f32| Rect::from_center_size(pos2(full.center().x + i, 406.0), vec2(w, 44.0));
         if button_at(ui, button(-190.0, 120.0), "Close", Kind::Plain, true, buttons) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
