@@ -86,12 +86,12 @@ impl Change {
 }
 
 /// Deleted with everything in it when the work ends, however it ends.
-struct Workplace(PathBuf, #[allow(dead_code)] Unfinished);
+struct Workplace(PathBuf, Unfinished);
 
 impl Workplace {
-    fn new(dir: &Path, what: &str) -> Result<Workplace> {
+    fn new(dir: &Path, what: &str, archive: &Path) -> Result<Workplace> {
         let path = make_dir(dir, &crate::tidy::work_name(what)?)?;
-        let note = Unfinished::new(&path);
+        let note = Unfinished::new(&path, Some(archive));
         Ok(Workplace(path, note))
     }
 }
@@ -133,22 +133,25 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
     let _turn = turn(&real, control)?;
     let before = stamp(&real)?;
     let dir = real.parent().ok_or_else(|| Error::Unsupported("invalid archive name".into()))?;
-    let work = Workplace::new(dir, "changing")?;
+    let work = Workplace::new(dir, "changing", &real)?;
     let output = work.0.join(real.file_name().unwrap_or_default());
     let mut change = change.clone();
     if let Some(name) = &change.new_folder {
-        let empty = make_dir(&work.0, "new")?.join(name);
+        let new = make_dir(&work.0, "new")?;
+        work.1.made(&new);
+        let empty = new.join(name);
         fs::create_dir(&empty).map_err(|e| Error::io(&empty, e))?;
+        work.1.made(&empty);
         change.add.push(empty);
     }
     let change = &change;
     let create = CreateOptions { folder, ..Default::default() };
     let report = match format {
-        Format::Zip => edit_zip(&real, &output, &work.0, change, create, options, control)?,
-        Format::SevenZ => repack(&real, &output, &work.0, change, create, options, control, create_7z)?,
+        Format::Zip => edit_zip(&real, &output, &work, change, create, options, control)?,
+        Format::SevenZ => repack(&real, &output, &work, change, create, options, control, create_7z)?,
         // Other programs' tar files carry owners and permissions that repacking would lose.
         Format::Tar(c) if tarball::open_index(&real, c, &options.limits).is_some() => {
-            repack(&real, &output, &work.0, change, create, options, control, create_fast)?
+            repack(&real, &output, &work, change, create, options, control, create_fast)?
         }
         other => return Err(Error::Unsupported(format!("changing this kind of {other} file"))),
     };
@@ -157,6 +160,7 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         platform::write_web_mark(&output, &mark).map_err(|e| Error::io(archive, e))?;
     }
     flush(&output)?;
+    work.1.finished(&output);
     let mut tries = platform::PATIENCE;
     loop {
         control.check()?;
@@ -184,7 +188,7 @@ fn nothing_left() -> Error {
 fn repack(
     archive: &Path,
     output: &Path,
-    work: &Path,
+    work: &Workplace,
     change: &Change,
     create: CreateOptions,
     options: &ExtractOptions,
@@ -199,7 +203,7 @@ fn repack(
     if let Some((_, dates)) = &mut create.base {
         *dates = dates.drain().map(|(name, date)| (change.renamed(&name).unwrap_or(name), date)).collect();
     }
-    let base = create.base.as_ref().map_or(work, |b| b.0.as_path());
+    let base = create.base.as_ref().map_or(work.0.as_path(), |b| b.0.as_path());
     if let Some((from, to)) = &change.rename {
         let place = |p: &str| base.join(p.split('/').collect::<PathBuf>());
         // Only the case may change in a name that is there. Linux would take "A" beside "a".
@@ -212,6 +216,7 @@ fn repack(
         }
         let moved = platform::rename(&place(from), &place(to), true, &mut { platform::PATIENCE });
         moved.map_err(|e| Error::io(&place(from), e))?;
+        work.1.renamed(&place(from), &place(to));
     }
     for name in &change.remove {
         let Ok(name) = sanitize(name) else { continue };
@@ -281,7 +286,7 @@ struct Unpacked {
 /// Unpacks everything to be packed again, with the same password.
 fn unpack_for(
     archive: &Path,
-    work: &Path,
+    work: &Workplace,
     mut create: CreateOptions,
     options: &ExtractOptions,
     control: &Control,
@@ -293,10 +298,11 @@ fn unpack_for(
     if entries.iter().any(|e| e.encrypted) || list(archive, &open, control).is_err_and(locked) {
         create.password = Some(options.password.clone().ok_or(Error::Password { wrong: false })?);
     }
-    let base = make_dir(work, "contents")?;
+    let base = make_dir(&work.0, "contents")?;
+    work.1.made(&base);
     let _held = platform::hold_folders(&base, false).map_err(|e| Error::io(&base, e))?;
     let everything = ExtractOptions { selection: None, ..options.clone() };
-    let (report, made) = unpack(archive, Format::detect(archive)?, Some(&base), true, &everything, control)?;
+    let (report, made) = unpack(archive, Format::detect(archive)?, Some(&base), Some(&work.1), &everything, control)?;
     if let Some(why) = report.problems.first() {
         return Err(would_lose(why));
     }
@@ -320,8 +326,8 @@ pub fn convert(
 ) -> Result<CreateReport> {
     let archive = &Format::first_part(archive);
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let work = Workplace::new(dir, "converting")?;
-    let Unpacked { create, notes, all } = unpack_for(archive, &work.0, create, options, control)?;
+    let work = Workplace::new(dir, "converting", archive)?;
+    let Unpacked { create, notes, all } = unpack_for(archive, &work, create, options, control)?;
     let made = make(&work.0.join(output.file_name().unwrap_or_default()), &[], &create, control)?;
     complete(&made.output, &all, &[], &create, options, control)?;
     // One file, or all the parts of it.
@@ -338,6 +344,7 @@ pub fn convert(
             platform::write_web_mark(part, mark).map_err(|e| Error::io(output, e))?;
         }
         flush(part)?;
+        work.1.finished(part);
     }
     for (done, part) in parts.iter().enumerate() {
         if let Err(e) = platform::rename(part, &place(part), false, &mut { platform::PATIENCE }) {
@@ -352,7 +359,7 @@ pub fn convert(
 fn edit_zip(
     archive: &Path,
     output: &Path,
-    work: &Path,
+    work: &Workplace,
     change: &Change,
     mut create: CreateOptions,
     options: &ExtractOptions,
@@ -369,8 +376,9 @@ fn edit_zip(
             old.try_password(Some(password), |_| true)?;
             create.password = Some(password.clone());
         }
-        let path = work.join("added.zip");
+        let path = work.0.join("added.zip");
         report = create_zip(&path, &change.add, &create, control)?;
+        work.1.finished(&path);
         new = Some(Zip::open(&path, options.encoding, &options.limits)?);
     }
     let clean = |name: &str| sanitize(name).map(|p| p.components().join("/")).ok();

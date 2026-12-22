@@ -1261,3 +1261,78 @@ fn a_moment_of_somebody_else_does_not_undo_the_work() {
         assert_eq!(list(&archive, &direct(), &Control::default()).unwrap().entries.len(), 2, "{name}");
     }
 }
+
+/// Another program has one of the files open while Shoko cleans up. The next start does the rest.
+#[cfg(windows)]
+#[test]
+fn work_that_could_not_be_removed_goes_at_the_next_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Temp::new();
+    fs::write(t.join("a.txt"), "secret").unwrap();
+    fs::write(t.join("big.bin"), noise(8 << 20, 3)).unwrap();
+    let archive = t.join("a.7z");
+    let quick = CreateOptions { lzma_level: 1, password: Password::new("pw"), ..Default::default() };
+    create_7z(&archive, &[t.join("a.txt"), t.join("big.bin")], &quick, &Control::default()).unwrap();
+    let work = || {
+        let mut dirs = fs::read_dir(&t.0).unwrap().flatten().map(|d| d.path());
+        dirs.find(|d| d.file_name().unwrap().to_string_lossy().starts_with(".shoko-"))
+    };
+    let control = Control::default();
+    let (result, open) = std::thread::scope(|s| {
+        let look = s.spawn(|| {
+            let since = std::time::Instant::now();
+            while since.elapsed().as_secs() < 20 {
+                let file = work().map(|w| w.join("contents").join("a.txt"));
+                let open = |f| fs::File::options().read(true).share_mode(3).open(f).ok();
+                if let Some(file) = file.and_then(open) {
+                    control.cancel();
+                    return Some(file);
+                }
+                std::thread::yield_now();
+            }
+            None
+        });
+        let change = Change { new_folder: Some("new".into()), ..Default::default() };
+        let options = ExtractOptions { password: Password::new("pw"), ..direct() };
+        (edit(&archive, &change, &options, &control), look.join().unwrap())
+    });
+    assert!(open.is_some() && matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(work().is_some_and(|w| w.join("contents").join("a.txt").exists()));
+    drop(open);
+    shoko_core::tidy_up();
+    assert_eq!(work(), None);
+}
+
+/// Everything is unpacked, but something keeps it from getting its name.
+#[cfg(windows)]
+#[test]
+fn files_that_cannot_move_are_not_lost_without_a_word() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Temp::new();
+    zip_with(&t.join("a.zip"), &[(b"a.txt", b"a"), (b"b.txt", b"b")]);
+    let work = || {
+        let mut dirs = fs::read_dir(t.join("o")).into_iter().flatten().flatten().map(|d| d.path());
+        dirs.find(|d| d.file_name().unwrap().to_string_lossy().starts_with(".shoko-unpacking-"))
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut open = None;
+            while !done.load(Relaxed) {
+                let file = |w: PathBuf| fs::File::options().read(true).share_mode(3).open(w.join("a.txt")).ok();
+                open = open.or_else(|| work().and_then(file));
+                std::thread::yield_now();
+            }
+            assert!(open.is_some());
+        });
+        let result = x(&t.join("a.zip"), &t.join("o"), &ExtractOptions::default());
+        done.store(true, Relaxed);
+        result
+    });
+    let (why, work) = (result.unwrap_err().to_string(), work().unwrap());
+    assert!(why.contains(work.file_name().unwrap().to_str().unwrap()), "{why}");
+    assert_eq!(fs::read(work.join("b.txt")).unwrap(), b"b");
+    // It has been told, and it's nobody's work any more.
+    assert!(!tidy_up().iter().any(|l| l.folder.starts_with(&t.0)));
+    assert!(work.join("b.txt").exists());
+}

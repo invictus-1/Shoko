@@ -5,6 +5,7 @@
 
 use crate::platform::write_web_mark;
 use crate::sanitize::{PathProblem, SafePath, sanitize};
+use crate::tidy::Unfinished;
 use crate::{Control, Error, ExtractOptions, Limits, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -108,8 +109,8 @@ pub(crate) struct Output<'a> {
     /// Where each file went, for formats that store equal files only once.
     places: Mutex<Option<HashMap<String, PathBuf>>>,
     made: Mutex<Made>,
-    /// Whether to remember everything that is made.
-    keep_list: bool,
+    /// Whether to remember everything that is made, and where to write that down for the next start.
+    note: Option<&'a Unfinished>,
     problems: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
 }
@@ -150,15 +151,15 @@ impl<'a> Output<'a> {
             claimed: Mutex::default(),
             places: Mutex::default(),
             made: Mutex::default(),
-            keep_list: false,
+            note: None,
             problems: Mutex::default(),
             notes: Mutex::default(),
         })
     }
 
-    /// Remembers everything that is made, for `into_report`.
-    pub fn keep_list(&mut self) {
-        self.keep_list = true;
+    /// Remembers everything that is made, for `into_report` and in this note.
+    pub fn keep_list(&mut self, note: &'a Unfinished) {
+        self.note = Some(note);
     }
 
     /// Keeps up to `most` bytes of what is selected, then stops the job.
@@ -258,6 +259,9 @@ impl<'a> Output<'a> {
             }
             match fs::create_dir(&at) {
                 Ok(()) => {
+                    if let Some(note) = self.note {
+                        note.made(&at);
+                    }
                     self.remember_copy(&at, None);
                     // One entry can ask for two hundred of them, and each takes about 1 KB on the disk.
                     self.limits.check_entries(self.folders.fetch_add(1, Relaxed) + 1)?;
@@ -314,7 +318,12 @@ impl<'a> Output<'a> {
         let out = loop {
             let target = self.claim(&dir, name);
             match create_new(&target) {
-                Ok(file) => break wrap(Some(file), target),
+                Ok(file) => {
+                    if let Some(note) = self.note {
+                        note.made(&target);
+                    }
+                    break wrap(Some(file), target);
+                }
                 // A folder has the name, or a file has it as its short one.
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(Error::io(&target, e)),
@@ -364,6 +373,9 @@ impl<'a> Output<'a> {
     /// Counts real output against the zip-bomb limits.
     fn count(&self, n: usize) -> Result<()> {
         self.control.check()?;
+        if let Some(note) = self.note {
+            note.alive();
+        }
         self.control.bytes_done.fetch_add(n as u64, Relaxed);
         let total = self.produced.fetch_add(n as u64, Relaxed) + n as u64;
         self.check_total(total + self.skipped.load(Relaxed))
@@ -384,7 +396,7 @@ impl<'a> Output<'a> {
     }
 
     fn remember_copy(&self, path: &Path, size: Option<u64>) {
-        if self.keep_list
+        if self.note.is_some()
             && let Some(root) = &self.root
         {
             lock(&self.made).all.insert(inside(root, path), size);
@@ -469,6 +481,9 @@ impl OutFile<'_> {
                 let _ = file.set_modified(t);
             }
             drop(file);
+            if let Some(note) = self.out.note {
+                note.finished(&self.path);
+            }
             self.out.remember_copy(&self.path, Some(self.written));
         }
         self.done = true;

@@ -44,4 +44,4 @@ pub use output::{Conflict, Report, Selection};
 pub use platform::{HeldDirectory, hold_folders, is_link};
 pub use secret::Password;
 pub use sevenz::set_free_memory;
-pub use tidy::tidy_up;
+pub use tidy::{Left, tidy_up};

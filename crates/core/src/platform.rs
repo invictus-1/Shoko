@@ -58,6 +58,17 @@ pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
     Ok(HeldDirectory { _handle: file })
 }
 
+/// The same for a file: nobody can delete or replace it meanwhile. Never follows a link.
+pub(crate) fn hold_file(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3),
+        0x0020_0000,
+    );
+    options.read(true).open(path)
+}
+
 #[cfg(not(windows))]
 pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
     let meta = dir.symlink_metadata()?;

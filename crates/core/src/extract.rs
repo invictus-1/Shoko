@@ -129,7 +129,7 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
 /// Reads and verifies everything without writing anything.
 pub fn test(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
     let archive = &Format::first_part(archive);
-    unpack(archive, Format::detect(archive)?, None, false, options, control).map(|(report, _)| report)
+    unpack(archive, Format::detect(archive)?, None, None, options, control).map(|(report, _)| report)
 }
 
 pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
@@ -140,8 +140,8 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     // Unpack into a private folder first, then look at what came out. This works for every
     // format without reading the archive twice, and a job that stops leaves nothing behind.
     let work = make_dir(into, &crate::tidy::work_name("unpacking")?)?;
-    let _note = Unfinished::new(&work);
-    match unpack(archive, format, Some(&work), false, options, control) {
+    let note = Unfinished::new(&work, Some(archive));
+    match unpack(archive, format, Some(&work), None, options, control) {
         Ok((mut report, made)) => {
             let keep = (options.conflict != Conflict::Rename).then(|| own_files(archive));
             let rule = Rule {
@@ -156,10 +156,20 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
             } else {
                 settle(&work, into, &Format::stem(archive), &rule, &mut report)
             };
-            if matches!(done, Err(Error::Cancelled)) {
-                let _ = fs::remove_dir_all(&work);
-            }
-            report.output = done?;
+            report.output = match done {
+                Ok(place) => place,
+                Err(Error::Cancelled) => {
+                    let _ = fs::remove_dir_all(&work);
+                    return Err(Error::Cancelled);
+                }
+                Err(e) => {
+                    // Everything came out right, so this is the person's now.
+                    if work.exists() {
+                        note.give_up();
+                    }
+                    return Err(still_in(&work, e));
+                }
+            };
             Ok(report)
         }
         Err(e) => {
@@ -169,25 +179,37 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     }
 }
 
+/// Says where the files are that could not get to their place.
+fn still_in(work: &Path, e: Error) -> Error {
+    let work = std::path::absolute(work).unwrap_or_else(|_| work.to_owned());
+    let stay = |why: String| format!("the unpacked files are still in {}, because of this: {why}", work.display());
+    match e {
+        _ if !work.exists() => e,
+        Error::Io { context, source } => Error::Io { context: stay(context), source },
+        Error::Unsupported(why) => Error::Unsupported(stay(why)),
+        e => e,
+    }
+}
+
 /// The "downloaded" marker. One part that has it is enough.
 pub(crate) fn web_mark(archive: &Path) -> Option<Vec<u8>> {
     Format::all_parts(archive).iter().find_map(|p| platform::read_web_mark(p))
 }
 
-/// Into a folder that nobody else uses. With `keep_list`, it also returns everything that came out.
+/// Into a folder that nobody else uses. With `list`, it also returns everything that came out, and that note lists it.
 pub(crate) fn unpack(
     archive: &Path,
     format: Format,
     into: Option<&Path>,
-    keep_list: bool,
+    list: Option<&Unfinished>,
     options: &ExtractOptions,
     control: &Control,
 ) -> Result<(Report, Made)> {
     let _root = into.map(|d| platform::hold(d).map_err(|e| Error::io(d, e))).transpose()?;
     let mark = into.and_then(|_| web_mark(archive));
     let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
-    if keep_list {
-        out.keep_list();
+    if let Some(note) = list {
+        out.keep_list(note);
     }
     guard(|| read_into(&out, archive, format, options)).unwrap_or_else(|| Err(decoder_crashed()))?;
     Ok(out.into_report())

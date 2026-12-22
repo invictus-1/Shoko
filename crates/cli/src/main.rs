@@ -112,11 +112,12 @@ fn run() -> std::result::Result<bool, String> {
     #[cfg(windows)]
     shoko_core::set_free_memory(shoko_shell::free_memory());
     #[cfg(windows)]
-    if !shoko_shell::raised() {
-        tidy_up();
-    }
+    let left = if shoko_shell::raised() { Vec::new() } else { tidy_up() };
     #[cfg(not(windows))]
-    tidy_up();
+    let left = tidy_up();
+    for l in left {
+        eprintln!("{} Some of its work is still here: {}", l.what(), l.folder.display());
+    }
     let say = |e: Error| match e {
         Error::Bomb(_) => format!("{e}. Add --big if you know where it comes from"),
         e => e.to_string(),

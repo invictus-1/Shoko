@@ -293,6 +293,9 @@ pub struct App {
     /// Windows keeps the end of a drag to itself, so the window has to be told.
     let_go: bool,
     message: Option<(String, Instant)>,
+    /// Work of a Shoko that was stopped, and where more of it comes in.
+    left: Vec<shoko_core::Left>,
+    left_over: mpsc::Receiver<Vec<shoko_core::Left>>,
     /// Nothing was drawn yet.
     fresh: bool,
     #[cfg(debug_assertions)]
@@ -305,6 +308,7 @@ impl App {
         install(&cc.egui_ctx, settings.look(windows_dark));
         title_bar(&cc.egui_ctx, &settings);
         let main = matches!(start, Start::Home | Start::Settings | Start::Browse(_));
+        let left_over = mpsc::channel();
         let mut app = App {
             small,
             main_window: None,
@@ -326,6 +330,8 @@ impl App {
             earlier: None,
             let_go: false,
             message: None,
+            left: Vec::new(),
+            left_over: left_over.1,
             fresh: true,
             #[cfg(debug_assertions)]
             robot: Default::default(),
@@ -355,12 +361,16 @@ impl App {
                 }
             }
         }
+        let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
             if shoko_shell::raised() {
                 return;
             }
-            shoko_core::tidy_up();
+            let left = shoko_core::tidy_up();
             if !small {
+                if !left.is_empty() && left_over.0.send(left).is_ok() {
+                    ctx.request_repaint();
+                }
                 tidy();
             }
         });
@@ -1325,6 +1335,7 @@ impl eframe::App for App {
             }
         }
         self.drop_hint(ui);
+        self.left_card(ui);
         self.update_card(ui);
         self.preview_ui(ui, frame);
         self.dialog_ui(ui, frame);
@@ -1419,9 +1430,46 @@ impl App {
         }
     }
 
+    /// Says in the corner where work of a Shoko that was stopped still lies.
+    fn left_card(&mut self, ui: &Ui) {
+        self.left.extend(self.left_over.try_iter().flatten());
+        if self.small || self.page || self.preview.is_some() || self.dialog.is_some() || self.job.is_some() {
+            return;
+        }
+        let Some(left) = self.left.first() else { return };
+        let mut seen = false;
+        let area = egui::Area::new(egui::Id::unique("left")).order(egui::Order::Foreground);
+        area.anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -48.0)).show(ui.ctx(), |ui| {
+            let frame = egui::Frame::new().fill(theme().raised).corner_radius(12.0).inner_margin(18.0);
+            frame.stroke(egui::Stroke::new(1.0, theme().line)).show(ui, |ui| {
+                let text = |text: String, color| ui.painter().layout(text, font(13.0), color, 344.0);
+                let what = text(left.what(), theme().ink);
+                let place = format!("Some of its work is still here: {}", left.folder.display());
+                let place = text(place, theme().muted);
+                let (top, all) = (what.size().y + 8.0, what.size().y + place.size().y + 60.0);
+                let r = ui.allocate_exact_size(vec2(344.0, all), Sense::hover()).0;
+                ui.painter().galley(r.min, what, theme().ink);
+                ui.painter().galley(r.min + vec2(0.0, top), place, theme().muted);
+                let button = |x: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.bottom() - 36.0), vec2(w, 36.0));
+                if button_at(ui, button(0.0, 110.0), "Show folder", Kind::Plain, true, 1.0) {
+                    jobs::reveal(&left.folder);
+                    seen = true;
+                }
+                if button_at(ui, button(118.0, 226.0), "Leave it, don't tell me again", Kind::Quiet, true, 1.0) {
+                    left.forget();
+                    seen = true;
+                }
+            });
+        });
+        if seen {
+            self.left.remove(0);
+        }
+    }
+
     /// Offers a new version in the corner.
     fn update_card(&mut self, ui: &Ui) {
         if !self.updates.card
+            || !self.left.is_empty()
             || self.small
             || self.page
             || self.preview.is_some()

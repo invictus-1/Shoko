@@ -44,8 +44,9 @@ Opening an archive inside another one does too, until you leave it. Changing a l
 does the same beside the archive while it works. Quick look only uses memory. Copies are deleted when the change is
 done, when a drag is cancelled or its question isn't answered, or by Shoko the next time it starts after one day (opened
 files: one week). Uninstalling removes them too, except those another program still has open. After a crash or a power
-cut, Shoko removes its half-done work the next time it starts. Opened files are read-only copies, since
-changes to them would not reach the archive.
+cut, Shoko removes its half-done work the next time it starts, if the archive it comes from is still there unchanged.
+Anything it can't be sure about stays, and it tells you where. So do files it was unpacking for you. Opened files are
+read-only copies, since changes to them would not reach the archive.
 
 ## Updates
 
