@@ -24,7 +24,10 @@ impl Drop for Desk {
 impl Desk {
     /// Never touches the settings or the recent archives of whoever runs the test.
     fn new(small: bool) -> Desk {
-        let dir = std::env::temp_dir().join(format!("shoko-window-{}-{}", std::process::id(), stamp()));
+        // Two tests can read the same clock tick, so they are counted too.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("shoko-window-{}-{}-{n}", std::process::id(), stamp()));
         std::fs::create_dir(&dir).unwrap();
         let ctx = egui::Context::default();
         install(&ctx, 0);
