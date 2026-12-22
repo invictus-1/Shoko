@@ -54,7 +54,17 @@ fn run() -> eframe::Result {
     args = args.into_iter().map(|a| std::path::absolute(&a).unwrap_or(a)).collect();
     // Explorer starts one Shoko per selected file; only one of them gets to continue.
     if let Some(verb @ ("zip" | "7z" | "fast" | "add" | "extract-here" | "convert" | "test")) = verb.as_deref() {
-        args = spool::gather(verb, args);
+        let mut missing = Vec::new();
+        args = spool::gather(verb, args, &mut missing);
+        if !missing.is_empty() {
+            let left = missing.len().saturating_sub(20);
+            missing.truncate(20);
+            missing.extend((left > 0).then(|| format!("and {left} more")));
+            let why = "Another program kept some of the selected files' names from Shoko, maybe a virus scanner. These \
+                       are left out, so try them again:";
+            let text = format!("{why}\n\n{}", missing.join("\n"));
+            rfd::MessageDialog::new().set_title("Shoko").set_description(text).show();
+        }
         if args.is_empty() {
             return Ok(());
         }
