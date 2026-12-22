@@ -326,9 +326,9 @@ impl Browser {
         !self.on_disk && self.outer.is_none()
     }
 
-    /// The same folder read again keeps its order and search.
+    /// The same folder or archive read again keeps its order and search.
     pub fn look_like(&mut self, old: &Browser) {
-        if self.on_disk && old.on_disk && self.path == old.path {
+        if self.on_disk == old.on_disk && self.path == old.path {
             (self.sort, self.reverse, self.search) = (old.sort, old.reverse, old.search.clone());
             self.stale = true;
         }
@@ -354,7 +354,11 @@ impl Browser {
     pub fn back(&mut self, to: &str) {
         let Some(id) = (1..self.tree.nodes.len()).find(|&i| self.tree.path(i) == to) else { return };
         if !self.on_disk {
-            return self.go(id);
+            // From `look_like`: whoever deletes one of the results wants to go on with the others.
+            let search = std::mem::take(&mut self.search);
+            self.go(id);
+            self.search = search;
+            return;
         }
         self.rows = self.tree.rows(0, &self.search, self.sort, self.reverse);
         self.stale = false;
@@ -1336,6 +1340,14 @@ impl Browser {
         tops
     }
 
+    /// Whether the archive has something else with the same name right beside this. A file is handed over by its
+    /// name, so nobody could say which of them comes out.
+    pub fn twin(&self, id: usize) -> bool {
+        let node = &self.tree.nodes[id];
+        let beside = self.tree.nodes[node.parent].children.iter().filter(|&&i| i != id).map(|&i| &self.tree.nodes[i]);
+        !self.on_disk && beside.into_iter().any(|n| !n.blocked && n.name == node.name)
+    }
+
     /// Whether the archive has something else with the same name as one of `tops`. Both would come out.
     pub fn twice(&self, selection: &Selection) -> bool {
         let top = |id: &usize| self.tree.trail(*id).get(selection.skip).copied();
@@ -1646,6 +1658,37 @@ mod tests {
         h.key(Key::Escape);
         h.key(Key::ArrowDown);
         assert_eq!(h.selected(), [3]);
+    }
+
+    /// An archive that was changed is read again, and the next of the results is still there.
+    #[test]
+    fn a_changed_archive_keeps_its_order_and_search() {
+        let entry = |name: &str| EntryInfo {
+            name: name.into(),
+            size: 1,
+            packed: None,
+            modified: None,
+            is_dir: false,
+            encrypted: false,
+        };
+        let read = |names: &[&str]| {
+            let entries = names.iter().map(|n| entry(n)).collect();
+            let listing = Listing { format: Format::Zip, instant: true, editable: true, entries };
+            Browser::new(PathBuf::from("C:\\made up.zip"), listing, ExtractOptions::default())
+        };
+        let mut old = read(&["sub/1.tmp", "sub/2.tmp", "sub/b.txt"]);
+        old.go(1);
+        (old.search, old.sort, old.reverse) = (".tmp".into(), Sort::Modified, true);
+        for back in ["", "sub"] {
+            let mut new = read(&["sub/2.tmp", "sub/b.txt"]);
+            new.look_like(&old);
+            new.back(back);
+            assert_eq!((new.search.as_str(), new.sort, new.reverse), (".tmp", Sort::Modified, true), "{back}");
+            assert_eq!(new.folder, usize::from(!back.is_empty()));
+        }
+        let mut other = Browser::folder(PathBuf::from("C:\\other"), Tree::new(&[]));
+        other.look_like(&old);
+        assert!(other.search.is_empty());
     }
 
     #[test]
