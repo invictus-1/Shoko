@@ -717,7 +717,9 @@ fn many(
                 all.wrong_password |= wrong;
             }
             Err(e) if archives.len() == 1 => return failed(e, FAILED),
-            Err(Error::Cancelled) if all.worked == 0 && all.problems.is_empty() => return failed(Error::Cancelled, ""),
+            Err(Error::Cancelled) if all.worked == 0 && all.problems.is_empty() && all.locked.is_empty() => {
+                return failed(Error::Cancelled, "");
+            }
             Err(Error::Cancelled) => {
                 all.stopped = true;
                 all.seconds = started.elapsed().as_secs_f64();
@@ -874,7 +876,8 @@ mod tests {
         let one = work(&archives, vec![locked(), done(), Err(Error::Cancelled)]);
         assert!(one.locked.is_empty() && one.problems.len() == 2 && !one.cancelled);
         assert!(work(&archives, vec![Err(Error::Cancelled)]).cancelled);
-        assert!(work(&archives, vec![locked(), Err(Error::Cancelled)]).cancelled);
+        let one = work(&archives, vec![locked(), Err(Error::Cancelled)]);
+        assert_eq!((one.title.as_str(), one.problems.len(), one.cancelled), ("Cancelled", 1, false));
         // The second try at the locked ones can be stopped, too.
         let first = work(&archives, vec![done(), locked(), done()]);
         let both = work(&archives[1..2], vec![Err(Error::Cancelled)]).after(first);
