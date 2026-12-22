@@ -402,7 +402,11 @@ impl App {
         if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc)
             && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
         {
-            shoko_shell::at_sign_out(window.hwnd.get(), shoko_problems::finish);
+            // A small window has a place of its own that nobody wants back.
+            shoko_shell::at_sign_out(
+                window.hwnd.get(),
+                if main && !small { sign_out } else { |_| shoko_problems::finish() },
+            );
             if main && !small {
                 app.main_window = Some(window.hwnd.get());
                 if let Some(place) = app.settings.window {
@@ -2291,6 +2295,14 @@ fn remember(path: &Path) {
 /// A folder name nothing else has used.
 pub fn stamp() -> String {
     format!("{:x}", std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos()))
+}
+
+/// Windows signs out or shuts down with Shoko open: `on_exit` never comes then.
+fn sign_out(window: isize) {
+    if let Some(place) = shoko_shell::placement(window) {
+        Settings::remember_window(place);
+    }
+    shoko_problems::finish();
 }
 
 fn peek_dir() -> PathBuf {

@@ -257,9 +257,9 @@ fn normal_start(once: bool) {
     }
 }
 
-/// Calls `then` when Windows signs out or shuts down: it ends Shoko without the usual way out. Call it on
+/// Calls `then` with the window when Windows signs out or shuts down: it ends Shoko without the usual way out. Call it on
 /// the window's own thread.
-pub fn at_sign_out(window: isize, then: fn()) {
+pub fn at_sign_out(window: isize, then: fn(isize)) {
     // SAFETY: `heard` lives as long as the program, and gets `then` back as it was.
     let _ = unsafe { SetWindowSubclass(HWND(window as _), Some(heard), 1, then as usize) };
 }
@@ -268,7 +268,7 @@ extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM, _: us
     // SAFETY: `then` is the function `at_sign_out` was given. The rest goes on as it came.
     unsafe {
         if message == WM_ENDSESSION && w.0 != 0 {
-            std::mem::transmute::<usize, fn()>(then)();
+            std::mem::transmute::<usize, fn(isize)>(then)(window.0 as isize);
         }
         DefSubclassProc(window, message, w, l)
     }
