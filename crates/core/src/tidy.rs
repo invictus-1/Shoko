@@ -329,7 +329,7 @@ impl Record {
                 let _ = fs::remove_file(&path);
             }
         }
-        drop(held);
+        held.release();
         let _ = fs::remove_dir(folder);
     }
 
