@@ -1166,3 +1166,61 @@ fn a_file_that_vanishes_halfway_stops_the_change() {
         assert!(fs::read(&archive).unwrap() == before && !other.exists(), "{name}");
     }
 }
+
+/// A made-up disc with so many names for one file, and so many blocks that only lead to the next one.
+fn disc_with(names: u32, blocks: u32) -> Vec<u8> {
+    const SECTOR: usize = 2048;
+    let list = 3 + names.div_ceil(40);
+    let mut disc = vec![0u8; SECTOR * (303 + names.div_ceil(40) + 1 + blocks) as usize];
+    let mut put = |sector: u32, kind: u16, parts: &[(usize, &[u8])]| {
+        let d = &mut disc[sector as usize * SECTOR..][..SECTOR];
+        d[..2].copy_from_slice(&kind.to_le_bytes());
+        d[4] = d[0].wrapping_add(d[1]);
+        parts.iter().for_each(|(at, data)| d[*at..at + data.len()].copy_from_slice(data));
+    };
+    let two = |a: u32, b: u32| [a.to_le_bytes(), b.to_le_bytes()].concat();
+    put(256, 2, &[(16, &two(8 * 2048, 20))]);
+    put(20, 5, &[(188, &300u32.to_le_bytes())]);
+    put(21, 6, &[(212, &2048u32.to_le_bytes()), (248, &two(2048, 0)), (268, &[1]), (440, &[1, 6])]);
+    put(22, 8, &[]);
+    put(300, 256, &[(400, &two(2048, 1))]);
+    let size = names.div_ceil(40) * 2048;
+    put(301, 261, &[(27, &[4]), (56, &size.to_le_bytes()), (172, &[8]), (176, &two(size, 3))]);
+    put(302, 261, &[(27, &[5]), (172, &[8]), (176, &two(3 << 30 | 2048, list))]);
+    for n in 0..blocks {
+        let next = if n + 1 < blocks { two(3 << 30 | 2048, list + n + 1) } else { two(0, 0) };
+        put(300 + list + n, 258, &[(20, &[8]), (24, &next)]);
+    }
+    // Forty names in each sector, of 51 bytes, and the last one takes the rest.
+    for n in 0..names.next_multiple_of(40) {
+        let at = 303 * SECTOR + (n / 40) as usize * SECTOR + (n % 40) as usize * 48;
+        let rest = if n % 40 == 39 { 2048 - 39 * 48 - 38 - 8 } else { 0 };
+        let d = &mut disc[at..];
+        d[..2].copy_from_slice(&257u16.to_le_bytes());
+        d[4] = 2;
+        d[18] = if n < names { 0 } else { 4 };
+        d[19] = 8;
+        d[20..28].copy_from_slice(&two(2048, 2));
+        d[36..38].copy_from_slice(&(rest as u16).to_le_bytes());
+        d[38 + rest..46 + rest].copy_from_slice(format!("\x08{n:07}").as_bytes());
+    }
+    disc[0x8000..0x8006].copy_from_slice(b"\0BEA01");
+    disc
+}
+
+#[test]
+fn a_disc_that_only_leads_in_circles_is_refused() {
+    let t = Temp::new();
+    let look = |name: &str, disc: Vec<u8>, control: &Control| {
+        fs::write(t.join(name), disc).unwrap();
+        list(&t.join(name), &direct(), control)
+    };
+    let few = look("few.iso", disc_with(80, 20), &Control::default()).unwrap();
+    assert_eq!((few.entries.len(), few.entries[79].name.as_str()), (80, "0000079"));
+    let many = look("many.iso", disc_with(100, 8000), &Control::default());
+    assert!(matches!(many, Err(Error::Limit(_))), "{:?}", many.map(|l| l.entries.len()));
+    // And whoever has enough can stop it.
+    let control = Control::default();
+    control.cancel();
+    assert!(matches!(look("stop.iso", disc_with(80, 20), &control), Err(Error::Cancelled)));
+}

@@ -5,13 +5,16 @@
 
 use crate::iso::{Data, Entry, Extent, MAX_DEPTH, MAX_FOLDER, SECTOR, moment, read, utf16};
 use crate::parts::Parts;
-use crate::{Error, Limits, Result};
+use crate::{Control, Error, Limits, Result};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::Read;
 use std::time::SystemTime;
 
 /// Pieces one file may have. A 100 GB file usually has a hundred.
 const MAX_EXTENTS: usize = 1 << 20;
+/// How often lists may go on in another block, for the whole disc. Each holds up to 250 pieces.
+const MAX_MORE: u32 = 1 << 18;
 
 const ANCHOR: u16 = 2;
 const PARTITION: u16 = 5;
@@ -47,6 +50,8 @@ enum Map {
 struct Disc<'a> {
     image: &'a Parts,
     maps: Vec<Map>,
+    /// Blocks read so far that only continue a list.
+    more: Cell<u32>,
 }
 
 struct File {
@@ -71,7 +76,7 @@ impl Place {
 }
 
 /// `None` if there is no UDF file system here, or not one we can read.
-pub(crate) fn read_all(image: &Parts, limits: &Limits) -> Result<Option<Vec<Entry>>> {
+pub(crate) fn read_all(image: &Parts, limits: &Limits, control: &Control) -> Result<Option<Vec<Entry>>> {
     let Some((disc, root)) = open(image) else { return Ok(None) };
     let damaged = || Error::corrupt("the disc's file list is damaged");
     let mut seen = HashSet::from([root]);
@@ -104,6 +109,7 @@ pub(crate) fn read_all(image: &Parts, limits: &Limits) -> Result<Option<Vec<Entr
             if flags & 0b1100 != 0 {
                 continue;
             }
+            control.check()?;
             limits.check_entries(entries.len() as u64 + 1)?;
             let name: String = match name.split_first() {
                 Some((16 | 255, raw)) => utf16(raw),
@@ -111,7 +117,10 @@ pub(crate) fn read_all(image: &Parts, limits: &Limits) -> Result<Option<Vec<Entr
                 Some((_, raw)) => raw.iter().map(|&b| b as char).collect(),
                 None => return Err(damaged()),
             };
-            let mut file = disc.file(place).ok_or_else(damaged)?;
+            let mut file = disc.file(place).ok_or_else(|| match disc.more.get() > MAX_MORE {
+                true => Error::Limit("the file list goes on forever".into()),
+                false => damaged(),
+            })?;
             let (is_dir, path) = (file.kind == FOLDER, format!("{path}{name}"));
             // Many names can lead to the same file, and each gets its own copy of where that is.
             used += (path.len() + file.data.inline.len() + size_of_val(&file.data.extents[..])) as u64;
@@ -150,7 +159,7 @@ fn open(image: &Parts) -> Option<(Disc<'_>, Place)> {
     }
     let volume = volume.filter(|v| number(v, 212, 4) == Some(SECTOR))?;
     let start_of = |number: u64| partitions.iter().find(|p| p.0 == number).map(|p| p.1);
-    let mut disc = Disc { image, maps: Vec::new() };
+    let mut disc = Disc { image, maps: Vec::new(), more: Cell::default() };
     let mut rest = volume.get(440..)?;
     for _ in 0..number(&volume, 268, 4)?.min(8) {
         let (map, after) = rest.split_at_checked(usize::from(*rest.get(1)?))?;
@@ -160,7 +169,8 @@ fn open(image: &Parts) -> Option<(Disc<'_>, Place)> {
             1 => Map::Plain(start_of(number(map, 4, 2)?)?),
             2 if id.starts_with(b"*UDF Sparable Partition") => Map::Plain(start_of(number(map, 38, 2)?)?),
             2 if id.starts_with(b"*UDF Metadata Partition") => {
-                let base = Disc { image, maps: vec![Map::Plain(start_of(number(map, 38, 2)?)?)] };
+                let maps = vec![Map::Plain(start_of(number(map, 38, 2)?)?)];
+                let base = Disc { image, maps, more: Cell::default() };
                 // The file that holds the lists, or its copy.
                 let lists = [40, 44].into_iter().find_map(|at| {
                     let file = base.file(Place { partition: 0, block: number(map, at, 4)? })?;
@@ -240,7 +250,8 @@ impl Disc<'_> {
             let Some(place) = next else { return Some(extents) };
             let block = self.block(place).filter(|b| kind(b) == Some(MORE_EXTENTS))?;
             list = block.get(24..)?.get(..number(&block, 20, 4)? as usize)?.to_vec();
-            if extents.len() > MAX_EXTENTS {
+            self.more.set(self.more.get() + 1);
+            if extents.len() > MAX_EXTENTS || self.more.get() > MAX_MORE {
                 return None;
             }
         }

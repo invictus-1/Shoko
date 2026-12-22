@@ -98,7 +98,7 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
         }
         Format::SevenZ => (true, SevenZ::open(archive, options.password.as_ref(), limits)?.list()),
         Format::Rar => (true, Rar::open(archive, options.password.as_ref(), options.encoding, limits)?.list()),
-        Format::Iso => (true, Iso::open(archive, options.encoding, limits)?.list()),
+        Format::Iso => (true, Iso::open(archive, options.encoding, limits, control)?.list()),
         Format::Cab => (true, Cab::open(archive, options.encoding, limits)?.list()),
         Format::Lzh => (true, Lzh::open(archive, options.encoding, limits)?.list()),
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
@@ -209,7 +209,7 @@ fn read_into(out: &Output, archive: &Path, format: Format, options: &ExtractOpti
         Format::Zip => Zip::open(archive, options.encoding, limits)?.extract(options.password.as_ref(), out)?,
         Format::SevenZ => SevenZ::open(archive, options.password.as_ref(), limits)?.extract(out)?,
         Format::Rar => Rar::open(archive, options.password.as_ref(), options.encoding, limits)?.extract(out, limits)?,
-        Format::Iso => Iso::open(archive, options.encoding, limits)?.extract(out)?,
+        Format::Iso => Iso::open(archive, options.encoding, limits, out.control)?.extract(out)?,
         Format::Cab => Cab::open(archive, options.encoding, limits)?.extract(out)?,
         Format::Lzh => Lzh::open(archive, options.encoding, limits)?.extract(out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {

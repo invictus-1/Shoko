@@ -8,7 +8,7 @@ use crate::extract::EntryInfo;
 use crate::names::{self, NameEncoding};
 use crate::output::Output;
 use crate::parts::Parts;
-use crate::{Error, Limits, Result, stream, udf};
+use crate::{Control, Error, Limits, Result, stream, udf};
 use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::Path;
@@ -85,11 +85,11 @@ pub(crate) fn utf16(raw: &[u8]) -> String {
 }
 
 impl Iso {
-    pub fn open(path: &Path, encoding: NameEncoding, limits: &Limits) -> Result<Iso> {
+    pub fn open(path: &Path, encoding: NameEncoding, limits: &Limits, control: &Control) -> Result<Iso> {
         let image = Parts::open(path)?;
-        let entries = match udf::read_all(&image, limits)? {
+        let entries = match udf::read_all(&image, limits, control)? {
             Some(entries) => entries,
-            None => read_all(&image, encoding, limits)?,
+            None => read_all(&image, encoding, limits, control)?,
         };
         Ok(Iso { image, entries })
     }
@@ -152,7 +152,7 @@ struct Folder {
     depth: usize,
 }
 
-fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits) -> Result<Vec<Entry>> {
+fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits, control: &Control) -> Result<Vec<Entry>> {
     let damaged = || Error::corrupt("the disc image has no readable file list");
     let (mut root, mut names) = (None, Names::Plain);
     for n in 16..80 {
@@ -190,6 +190,7 @@ fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits) -> Result<Ve
             while let Some(&len) = rest.first().filter(|&&l| l >= 34) {
                 let (record, after) = rest.split_at_checked(len.into()).ok_or_else(damaged)?;
                 rest = after;
+                control.check()?;
                 let record = Record::parse(image, record, names).ok_or_else(damaged)?;
                 let Some(name) = record.name else { continue };
                 // Files over 4 GB are in several pieces, one record after another.
