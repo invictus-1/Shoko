@@ -1033,3 +1033,23 @@ fn own_folders_follow_the_conflict_rule() {
         assert_eq!(fs::read(&archive).unwrap(), before, "never replaces itself");
     }
 }
+
+#[test]
+fn a_new_folder_never_takes_the_place_of_a_file() {
+    let t = Temp::new();
+    zip_with(&t.join("a.zip"), &[(b"LICENSE", b"kept"), (b"b/c", b"kept")]);
+    fs::create_dir_all(t.join("in/LICENSE")).unwrap();
+    let dropped = Change { add: vec![t.join("in/LICENSE")], ..Default::default() };
+    let new = |name: &str, folder: &str| Change {
+        new_folder: Some(name.into()),
+        folder: folder.into(),
+        ..Default::default()
+    };
+    for change in [dropped, new("LICENSE", ""), new("license", ""), new("c", "b"), new("x", "LICENSE")] {
+        assert!(edit(&t.join("a.zip"), &change, &direct(), &Control::default()).is_err(), "{change:?}");
+    }
+    x(&t.join("a.zip"), &t.join("o"), &direct()).unwrap();
+    for name in ["o/LICENSE", "o/b/c"] {
+        assert_eq!(fs::read(t.join(name)).unwrap(), b"kept");
+    }
+}

@@ -346,13 +346,22 @@ fn edit_zip(
             old.entries.iter().filter_map(|e| clean(&e.info.name).filter(|n| !change.removes(n))).collect();
         let left: Vec<String> = left.into_iter().map(|n| n.to_lowercase()).collect();
         let (old_files, new_files) = (files(&old), files(new));
+        let new_names: Vec<String> = new.entries.iter().filter_map(|e| key(&e.info.name)).collect();
         let inside = |names: &[String], files: &[String]| {
             let files: HashSet<&str> = files.iter().map(String::as_str).collect();
             names.iter().any(|n| n.match_indices('/').any(|(i, _)| files.contains(&n[..i])))
         };
         let folders: HashSet<String> =
             old.entries.iter().filter(|e| e.info.is_dir).filter_map(|e| key(&e.info.name)).collect();
-        if inside(&left, &new_files) || inside(&new_files, &old_files) || new_files.iter().any(|f| folders.contains(f))
+        if inside(&left, &new_files)
+            || inside(&new_names, &old_files)
+            || new_files.iter().any(|f| folders.contains(f))
+            || new
+                .entries
+                .iter()
+                .filter(|e| e.info.is_dir)
+                .filter_map(|e| key(&e.info.name))
+                .any(|f| old_files.contains(&f))
         {
             return Err(Error::Unsupported("replacing a folder with a file, or the other way round".into()));
         }
