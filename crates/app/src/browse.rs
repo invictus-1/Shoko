@@ -600,8 +600,10 @@ impl Browser {
                 }
                 Key::Escape => {
                     self.selected.clear();
-                    self.stale |= !self.search.is_empty();
-                    self.search.clear();
+                    if !self.search.is_empty() {
+                        self.search.clear();
+                        self.arrange();
+                    }
                     ui.memory_mut(|m| m.surrender_focus(search));
                     return;
                 }
@@ -619,6 +621,15 @@ impl Browser {
             self.select(to, false, shift);
             self.reveal = true;
         }
+    }
+
+    /// The rows in another order, or more of them. The keyboard and the start of a Shift selection stay on their files.
+    fn arrange(&mut self) {
+        let files = [self.anchor, self.cursor].map(|row| self.rows.get(row).copied());
+        self.rows = self.tree.rows(self.folder, &self.search, self.sort, self.reverse);
+        let row = |file: Option<usize>| file.and_then(|f| self.rows.iter().position(|&r| r == f)).unwrap_or(0);
+        (self.anchor, self.cursor) = (row(files[0]), row(files[1]));
+        (self.stale, self.band) = (false, None);
     }
 
     pub fn ui(&mut self, ui: &mut Ui, active: bool) -> Option<Act> {
@@ -1136,7 +1147,8 @@ impl Browser {
             if hit.clicked() {
                 // Big and new first is what people look for.
                 self.reverse = if on { !self.reverse } else { sort != Sort::Name };
-                (self.sort, self.stale) = (sort, true);
+                self.sort = sort;
+                self.arrange();
             }
         }
         let body = Rect::from_min_max(head.left_bottom(), r.max);
@@ -1605,6 +1617,35 @@ mod tests {
         assert_eq!(h.selected(), [4], "until the next press");
         h.key(Key::ArrowDown);
         assert_eq!(h.selected(), [5], "the keyboard goes on from there");
+    }
+
+    /// Sorting and clearing the search move the files. What the keyboard does next still starts at the same one.
+    #[test]
+    fn the_keyboard_follows_its_file() {
+        let mut h = Hands::new(5);
+        // The biggest first: 0.txt, which is on top, goes to the end.
+        (0..5).for_each(|i| h.b.tree.nodes[i + 1].size = 10 + i as u64);
+        h.click(at(NAME, 0));
+        let head = pos2(1000.0 - 8.0 - 170.0 - 12.0, 64.0 + 44.0 + 14.0);
+        h.click(head);
+        h.frame(vec![]);
+        assert_eq!((h.b.sort, h.selected()), (Sort::Size, vec![4]));
+        h.hold(egui::Modifiers::SHIFT);
+        h.click(at(NAME, 3));
+        assert_eq!(h.selected(), [3, 4], "the first file and its neighbour");
+        h.hold(egui::Modifiers::NONE);
+        h.click(at(NAME, 4));
+        h.click(head);
+        h.frame(vec![]);
+        assert_eq!(h.b.step(1).map(|id| h.b.tree.nodes[id].name.as_str()), Some("1.txt"), "in quick look too");
+
+        let mut h = Hands::new(5);
+        h.b.search = "3".into();
+        h.b.stale = true;
+        h.click(at(BESIDE, 0));
+        h.key(Key::Escape);
+        h.key(Key::ArrowDown);
+        assert_eq!(h.selected(), [3]);
     }
 
     #[test]
