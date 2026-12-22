@@ -250,7 +250,7 @@ fn extract_one(
         CompressionMethod::ZSTD => Box::new(zstd::stream::read::Decoder::with_buffer(raw).map_err(Error::corrupt)?),
         other => return Err(Error::Unsupported(format!("ZIP compression method {}", other.as_u16()))),
     };
-    let Some(mut file) = out.create(&path)? else { return Ok(()) };
+    let mut file = out.create(&path)?;
     let mut crc = crc32fast::Hasher::new();
     file.copy(&mut reader, buf, e.info.size, |d| crc.update(d))?;
     drop(reader);

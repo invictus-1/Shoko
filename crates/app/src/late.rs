@@ -374,6 +374,31 @@ mod tests {
         assert_eq!(asked, [Question::Password, Question::Anyway]);
     }
 
+    /// The first try must not leave files behind that are in the way of the second.
+    #[test]
+    fn a_swollen_folder_arrives_after_the_yes() {
+        let dir = TempDir(std::env::temp_dir().join(format!("shoko-late-swollen-{}", crate::app::stamp())));
+        let into = dir.0.join("into");
+        std::fs::create_dir_all(into.join("album")).unwrap();
+        std::fs::create_dir(dir.0.join("album")).unwrap();
+        for i in 0..40 {
+            std::fs::write(dir.0.join(format!("album/{i}.txt")), "hello ".repeat(5000)).unwrap();
+        }
+        let archive = dir.0.join("folder.zip");
+        create_zip(&archive, &[dir.0.join("album")], &CreateOptions::default(), &Control::default()).unwrap();
+        let limits = Limits { max_ratio: 20, ratio_floor: 1000, ..Default::default() };
+        let options = ExtractOptions { destination: Destination::Direct, limits, ..Default::default() };
+        let task = Task::Take { archive, into: into.clone(), options };
+        let mut asked = vec![];
+        let end = unpack(task, &into, &[into.join("album")], |question, _| {
+            asked.push(question);
+            Ok(Some(String::new()))
+        });
+        assert!(matches!(end, End::Ready(None)));
+        assert_eq!(asked, [Question::Anyway]);
+        assert_eq!(std::fs::read_dir(into.join("album")).unwrap().count(), 40);
+    }
+
     #[test]
     fn damage_is_for_the_window() {
         let (_dir, task, into) = locked("bad.zip", None);

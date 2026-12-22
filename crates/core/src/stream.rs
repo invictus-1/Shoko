@@ -46,8 +46,7 @@ impl Taker<'_> {
             return (self.send)(Small { path, data, modified });
         }
         let mut file = match self.out.create(&path) {
-            Ok(Some(f)) => f,
-            Ok(None) => return Ok(()),
+            Ok(f) => f,
             Err(e) => return self.out.settle(&path.to_string(), Err(e)),
         };
         let mut all: Chain<Cursor<Vec<u8>>, &mut dyn Read> = Cursor::new(data).chain(from);
@@ -68,7 +67,7 @@ pub(crate) fn unpack(out: &Output, feed: impl FnOnce(&mut Taker) -> Result<()> +
         || (),
         |(), small: Small| {
             let write = || {
-                let Some(mut file) = out.create(&small.path)? else { return Ok(()) };
+                let mut file = out.create(&small.path)?;
                 file.write(&small.data)?;
                 file.finish(small.modified)
             };

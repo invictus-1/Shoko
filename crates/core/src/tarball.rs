@@ -242,7 +242,7 @@ pub(crate) fn extract_stream(
 }
 
 fn write_file(path: &SafePath, data: &[u8], modified: Option<SystemTime>, out: &Output) -> Result<()> {
-    let Some(mut file) = out.create(path)? else { return Ok(()) };
+    let mut file = out.create(path)?;
     file.write(data)?;
     file.finish(modified)
 }
@@ -397,7 +397,7 @@ fn write_part<'a>(
         && let Some(path) = out.accept(&item.name, false)
     {
         match out.create(&path) {
-            Ok(file) => state.0 = file,
+            Ok(file) => state.0 = Some(file),
             Err(e) => out.settle(&item.name, Err(e))?,
         }
     }

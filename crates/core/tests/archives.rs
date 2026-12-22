@@ -1053,3 +1053,78 @@ fn a_new_folder_never_takes_the_place_of_a_file() {
         assert_eq!(fs::read(t.join(name)).unwrap(), b"kept");
     }
 }
+
+/// The second file of a name gets a number, and that name can be somebody else's file.
+#[test]
+fn a_number_never_replaces_a_file_that_is_there() {
+    let t = Temp::new();
+    zip_with(&t.join("twice.zip"), &[(b"d/a.txt", b"1"), (b"d/a.txt", b"2"), (b"d/a (3).txt", b"3")]);
+    for (n, destination) in [Destination::Direct, Destination::Smart].into_iter().enumerate() {
+        let out = t.join(&n.to_string());
+        fs::create_dir_all(out.join("d")).unwrap();
+        fs::write(out.join("d/a.txt"), "old").unwrap();
+        fs::write(out.join("d/a (2).txt"), "mine").unwrap();
+        let options = ExtractOptions { destination, conflict: Conflict::Overwrite, ..Default::default() };
+        let report = x(&t.join("twice.zip"), &out, &options).unwrap();
+        assert_eq!((report.files, report.problems.len()), (3, 0), "{report:?}");
+        assert_eq!(fs::read(out.join("d/a (2).txt")).unwrap(), b"mine", "{destination:?}");
+        let mut all: Vec<_> = tree(&out).into_iter().filter_map(|f| f.1).collect();
+        all.sort();
+        assert_eq!(all, [b"1".to_vec(), b"2".to_vec(), b"3".to_vec(), b"mine".to_vec()], "{destination:?}");
+    }
+}
+
+#[test]
+fn a_stopped_job_leaves_the_folder_as_it_was() {
+    let t = Temp::new();
+    let names: Vec<String> = (0..60).map(|i| format!("{i}/a.txt")).collect();
+    let text = "hello ".repeat(5000);
+    fs::create_dir(t.join("in")).unwrap();
+    for name in &names {
+        fs::create_dir(t.join("in").join(name).parent().unwrap()).unwrap();
+        fs::write(t.join("in").join(name), &text).unwrap();
+    }
+    let inputs: Vec<_> = fs::read_dir(t.join("in")).unwrap().map(|e| e.unwrap().path()).collect();
+    create_zip(&t.join("a.zip"), &inputs, &Default::default(), &Control::default()).unwrap();
+    fs::create_dir_all(t.join("o/1")).unwrap();
+    fs::write(t.join("o/1/a.txt"), "mine").unwrap();
+    let before = tree(&t.join("o"));
+    let limits = Limits { max_ratio: 20, ratio_floor: 1000, ..Default::default() };
+    for conflict in [Conflict::Rename, Conflict::Skip, Conflict::Overwrite] {
+        let options = ExtractOptions { limits: limits.clone(), conflict, ..direct() };
+        assert!(matches!(x(&t.join("a.zip"), &t.join("o"), &options), Err(Error::Bomb(_))));
+        assert_eq!(tree(&t.join("o")), before, "{conflict:?}");
+    }
+}
+
+/// Windows gives long names a second, short one. A file of that name must not take the archive's place.
+#[cfg(windows)]
+#[test]
+fn a_short_name_never_replaces_the_file_behind_it() {
+    let t = Temp::new();
+    let short = |path: &Path| {
+        let ask = format!("for %I in (\"{}\") do @echo %~nxsI", path.display());
+        let mut run = std::process::Command::new("cmd");
+        std::os::windows::process::CommandExt::raw_arg(run.arg("/d").arg("/c"), ask);
+        String::from_utf8(run.output().unwrap().stdout).unwrap().trim().to_owned()
+    };
+    fs::write(t.join("a long archive name.zip"), "").unwrap();
+    fs::write(t.join("somebody's long file name.txt"), "mine").unwrap();
+    let names = [short(&t.join("a long archive name.zip")), short(&t.join("somebody's long file name.txt"))];
+    if names.iter().any(|n| !n.contains('~')) {
+        return;
+    }
+    let archive = t.join("a long archive name.zip");
+    // Written into the same file, so it keeps its short name.
+    zip_with(&archive, &[(names[0].as_bytes(), b"evil"), (names[1].as_bytes(), b"evil")]);
+    assert_eq!(short(&archive), names[0]);
+    let before = fs::read(&archive).unwrap();
+    for conflict in [Conflict::Overwrite, Conflict::Skip, Conflict::Rename] {
+        let report = x(&archive, &t.0, &ExtractOptions { conflict, ..direct() }).unwrap();
+        assert_eq!((report.files, report.problems.len()), (2, 0), "{report:?}");
+        assert!(fs::read(&archive).unwrap() == before, "{conflict:?}");
+        assert_eq!(fs::read(t.join("somebody's long file name.txt")).unwrap(), b"mine", "{conflict:?}");
+    }
+    assert_eq!(choose(&archive, &t.0, &direct(), |_| Conflict::Overwrite).1, 0, "nothing to ask about");
+    assert!(fs::read(&archive).unwrap() == before);
+}

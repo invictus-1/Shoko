@@ -127,7 +127,7 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
 /// Reads and verifies everything without writing anything.
 pub fn test(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
     let archive = &Format::first_part(archive);
-    unpack(archive, Format::detect(archive)?, None, options, control)
+    unpack(archive, Format::detect(archive)?, None, options, control).map(|(report, _)| report)
 }
 
 pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
@@ -135,19 +135,14 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     let format = Format::detect(archive)?;
     let _held = platform::hold_folders(into, true).map_err(|e| Error::io(into, e))?;
     let direct = options.destination == Destination::Direct || matches!(format, Format::Single(_));
-    if direct && options.conflict != Conflict::Ask {
-        let mut report = unpack(archive, format, Some(into), options, control)?;
-        report.output = into.to_owned();
-        return Ok(report);
-    }
     // Unpack into a private folder first, then look at what came out. This works for every
-    // format without reading the archive twice, and a cancelled job leaves nothing behind.
+    // format without reading the archive twice, and a job that stops leaves nothing behind.
     let work = make_dir(into, &crate::tidy::work_name("unpacking")?)?;
     let _note = Unfinished::new(&work);
     match unpack(archive, format, Some(&work), options, control) {
-        Ok(mut report) => {
+        Ok((mut report, numbered)) => {
             let keep = (options.conflict != Conflict::Rename).then(|| own_files(archive));
-            let rule = Rule { conflict: options.conflict, keep, control };
+            let rule = Rule { conflict: options.conflict, keep, numbered, control };
             let done = if direct {
                 join(&work, into, &rule, &mut report).map(|()| into.to_owned())
             } else {
@@ -171,17 +166,17 @@ pub(crate) fn web_mark(archive: &Path) -> Option<Vec<u8>> {
     Format::all_parts(archive).iter().find_map(|p| platform::read_web_mark(p))
 }
 
+/// Into a folder that nobody else uses. Also returns the files that got a number, with their real names.
 fn unpack(
     archive: &Path,
     format: Format,
     into: Option<&Path>,
     options: &ExtractOptions,
     control: &Control,
-) -> Result<Report> {
+) -> Result<(Report, HashMap<PathBuf, String>)> {
     let _root = into.map(|d| platform::hold(d).map_err(|e| Error::io(d, e))).transpose()?;
     let mark = into.and_then(|_| web_mark(archive));
-    let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
-    out.protect(own_files(archive));
+    let out = Output::new(into, mark, options, control, size_of(archive)?)?;
     guard(|| read_into(&out, archive, format, options)).unwrap_or_else(|| Err(decoder_crashed()))?;
     Ok(out.into_report())
 }
@@ -219,9 +214,8 @@ fn read_into(out: &Output, archive: &Path, format: Format, options: &ExtractOpti
         },
         Format::Single(c) => {
             let name = Format::stem(archive);
-            if let Some(path) = out.accept(&name, false)
-                && let Some(mut file) = out.create(&path)?
-            {
+            if let Some(path) = out.accept(&name, false) {
+                let mut file = out.create(&path)?;
                 let mut stream = tarball::open_stream(archive, c)?;
                 file.copy(&mut stream, &mut vec![0; BUFFER], u64::MAX, |_| {})?;
                 file.finish(None)?;
@@ -254,6 +248,8 @@ struct Rule<'a> {
     conflict: Conflict,
     /// With this, the result joins a folder that is already there. These are never replaced.
     keep: Option<HashSet<String>>,
+    /// Files whose name the archive has more than once, with that name.
+    numbered: HashMap<PathBuf, String>,
     control: &'a Control,
 }
 
@@ -261,6 +257,21 @@ impl Rule<'_> {
     fn keeps(&self, target: &Path) -> bool {
         self.keep.as_ref().is_some_and(|k| k.contains(&target.to_string_lossy().to_lowercase()))
     }
+}
+
+/// Whether something else is found under this name: Windows gives long names a second, short one.
+fn is_alias(target: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    // A link leads elsewhere on purpose, and nothing goes through it anyway.
+    !fs::symlink_metadata(target).is_ok_and(|m| platform::is_link(&m))
+        && fs::canonicalize(target).map_or(true, |real| name(&real) != name(target))
+}
+
+fn files_in(path: &Path) -> u64 {
+    if !path.is_dir() {
+        return 1;
+    }
+    fs::read_dir(path).into_iter().flatten().flatten().map(|i| files_in(&i.path())).sum()
 }
 
 /// Moves the unpacked result to its final place and returns that place.
@@ -281,7 +292,7 @@ fn settle(work: &Path, into: &Path, stem: &str, rule: &Rule, report: &mut Report
 fn place(from: &Path, into: &Path, name: &str, rule: &Rule, report: &mut Report) -> Result<PathBuf> {
     let target = into.join(name);
     let is_dir = fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir());
-    if rule.keep.is_none() || !is_dir {
+    if rule.keep.is_none() || !is_dir || is_alias(&target) {
         return move_dir(from, into, name);
     }
     join(from, &target, rule, report)?;
@@ -321,7 +332,7 @@ fn clashes(from: &Path, to: &Path, at: &str, rule: &Rule, items: &mut Vec<PathBu
         let (Ok(new), Ok(old)) = (fs::symlink_metadata(&item), fs::symlink_metadata(&target)) else { continue };
         if new.is_dir() && old.is_dir() {
             clashes(&item, &target, &format!("{name}\\"), rule, items, found);
-        } else if new.is_file() && old.is_file() && !rule.keeps(&target) {
+        } else if new.is_file() && old.is_file() && !rule.keeps(&target) && !is_alias(&target) {
             let info = |m: fs::Metadata| EntryInfo {
                 name: name.clone(),
                 size: m.len(),
@@ -345,12 +356,18 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
         let (item, mut target) = (item.path(), to.join(item.file_name()));
         let name = item.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if let Ok(there) = fs::symlink_metadata(&target) {
-            let (folder, file) = (item.is_dir(), there.is_file());
-            if folder && there.is_dir() {
+            let (folder, file, alias) = (item.is_dir(), there.is_file(), is_alias(&target));
+            if folder && platform::is_link(&there) {
+                report.problems.push(format!("{name}: blocked, the path goes through a link"));
+                report.files = report.files.saturating_sub(files_in(&item));
+                continue;
+            }
+            if folder && there.is_dir() && !alias {
                 merge(&item, &target, rule, chosen, report)?;
                 continue;
             }
             let conflict = match rule.conflict {
+                _ if alias => Conflict::Rename,
                 // One that came after the question stays, too.
                 Conflict::Ask => chosen.get(&item).copied().unwrap_or(Conflict::Rename),
                 all => all,
@@ -358,13 +375,18 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
             if conflict == Conflict::Skip {
                 report.skipped = true;
                 report.notes.push(format!("{name} already exists, skipped"));
-                report.files = report.files.saturating_sub(u64::from(!folder));
+                report.files = report.files.saturating_sub(files_in(&item));
                 continue;
             }
+            // A name with a number from Shoko has nothing to do with the file that is there.
+            let real = rule.numbered.get(&item);
+            let other = real.is_some() && rule.conflict != Conflict::Ask;
             // A link, the archive itself, or a folder in the place of a file: nothing to replace.
-            if folder || !file || conflict == Conflict::Rename || rule.keeps(&target) {
-                let free = (2..100_000).map(|n| to.join(numbered(&name, n)));
-                let free = free.into_iter().find(|p| fs::symlink_metadata(p).is_err());
+            if folder || !file || conflict == Conflict::Rename || rule.keeps(&target) || other {
+                let base = real.unwrap_or(&name);
+                // Nor a name that another file from the archive still needs.
+                let free = |p: &String| [to, from].iter().all(|d| fs::symlink_metadata(d.join(p)).is_err());
+                let free = (2..100_000).map(|n| numbered(base, n)).find(free).map(|p| to.join(p));
                 target = free.ok_or_else(|| Error::Unsupported(format!("too many files named {name}")))?;
                 let saved = target.file_name().unwrap_or_default().to_string_lossy();
                 report.notes.push(format!("{name} already exists, saved as {saved}"));
@@ -381,7 +403,7 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
         }
         if let Err(e) = moved {
             report.problems.push(format!("{name}: {e}"));
-            report.files = report.files.saturating_sub(1);
+            report.files = report.files.saturating_sub(files_in(&item));
         }
     }
     Ok(())

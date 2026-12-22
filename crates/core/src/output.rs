@@ -79,7 +79,6 @@ pub(crate) struct Output<'a> {
     root: Option<PathBuf>,
     capture: Option<Capture>,
     web_mark: Option<Vec<u8>>,
-    conflict: Conflict,
     selection: Option<&'a Selection>,
     limits: &'a Limits,
     pub control: &'a Control,
@@ -93,8 +92,8 @@ pub(crate) struct Output<'a> {
     claimed: Mutex<HashMap<String, u32>>,
     /// Where each file went, for formats that store equal files only once.
     places: Mutex<Option<HashMap<String, PathBuf>>>,
-    /// The archive itself, in lowercase.
-    protected: HashSet<String>,
+    /// Files that could not keep their name because another entry has it, and that name.
+    numbered: Mutex<HashMap<PathBuf, String>>,
     problems: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
 }
@@ -120,7 +119,6 @@ impl<'a> Output<'a> {
             root,
             capture: None,
             web_mark,
-            conflict: options.conflict,
             selection: options.selection.as_ref(),
             limits: &options.limits,
             control,
@@ -132,15 +130,10 @@ impl<'a> Output<'a> {
             created: Mutex::default(),
             claimed: Mutex::default(),
             places: Mutex::default(),
-            protected: HashSet::new(),
+            numbered: Mutex::default(),
             problems: Mutex::default(),
             notes: Mutex::default(),
         })
-    }
-
-    /// Files that are never replaced.
-    pub fn protect(&mut self, files: HashSet<String>) {
-        self.protected = files;
     }
 
     /// Keeps up to `most` bytes of what is selected, then stops the job.
@@ -276,61 +269,34 @@ impl<'a> Output<'a> {
         }
     }
 
-    fn create_temp(&self, dir: &Path, name: &str) -> Result<(PathBuf, File)> {
-        loop {
-            let temp = self.claim(dir, &format!("{name}.partial"));
-            match create_new(&temp) {
-                Ok(file) => return Ok((temp, file)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(Error::io(&temp, e)),
-            }
-        }
-    }
-
-    fn is_protected(&self, target: &Path) -> bool {
-        !self.protected.is_empty() && self.protected.contains(&target.to_string_lossy().to_lowercase())
-    }
-
-    /// Opens a new file for an entry. `Ok(None)` means the user's conflict rule skipped it.
-    pub fn create(&self, path: &SafePath) -> Result<Option<OutFile<'_>>> {
+    /// Opens a new file for an entry. Never replaces anything.
+    pub fn create(&self, path: &SafePath) -> Result<OutFile<'_>> {
         self.control.check()?;
         if let Some(name) = path.components().last() {
             self.control.set_current(name);
         }
-        let wrap = |file, path, replace| OutFile { out: self, file, path, replace, written: 0, done: false };
+        let wrap = |file, path| OutFile { out: self, file, path, written: 0, done: false };
         if self.root.is_none() {
-            return Ok(Some(wrap(None, PathBuf::new(), None)));
+            return Ok(wrap(None, PathBuf::new()));
         }
         let (name, parents) = path.components().split_last().ok_or_else(|| Error::corrupt("empty path"))?;
         let dir = self.ensure_dirs(parents)?;
         let out = loop {
             let target = self.claim(&dir, name);
             match create_new(&target) {
-                Ok(file) => break wrap(Some(file), target, None),
-                // Nothing else in this archive can own a claimed name, so this file is the user's.
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => match self.conflict {
-                    Conflict::Skip => {
-                        self.note(format!("{} already exists, skipped", printable(name)));
-                        return Ok(None);
-                    }
-                    Conflict::Overwrite
-                        if target.symlink_metadata().is_ok_and(|m| m.is_file()) && !self.is_protected(&target) =>
-                    {
-                        // Write beside it and swap at the end, so a bad archive cannot destroy the original.
-                        let (temp, file) = self.create_temp(&dir, name)?;
-                        break wrap(Some(file), temp, Some(target));
-                    }
-                    _ => continue,
-                },
+                Ok(file) => break wrap(Some(file), target),
+                // A folder has the name, or a file has it as its short one.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(Error::io(&target, e)),
             }
         };
         if let Some(places) = &mut *lock(&self.places) {
-            places.entry(path.to_string()).or_insert_with(|| out.replace.as_ref().unwrap_or(&out.path).clone());
+            places.entry(path.to_string()).or_insert_with(|| out.path.clone());
         }
-        let saved = out.replace.as_ref().unwrap_or(&out.path).file_name().unwrap_or_default().to_string_lossy();
+        let saved = out.path.file_name().unwrap_or_default().to_string_lossy();
         if saved != name.as_str() {
             self.note(format!("{} already exists, saved as {saved}", printable(name)));
+            lock(&self.numbered).insert(out.path.clone(), name.clone());
         }
         // Marked before any content is written, so no unmarked file can be left behind.
         if let Some(mark) = &self.web_mark
@@ -342,7 +308,7 @@ impl<'a> Output<'a> {
                 notes.push(text.into());
             }
         }
-        Ok(Some(out))
+        Ok(out)
     }
 
     /// Keeps track of where files go, so `duplicate` can find them.
@@ -363,7 +329,7 @@ impl<'a> Output<'a> {
         let source = source.and_then(|p| lock(&self.places).as_ref()?.get(&p.to_string()).cloned());
         let same = || Error::Unsupported(format!("it is a copy of {}, which was not unpacked", printable(of)));
         let mut source = File::open(source.ok_or_else(same)?).map_err(|_| same())?;
-        let Some(mut file) = self.create(&path)? else { return Ok(()) };
+        let mut file = self.create(&path)?;
         file.copy(&mut source, &mut vec![0; BUFFER], u64::MAX, |_| {})?;
         file.finish(modified)
     }
@@ -402,8 +368,8 @@ impl<'a> Output<'a> {
         }
     }
 
-    pub fn into_report(self) -> Report {
-        Report {
+    pub fn into_report(self) -> (Report, HashMap<PathBuf, String>) {
+        let report = Report {
             files: self.files.into_inner(),
             bytes: self.produced.into_inner(),
             output: PathBuf::new(),
@@ -411,7 +377,8 @@ impl<'a> Output<'a> {
             notes: self.notes.into_inner().unwrap_or_else(PoisonError::into_inner),
             skipped: false,
             created: self.created.into_inner().unwrap_or_else(PoisonError::into_inner),
-        }
+        };
+        (report, self.numbered.into_inner().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -420,7 +387,6 @@ pub(crate) struct OutFile<'a> {
     out: &'a Output<'a>,
     file: Option<File>,
     path: PathBuf,
-    replace: Option<PathBuf>,
     pub written: u64,
     done: bool,
 }
@@ -470,11 +436,7 @@ impl OutFile<'_> {
                 let _ = file.set_modified(t);
             }
             drop(file);
-            if let Some(target) = &self.replace {
-                fs::rename(&self.path, target).map_err(|e| Error::io(target, e))?;
-            } else {
-                self.out.remember_copy(&self.path);
-            }
+            self.out.remember_copy(&self.path);
         }
         self.done = true;
         if let Some(c) = &self.out.capture {

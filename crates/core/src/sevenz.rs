@@ -173,12 +173,10 @@ impl SevenZ {
             |(), small: Small| {
                 let Some(path) = &paths[small.file] else { return Ok(()) };
                 let f = &files[small.file];
-                let write = || match out.create(path)? {
-                    Some(mut file) => {
-                        file.write(&small.data)?;
-                        file.finish(modified(f))
-                    }
-                    None => Ok(()),
+                let write = || {
+                    let mut file = out.create(path)?;
+                    file.write(&small.data)?;
+                    file.finish(modified(f))
                 };
                 out.settle(&f.name, write())
             },
@@ -499,7 +497,7 @@ impl Job<'_> {
         }
         let mut file = match path.map(|p| self.out.create(p)) {
             None => None,
-            Some(Ok(file)) => file,
+            Some(Ok(file)) => Some(file),
             Some(Err(e)) => {
                 self.out.settle(&f.name, Err(e))?;
                 None
