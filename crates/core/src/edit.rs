@@ -227,6 +227,7 @@ fn repack(
     if change.add.is_empty() && fs::read_dir(base).map_err(|e| Error::io(base, e))?.next().is_none() {
         return Err(nothing_left());
     }
+    create.taken = all.keys().map(|n| change.renamed(n).unwrap_or_else(|| n.clone()).to_lowercase()).collect();
     let made = make(output, &change.add, &create, control)?;
     let added: Vec<String> =
         change.add.iter().filter_map(|p| Some(p.canonicalize().ok()?.file_name()?.to_str()?.into())).collect();
@@ -375,6 +376,11 @@ fn edit_zip(
             let password: &Password = options.password.as_ref().ok_or(Error::Password { wrong: false })?;
             old.try_password(Some(password), |_| true)?;
             create.password = Some(password.clone());
+        }
+        for name in old.entries.iter().filter_map(|e| sanitize(&e.info.name).ok()) {
+            let name = name.to_string().to_lowercase();
+            create.taken.extend(name.match_indices('/').map(|(i, _)| name[..i].to_owned()));
+            create.taken.insert(name);
         }
         let path = work.0.join("added.zip");
         report = create_zip(&path, &change.add, &create, control)?;

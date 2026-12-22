@@ -581,7 +581,13 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             Ok(report)
         }),
         Task::Edit { archive, change, options, done } => match edit(&archive, &change, &options, control) {
-            Ok(r) => Outcome { title: done, problems: r.problems, result: Some(archive), ..Default::default() },
+            Ok(r) => {
+                let more = |n: usize| if n > 1 { format!(", and {} more like it", n - 1) } else { String::new() };
+                // A change that went well only shows its title.
+                let title = r.notes.first().map(|one| format!("{done}, but {one}{}.", more(r.notes.len())));
+                let title = title.unwrap_or(done);
+                Outcome { title, problems: r.problems, result: Some(archive), ..Default::default() }
+            }
             Err(e @ Error::Password { wrong }) => {
                 Outcome { locked: vec![(archive, explain(&e))], wrong_password: wrong, ..Default::default() }
             }

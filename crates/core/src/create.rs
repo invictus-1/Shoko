@@ -4,7 +4,7 @@
 //! Archive creation. Big files are cut into pieces and small ones grouped, so both use all cores.
 
 use crate::index::{self, Item};
-use crate::output::{create_numbered, printable};
+use crate::output::{create_numbered, numbered, printable};
 use crate::parts;
 use crate::platform::{PATIENCE, read_exact_at, rename};
 use crate::secret::{AES_FIELD, Password, Seal};
@@ -13,7 +13,7 @@ use crate::{Control, Error, Result, pipeline};
 use flate2::{Compress, Compression, FlushCompress, Status};
 use rawzip::extra_fields::ExtraFieldId;
 use rawzip::{CompressionMethod, DataDescriptorOutput, Header, ZipArchiveWriter, time::UtcDateTime};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +46,8 @@ pub struct CreateOptions {
     /// The contents of this folder go in too. Where names clash, the inputs win and the file here is deleted.
     /// The second part gives folders their dates back, in seconds since 1970.
     pub base: Option<(PathBuf, HashMap<String, u64>)>,
+    /// Names in lowercase that the archive already has. Files that need a number don't get one of these.
+    pub taken: HashSet<String>,
 }
 
 impl Default for CreateOptions {
@@ -58,6 +60,7 @@ impl Default for CreateOptions {
             folder: String::new(),
             split: None,
             base: None,
+            taken: HashSet::new(),
         }
     }
 }
@@ -94,10 +97,35 @@ fn unix_secs(meta: &fs::Metadata) -> u64 {
     since.map_or(0, |d| d.as_secs())
 }
 
-fn scan(inputs: &[PathBuf], folder: &str, control: &Control, problems: &mut Vec<String>) -> Result<Vec<Source>> {
+type Top = (PathBuf, String, fs::Metadata);
+
+/// Files from different folders can have the same name. The second one gets a number, which is not in `taken`.
+fn tell_apart(tops: &mut [Top], folder: &str, taken: &HashSet<String>, notes: &mut Vec<String>) {
+    let mut all: HashSet<String> = tops.iter().map(|t| t.1.to_lowercase()).collect();
+    let mut seen = HashSet::new();
+    for (path, name, meta) in tops {
+        if seen.insert(name.to_lowercase()) {
+            continue;
+        }
+        let plain = path.file_name().unwrap_or_default().to_string_lossy();
+        let number = |n| if meta.is_dir() { format!("{plain} ({n})") } else { numbered(&plain, n) };
+        let full = |name: String| if folder.is_empty() { name } else { format!("{folder}/{name}") };
+        let free = |n: &String| !taken.contains(&n.to_lowercase()) && all.insert(n.to_lowercase());
+        *name = (2..).map(|n| full(number(n))).find(free).unwrap_or_default();
+        notes.push(format!("there is more than one {}, so one was saved as {}", printable(&plain), printable(name)));
+    }
+}
+
+fn scan(
+    inputs: &[PathBuf],
+    folder: &str,
+    control: &Control,
+    problems: &mut Vec<String>,
+    apart: impl FnOnce(&mut [Top]),
+) -> Result<Vec<Source>> {
     let mut found = Vec::new();
     let mut stack = Vec::new();
-    for input in inputs.iter().rev() {
+    for input in inputs {
         let full = fs::canonicalize(input).map_err(|e| Error::io(input, e))?;
         let name = full.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         let name = name.ok_or_else(|| Error::Unsupported(format!("{} cannot be archived", input.display())))?;
@@ -105,6 +133,8 @@ fn scan(inputs: &[PathBuf], folder: &str, control: &Control, problems: &mut Vec<
         let meta = fs::metadata(&full).map_err(|e| Error::io(input, e))?;
         stack.push((full, name, meta));
     }
+    apart(&mut stack);
+    stack.reverse();
     while let Some((path, name, meta)) = stack.pop() {
         control.check()?;
         let is_dir = meta.is_dir();
@@ -161,7 +191,7 @@ fn join_base(
         return Err(Error::Unsupported(format!("replacing a folder with a file, or the other way round ({name})")));
     }
     let contents = fs::read_dir(base).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>());
-    let mut all = scan(&contents.map_err(|e| Error::io(base, e))?, "", control, problems)?;
+    let mut all = scan(&contents.map_err(|e| Error::io(base, e))?, "", control, problems, |_| {})?;
     all.append(&mut sources);
     Ok(all)
 }
@@ -371,7 +401,9 @@ fn write_output(
 ) -> Result<CreateReport> {
     let mut problems = Vec::new();
     // Scanned before the output exists, so an archive never tries to contain itself.
-    let mut sources = scan(inputs, &options.folder, control, &mut problems)?;
+    let mut notes = Vec::new();
+    let apart = |tops: &mut [Top]| tell_apart(tops, &options.folder, &options.taken, &mut notes);
+    let mut sources = scan(inputs, &options.folder, control, &mut problems, apart)?;
     if let Some((base, dates)) = &options.base {
         let own = problems.len();
         sources = join_base(base, sources, control, &mut problems)?;
@@ -411,7 +443,7 @@ fn write_output(
     }
     let bytes_out = sink.len;
     let (output, parts) = sink.finish()?;
-    Ok(CreateReport { output, parts, files, bytes_in, bytes_out, problems, notes: Vec::new() })
+    Ok(CreateReport { output, parts, files, bytes_in, bytes_out, problems, notes })
 }
 
 // ---------------------------------------------------------------- .zip

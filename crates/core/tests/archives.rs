@@ -1376,6 +1376,47 @@ fn a_cab_goes_on_right_after_a_file_that_could_not_be_written() {
     assert_eq!(fs::read(t.join("o/c.txt")).unwrap(), b"right");
 }
 
+#[test]
+fn files_of_the_same_name_get_a_number() {
+    let t = Temp::new();
+    for (name, text) in
+        [("a/notes.txt", "a"), ("b/Notes.txt", "b"), ("c/notes (2).txt", "c"), ("a/v1.2/x", "ax"), ("b/v1.2/x", "bx")]
+    {
+        fs::create_dir_all(t.join(name).parent().unwrap()).unwrap();
+        fs::write(t.join(name), text).unwrap();
+    }
+    let inputs = ["a/notes.txt", "b/Notes.txt", "c/notes (2).txt", "a/v1.2", "b/v1.2"].map(|n| t.join(n));
+    let old = ["c/notes (2).txt"].map(|n| t.join(n));
+    let text = |s: &str| Some(s.as_bytes().to_vec());
+    let makers: [(&str, Make); 3] = [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast)];
+    for (name, make) in makers {
+        let made = make(&t.join(name), &inputs, &Default::default(), &Control::default()).unwrap();
+        assert_eq!((made.notes.len(), made.problems.len()), (2, 0), "{name}: {made:?}");
+        let out = t.join(&format!("{name}-out"));
+        let report = x(&t.join(name), &out, &direct()).unwrap();
+        assert!(report.notes.is_empty(), "{name}: {report:?}");
+        let want = [
+            ("Notes (3).txt", text("b")),
+            ("notes (2).txt", text("c")),
+            ("notes.txt", text("a")),
+            ("v1.2", None),
+            ("v1.2 (2)", None),
+            ("v1.2 (2)/x", text("bx")),
+            ("v1.2/x", text("ax")),
+        ];
+        assert_eq!(tree(&out), want.clone().map(|(n, d)| (n.to_owned(), d)), "{name}");
+
+        // The number doesn't take a name that the archive already has.
+        let archive = t.join(&format!("old-{name}"));
+        make(&archive, &old, &Default::default(), &Control::default()).unwrap();
+        let change = Change { add: inputs[..2].to_vec(), ..Default::default() };
+        assert_eq!(edit(&archive, &change, &direct(), &Control::default()).unwrap().notes.len(), 1, "{name}");
+        let out = t.join(&format!("{name}-old"));
+        x(&archive, &out, &direct()).unwrap();
+        assert_eq!(tree(&out), want[..3].iter().map(|(n, d)| (n.to_string(), d.clone())).collect::<Vec<_>>(), "{name}");
+    }
+}
+
 /// `git archive`, and so GitHub, puts a remark in front of the files.
 #[test]
 fn a_remark_for_the_whole_tar_is_no_file() {
