@@ -240,6 +240,7 @@ fn the_disk_is_asked_once_for_each_name() {
     let start = Instant::now();
     (0..10).for_each(|_| d.draw(vec![]));
     assert!(start.elapsed() < Duration::from_millis(300), "the window doesn't wait");
+    d.until("the question", |_| ASKED.load(Relaxed) > 0);
     assert_eq!(ASKED.load(Relaxed), 1);
     if let Some(Dialog::Create(new)) = &mut d.app.dialog {
         new.name = "b".into();

@@ -79,9 +79,14 @@ Settings, Problems shows what went wrong lately. It is in `%LOCALAPPDATA%\Shoko\
   typed. Wrong passwords are not noted at all.
 - Nothing is sent. Entries go after 30 days, the list can be switched off, and uninstalling removes it.
 - Only one Shoko keeps the list. Others that are open hand it four numbers in a small file.
-- A Shoko that was started as administrator notes nothing, because a planted link could make it write elsewhere. For the
-  same reason an uninstaller with those rights removes only files and folders with Shoko's own names, and nothing behind a
-  link.
+
+## Administrator rights
+
+- Shoko's window, setup and uninstaller stop at once when they are started with "Run as administrator", before they read
+  or write anything. With those rights, a planted link could make them write where only administrators may. Where Windows
+  gives every program these rights, they start.
+- To unpack into a protected folder, use the command line program (`crates/cli`) in a terminal with those rights.
+- Uninstalling removes only files and folders with Shoko's own names, and nothing behind a link.
 
 ## How it is checked
 

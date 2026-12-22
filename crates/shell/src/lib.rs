@@ -109,8 +109,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Foundation::{
-    CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, FILETIME, HANDLE, HWND,
-    LPARAM, LRESULT, POINT, S_OK, WPARAM,
+    CloseHandle, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, ERROR_ALREADY_EXISTS,
+    FILETIME, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, S_OK, WPARAM,
 };
 use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull,
@@ -130,7 +130,9 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcessToken,
+};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, Common::ITEMIDLIST, DefSubclassProc, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
@@ -138,8 +140,8 @@ use windows::Win32::UI::Shell::{
     SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SetWindowSubclass, ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DisableProcessWindowsGhosting, GetCursorPos, GetWindowThreadProcessId, SW_SHOWNORMAL, WM_ENDSESSION,
-    WindowFromPoint,
+    DisableProcessWindowsGhosting, GetCursorPos, GetWindowThreadProcessId, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, SW_SHOWNORMAL, WM_ENDSESSION, WindowFromPoint,
 };
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, PCWSTR, Ref, Result, implement, w};
 
@@ -203,6 +205,55 @@ pub fn raised() -> bool {
         let asked = GetTokenInformation(token, TokenElevationType, into, room, &mut size);
         let _ = CloseHandle(token);
         asked.is_err() || kind == TokenElevationTypeFull
+    }
+}
+
+/// How a Shoko with an administrator's rights says that it won't go on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Refusal {
+    /// Another program reads the answer.
+    Silent,
+    /// Explorer starts one Shoko for each selected file. One message is enough.
+    Once,
+    Message,
+}
+
+/// The code to end with right away if someone chose "Run as administrator". What Shoko writes for one person would
+/// then go wherever a link leads that any program of that person may put there. Ask before anything is read or written.
+pub fn refused(how: Refusal) -> Option<i32> {
+    let (tell, code) = refusal(raised(), how)?;
+    if tell {
+        normal_start(how == Refusal::Once);
+    }
+    Some(code)
+}
+
+/// Whether to show the message, and the code to end with. Somebody who was told needs no error as well.
+fn refusal(raised: bool, how: Refusal) -> Option<(bool, i32)> {
+    raised.then_some((how != Refusal::Silent, i32::from(how == Refusal::Silent)))
+}
+
+#[test]
+fn only_a_raised_start_is_refused() {
+    for how in [Refusal::Silent, Refusal::Once, Refusal::Message] {
+        assert_eq!(refusal(false, how), None);
+    }
+    assert_eq!(refusal(true, Refusal::Silent), Some((false, 1)));
+    assert_eq!(refusal(true, Refusal::Once), Some((true, 0)));
+    assert_eq!(refusal(true, Refusal::Message), Some((true, 0)));
+}
+
+fn normal_start(once: bool) {
+    let text = w!(
+        "Close this window and open Shoko normally, without Run as administrator. This also applies to setup and removal."
+    );
+    // SAFETY: plain calls with fixed texts. Windows takes the mutex back when the program ends.
+    unsafe {
+        let _shown = CreateMutexW(None, false, w!("Local\\Shoko normal start"));
+        if once && GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        MessageBoxW(None, text, w!("Shoko"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 

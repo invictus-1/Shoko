@@ -29,7 +29,8 @@ Free · No ads · No administrator needed
 ## Install
 
 Run `Shoko-Setup.exe`. It installs for your account only. It isn't signed with a paid certificate, so Windows may warn the
-first time: choose **More info**, then **Run anyway**.
+first time: choose **More info**, then **Run anyway**. Open Shoko, its setup and its uninstaller normally: they don't start
+with **Run as administrator**.
 
 <br clear="right">
 

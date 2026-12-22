@@ -191,7 +191,7 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
     put_in_place(&new, &exe).map_err(|e| e.map_or_else(|| "Shoko is busy. Close it, then try again.".into(), cant))?;
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
         // The old place may be a link too, so the same care as when uninstalling.
-        if remove_files(&old.dir, shoko_shell::raised()).is_err()
+        if remove_files(&old.dir).is_err()
             && let Ok(mut job) = job.lock()
         {
             job.stays = Some(old.dir);
@@ -586,11 +586,10 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
     }
     step(job, 0.05, "Removing files");
     let exe = places.exe();
-    let raised = shoko_shell::raised();
     if !installed(places).is_some_and(|item| same(&item.dir, &places.dir)) {
         return Err("Shoko couldn't confirm its registered location. Nothing was removed.".into());
     }
-    remove_files(&places.dir, raised)?;
+    remove_files(&places.dir)?;
     step(job, 0.4, "Removing shortcuts");
     remove_shortcut(&places.start_menu.join(LINK), &exe);
     remove_shortcut(&places.desktop.join(LINK), &exe);
@@ -601,8 +600,8 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
         win::refresh_explorer();
     }
     step(job, 0.85, "Tidying up");
-    forget(&places.roaming.join("Shoko"), &places.local.join("Shoko"), raised);
-    forget_copies(&places.copies, raised);
+    forget(&places.roaming.join("Shoko"), &places.local.join("Shoko"));
+    forget_copies(&places.copies);
     step(job, 1.0, "Done");
     Ok(())
 }
@@ -611,7 +610,7 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
 /// folder. Only files Shoko makes go, never whatever else is there.
 ///
 /// Never assume a linked profile or subfolder belongs to this app.
-fn forget(roaming: &Path, local: &Path, _raised: bool) {
+fn forget(roaming: &Path, local: &Path) {
     let trusted = |dir: &Path| checked_path(dir, true) && dir.is_dir();
     if trusted(roaming) {
         for name in ["recent.txt", "settings.txt"] {
@@ -650,10 +649,9 @@ fn forget(roaming: &Path, local: &Path, _raised: bool) {
     let _ = fs::remove_dir(local);
 }
 
-/// Only verified job contents. Uninstall must not trust a user's temporary
-/// folder with elevated rights, or remove the folder just because it is named Shoko.
-fn forget_copies(copies: &Path, raised: bool) {
-    if !raised && checked_path(copies, true) {
+/// Only verified job contents. A folder doesn't go just because it is named Shoko.
+fn forget_copies(copies: &Path) {
+    if checked_path(copies, true) {
         shoko_shell::copies::sweep(copies, false);
         let _ = fs::remove_dir(copies);
     }
@@ -689,7 +687,7 @@ fn check_location(dir: &Path) -> Result<(), String> {
 }
 
 #[test]
-fn both_modes_require_plain_paths() {
+fn only_plain_paths_will_do() {
     assert!(ordinary(0x10, false, true));
     assert!(ordinary(0x80, false, false));
     // A reparse point that isn't a link, like a OneDrive folder or file on demand, is ordinary.
@@ -703,8 +701,8 @@ fn both_modes_require_plain_paths() {
     assert!(check_location(&root).is_err());
 }
 
-/// Check first in both modes, including the parents of a moved installation.
-fn remove_files(dir: &Path, _raised: bool) -> Result<(), String> {
+/// Check first, including the parents of a moved installation.
+fn remove_files(dir: &Path) -> Result<(), String> {
     check_location(dir)?;
     if !installation(dir) {
         return Err("Shoko couldn't verify its files here. Nothing was removed.".into());
@@ -770,17 +768,15 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::File::create_new(dir.join("page")).unwrap();
         fs::File::create_new(copies.join("keep")).unwrap();
-        forget_copies(&copies, false);
+        forget_copies(&copies);
         assert!(dir.join("page").exists());
         shoko_shell::copies::finished(&dir, &["page".into()].into());
-        forget_copies(&copies, true);
-        assert!(dir.join("page").exists());
-        forget_copies(&copies, false);
+        forget_copies(&copies);
         assert!(!dir.exists() && copies.join("keep").exists());
     }
 
     #[test]
-    fn a_linked_install_folder_is_left_alone_in_both_modes() {
+    fn a_linked_install_folder_is_left_alone() {
         let root = std::env::temp_dir().join(format!("shoko-install-link-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let (dir, other) = (root.join("Shoko"), root.join("other"));
@@ -789,15 +785,12 @@ mod tests {
             fs::write(other.join(name), "made up").unwrap();
         }
         link(&dir, &other);
-        remove_files(&dir, true).unwrap_err();
+        remove_files(&dir).unwrap_err();
         let left = |d: &Path| fs::read_dir(d).unwrap().count();
         assert!(other.join(EXE).exists() && other.join(UNINSTALLER).exists());
         assert_eq!(left(&other), 4);
         assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
-        remove_files(&dir, false).unwrap_err();
-        assert!(other.join(EXE).exists() && other.join(UNINSTALLER).exists());
-        assert_eq!(left(&other), 4);
-        // A real folder goes as before, with an administrator's rights too.
+        // A real folder goes as before.
         fs::remove_dir(&dir).unwrap_or_else(|_| drop(fs::remove_file(&dir)));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join(EXE), "MZ made up").unwrap();
@@ -805,7 +798,7 @@ mod tests {
         for (name, text) in NOTICES {
             fs::write(dir.join(name), text).unwrap();
         }
-        remove_files(&dir, true).unwrap();
+        remove_files(&dir).unwrap();
         assert!(!dir.exists());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -816,36 +809,31 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let (mine, other) = (root.join("mine"), root.join("other"));
         let (roaming, local) = (mine.join("roaming"), mine.join("local"));
-        for raised in [false, true] {
-            fill(&mine);
-            forget(&roaming, &local, raised);
-            assert!(!roaming.exists() && !local.exists());
-        }
+        fill(&mine);
+        forget(&roaming, &local);
+        assert!(!roaming.exists() && !local.exists());
         // Someone else's file stays, and the folder with it.
         fill(&mine);
         fs::write(local.join(r"Problems\theirs.txt"), "x").unwrap();
-        forget(&roaming, &local, false);
+        forget(&roaming, &local);
         let left = |d: &Path| fs::read_dir(d).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
         assert_eq!((left(&local), left(&local.join("Problems"))), (vec!["Problems".into()], vec!["theirs.txt".into()]));
         fs::remove_dir_all(&local).unwrap();
-        // With an administrator's rights, only what is surely Shoko's goes from the scratch folder too.
+        // Only what is surely Shoko's goes from the scratch folder too.
         fill(&mine);
         fs::write(local.join(r"spool\zip\theirs.txt"), "x").unwrap();
         fs::write(local.join(r"spool\theirs.txt"), "x").unwrap();
-        forget(&roaming, &local, true);
+        forget(&roaming, &local);
         assert!(local.join(r"spool\zip\theirs.txt").exists() && local.join(r"spool\theirs.txt").exists());
         fs::remove_dir_all(&local).unwrap();
 
-        // Links in place of the folders: an administrator's rights aren't used behind them.
+        // Links in place of the folders: nothing behind them is touched.
         fill(&other);
         link(&roaming, &other.join("roaming"));
         link(&local, &other.join("local"));
-        forget(&roaming, &local, true);
+        forget(&roaming, &local);
         assert!(other.join(r"roaming\settings.txt").exists() && other.join(r"local\Problems\problems.txt").exists());
         assert!(other.join(r"local\spool\zip\leader").exists());
-        // The same stop applies without administrator rights.
-        forget(&roaming, &local, false);
-        assert!(other.join(r"roaming\settings.txt").exists() && other.join(r"local\Problems").exists());
 
         // The same one folder further down.
         fs::remove_dir_all(&mine).unwrap();
@@ -853,11 +841,9 @@ mod tests {
         fs::create_dir_all(&local).unwrap();
         link(&local.join("Problems"), &other.join(r"local\Problems"));
         link(&local.join("spool"), &other.join(r"local\spool"));
-        forget(&roaming, &local, true);
+        forget(&roaming, &local);
         assert!(other.join(r"local\Problems\problems.txt").exists());
         assert!(other.join(r"local\spool\zip\leader").exists());
-        forget(&roaming, &local, false);
-        assert!(other.join(r"local\spool").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
@@ -880,7 +866,7 @@ fn removal_chain(root: &std::path::Path, check: impl FnMut(&std::path::Path) -> 
 }
 
 #[test]
-fn both_modes_stop_before_a_linked_root() {
+fn removing_stops_before_a_linked_root() {
     use std::path::Path;
     let root = Path::new(r"Q:\Sample\Books\Local");
     assert!(removal_chain(root, |_| true));

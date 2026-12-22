@@ -21,9 +21,6 @@ pub fn data_dir(variable: &str) -> Option<PathBuf> {
 /// The files this process should handle. Empty if another one is taking care of them. `missing` gets the ones that
 /// were selected too, but that Windows did not hand over.
 pub fn gather(verb: &str, files: Vec<PathBuf>, missing: &mut Vec<String>) -> Vec<PathBuf> {
-    if shoko_shell::raised() {
-        return files;
-    }
     match data_dir("LOCALAPPDATA") {
         Some(dir) => gather_in(&dir.join("spool").join(verb), files, shoko_shell::running_for(), missing),
         None => files,

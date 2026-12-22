@@ -33,6 +33,7 @@ mod spool;
 mod updates;
 
 use jobs::{Job, Pack, Task};
+use shoko_shell::Refusal;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -45,15 +46,40 @@ fn main() -> eframe::Result {
     result
 }
 
+/// What Explorer starts once for each selected file.
+const MENU: [&str; 7] = ["zip", "7z", "fast", "add", "extract-here", "convert", "test"];
+
+fn how_to_refuse(verb: Option<&str>) -> Refusal {
+    match verb {
+        Some(v) if late::Question::from_verb(v).is_some() => Refusal::Silent,
+        Some(_) => Refusal::Once,
+        _ => Refusal::Message,
+    }
+}
+
+#[test]
+fn a_refusal_is_said_once_and_never_by_a_helper() {
+    let how = |verbs: &[&str]| verbs.iter().map(|v| how_to_refuse(Some(v))).collect::<Vec<_>>();
+    assert_eq!(how(&["ask-password", "ask-again", "ask-anyway"]), [Refusal::Silent; 3]);
+    assert_eq!(how(&MENU), [Refusal::Once; 7]);
+    assert_eq!(how(&["extract"]), [Refusal::Once]);
+    assert_eq!(how_to_refuse(None), Refusal::Message);
+}
+
 fn run() -> eframe::Result {
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let verb = args.first().and_then(|a| a.to_str()).and_then(|a| a.strip_prefix("--")).map(str::to_owned);
+    // The second Shoko in a drop only asks, and the first one waits for its answer.
+    let asks = verb.as_deref().is_some_and(|v| late::Question::from_verb(v).is_some());
+    if let Some(code) = shoko_shell::refused(how_to_refuse(verb.as_deref())) {
+        std::process::exit(code);
+    }
     if verb.is_some() {
         args.remove(0);
     }
     args = args.into_iter().map(|a| std::path::absolute(&a).unwrap_or(a)).collect();
     // Explorer starts one Shoko per selected file; only one of them gets to continue.
-    if let Some(verb @ ("zip" | "7z" | "fast" | "add" | "extract-here" | "convert" | "test")) = verb.as_deref() {
+    if let Some(verb) = verb.as_deref().filter(|v| MENU.contains(v)) {
         let mut missing = Vec::new();
         args = spool::gather(verb, args, &mut missing);
         if !missing.is_empty() {
@@ -69,10 +95,7 @@ fn run() -> eframe::Result {
             return Ok(());
         }
     }
-    // The second Shoko in a drop only asks. One that runs as administrator could be led to write in a folder
-    // only administrators may, by a link someone else put there.
-    let asks = verb.as_deref().is_some_and(|v| late::Question::from_verb(v).is_some());
-    let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !asks && !shoko_shell::raised());
+    let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !asks);
     let crashed = folder.is_some_and(|dir| shoko_problems::start(&dir, shoko_core::guarded));
     let settings = settings::Shared::load();
     let job = |task| app::Start::Job(Box::new(Job::start(task)));

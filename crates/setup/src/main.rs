@@ -101,6 +101,10 @@ fn main() -> eframe::Result {
     win::only_windows_libraries();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
+    let how = if has("--quiet") { shoko_shell::Refusal::Silent } else { shoko_shell::Refusal::Message };
+    if let Some(code) = shoko_shell::refused(how) {
+        std::process::exit(code);
+    }
     let test = std::env::var_os("SHOKO_SETUP_SELFTEST").map(PathBuf::from);
     let exe = std::env::current_exe().unwrap_or_default();
     let installed_copy = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(install::UNINSTALLER));

@@ -744,7 +744,12 @@ fn failed(e: Error, title: &str) -> Outcome {
 }
 
 pub fn explain(e: &Error) -> String {
-    let text = e.to_string();
+    let mut text = e.to_string();
+    if let Error::Io { source, .. } = e
+        && source.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        text.push_str(". Windows doesn't let Shoko use this place, or another program has it open.");
+    }
     let mut chars = text.chars();
     // Windows paths keep their case; sentences get a capital.
     match chars.next() {
@@ -897,6 +902,14 @@ mod tests {
         assert!(work(false, only_with_warning).problems.is_empty());
         assert_eq!(work(true, only_with_warning).problems.len(), 1);
         assert!(work(true, |r| r).unmarked && !work(false, |r| r).unmarked);
+    }
+
+    #[test]
+    fn a_protected_folder_is_explained() {
+        let denied = |kind| Error::Io { context: "C:\\made up".into(), source: std::io::Error::from(kind) };
+        let text = explain(&denied(std::io::ErrorKind::PermissionDenied));
+        assert!(text.starts_with("C:\\made up: ") && text.contains("Windows doesn't let Shoko use this place"));
+        assert!(!explain(&denied(std::io::ErrorKind::StorageFull)).contains("Windows doesn't"));
     }
 
     #[test]

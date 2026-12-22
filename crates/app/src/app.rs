@@ -408,9 +408,6 @@ impl App {
         }
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
-            if shoko_shell::raised() {
-                return;
-            }
             let left = shoko_core::tidy_up();
             if !small {
                 if !left.is_empty() && left_over.0.send(left).is_ok() {
@@ -1478,9 +1475,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        if let Some(place) = self.main_window.and_then(shoko_shell::placement)
-            && !shoko_shell::raised()
-        {
+        if let Some(place) = self.main_window.and_then(shoko_shell::placement) {
             Settings::remember_window(place);
         }
         if let Some(job) = &self.job {
