@@ -95,6 +95,7 @@ pub(crate) struct Output<'a> {
     produced: AtomicU64,
     skipped: AtomicU64,
     files: AtomicU64,
+    folders: AtomicU64,
     dirs: Mutex<HashMap<PathBuf, crate::HeldDirectory>>,
     created: Mutex<HashSet<PathBuf>>,
     /// Lowercased paths taken by this archive, with the last number handed out for each.
@@ -136,6 +137,7 @@ impl<'a> Output<'a> {
             produced: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
             files: AtomicU64::new(0),
+            folders: AtomicU64::new(0),
             dirs: Mutex::default(),
             created: Mutex::default(),
             claimed: Mutex::default(),
@@ -248,7 +250,12 @@ impl<'a> Output<'a> {
                 continue;
             }
             match fs::create_dir(&at) {
-                Ok(()) => self.remember_copy(&at, None),
+                Ok(()) => {
+                    self.remember_copy(&at, None);
+                    // One entry can ask for two hundred of them, and each takes about 1 KB on the disk.
+                    self.limits.check_entries(self.folders.fetch_add(1, Relaxed) + 1)?;
+                    self.skip(1024)?;
+                }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     let meta = fs::symlink_metadata(&at).map_err(|e| Error::io(&at, e))?;
                     if meta.file_type().is_symlink() {
@@ -365,7 +372,7 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// Counts data that had to be unpacked only to reach what comes after it.
+    /// Counts what isn't in the report: folders, and data that had to be unpacked only to reach what comes after it.
     pub fn skip(&self, n: usize) -> Result<()> {
         self.control.check()?;
         let total = self.skipped.fetch_add(n as u64, Relaxed) + n as u64;

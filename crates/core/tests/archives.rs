@@ -1224,3 +1224,17 @@ fn a_disc_that_only_leads_in_circles_is_refused() {
     control.cancel();
     assert!(matches!(look("stop.iso", disc_with(80, 20), &control), Err(Error::Cancelled)));
 }
+
+#[test]
+fn endless_folders_are_stopped() {
+    let t = Temp::new();
+    let names: Vec<String> = (0..20).map(|i| format!("{i}/{}a.txt", "a/".repeat(99))).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"a"[..])).collect();
+    fs::write(t.join("f.tar"), plain_tar(&files)).unwrap();
+    let go = |limits| x(&t.join("f.tar"), &t.join("o"), &ExtractOptions { limits, ..direct() });
+    assert!(matches!(go(Limits { max_entries: 500, ..Default::default() }), Err(Error::Limit(_))));
+    // Each takes room on the disk too, so the question about a bomb comes in time.
+    assert!(matches!(go(Limits { ratio_floor: 1 << 20, max_ratio: 2, ..Default::default() }), Err(Error::Bomb(_))));
+    assert_eq!(fs::read_dir(t.join("o")).unwrap().count(), 0);
+    assert_eq!(go(Limits::default()).unwrap().files, 20);
+}
