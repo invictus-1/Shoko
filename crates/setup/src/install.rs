@@ -29,6 +29,8 @@ pub struct Places {
     local: PathBuf,
     /// Where Shoko unpacks what is opened or dragged straight out of an archive.
     pub copies: PathBuf,
+    /// Where Shoko notes what it is working on. See `crates/core/src/tidy.rs`.
+    work: PathBuf,
     /// Goes before every registry path. Empty for a real install.
     pub root: String,
 }
@@ -44,6 +46,7 @@ impl Places {
             roaming: get(Folder::Roaming),
             local,
             copies: std::env::temp_dir().join("Shoko"),
+            work: std::env::temp_dir().join("Shoko-work"),
             root: String::new(),
         };
         if let Some(existing) = installed(&places) {
@@ -61,6 +64,7 @@ impl Places {
             roaming: dir.join("Roaming"),
             local: dir.join("Local"),
             copies: dir.join("Temp").join("Shoko"),
+            work: dir.join("Temp").join("Shoko-work"),
             root: format!(r"Software\Shoko-selftest-{}\", std::process::id()),
         }
     }
@@ -187,6 +191,7 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
         // Our own folder, checked: what an earlier update set aside or a crash left half-written can go.
         sweep_stages(dir);
     }
+    let first = !occupied;
     let new = write_stage(dir, EXE, bytes).map_err(cant)?;
     put_in_place(&new, &exe).map_err(|e| e.map_or_else(|| "Shoko is busy. Close it, then try again.".into(), cant))?;
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
@@ -204,6 +209,11 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     if !same(&me, &uninstaller) {
         replace(dir, UNINSTALLER, &fs::read(me).map_err(cant)?).map_err(cant)?;
+    }
+
+    if first {
+        // A first try that was cut off left its half-written programs. The notices have names anyone could use.
+        sweep(dir, |file| [EXE, UNINSTALLER].iter().any(|name| is_stage_of(file, name)));
     }
 
     step(job, 0.6, "Adding shortcuts");
@@ -347,20 +357,26 @@ fn write_stage(dir: &Path, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
 /// Whether `file` is one of ours being written or set aside: `<our name>.new` or `.old` (older setups), or
 /// `<our name>.<hex>.new` or `.old`.
 fn is_stage(file: &str) -> bool {
-    [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|name| {
-        let Some(rest) = file.strip_prefix(name).and_then(|r| r.strip_prefix('.')) else { return false };
-        let stamp = rest.strip_suffix(".new").or_else(|| rest.strip_suffix(".old"));
-        matches!(rest, "new" | "old")
-            || stamp.is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    })
+    [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|name| is_stage_of(file, name))
+}
+
+fn is_stage_of(file: &str, name: &str) -> bool {
+    let Some(rest) = file.strip_prefix(name).and_then(|r| r.strip_prefix('.')) else { return false };
+    let stamp = rest.strip_suffix(".new").or_else(|| rest.strip_suffix(".old"));
+    matches!(rest, "new" | "old")
+        || stamp.is_some_and(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Only in Shoko's own folder, after it was checked: removes plain files `is_stage` knows. One still in use (a
 /// Shoko window open since before the last update) stays until next time.
 fn sweep_stages(dir: &Path) {
+    sweep(dir, is_stage);
+}
+
+fn sweep(dir: &Path, ours: impl Fn(&str) -> bool) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let plain = entry.path().symlink_metadata().is_ok_and(|m| m.is_file() && !shoko_shell::is_link(&m));
-        if plain && entry.file_name().to_str().is_some_and(is_stage) {
+        if plain && entry.file_name().to_str().is_some_and(&ours) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -458,9 +474,22 @@ fn a_missing_program_can_be_repaired_and_removed() {
     assert_eq!(fs::read(&exe).unwrap(), b"theirs");
     fs::remove_file(&exe).unwrap();
     assert!(trial.registered());
+    fs::create_dir_all(trial.1.work.join("turns")).unwrap();
     uninstall(&trial.1, &Default::default()).unwrap();
-    assert!(!trial.registered() && !trial.1.dir.exists());
+    assert!(!trial.registered() && !trial.1.dir.exists() && !trial.1.work.exists());
     assert!(uninstall(&trial.1, &Default::default()).is_err(), "nothing is registered any more");
+}
+
+#[test]
+fn a_first_try_that_was_cut_off_leaves_nothing() {
+    let trial = Trial::new("cut");
+    let dir = &trial.1.dir;
+    fs::create_dir_all(dir).unwrap();
+    let ours = [dir.join("Shoko.exe.18c0ffee.new"), dir.join("Uninstall Shoko.exe.18c0ffee.new")];
+    let theirs = [dir.join("LICENSE.txt.new"), dir.join("Shoko.exe.mine.new")];
+    ours.iter().chain(&theirs).for_each(|f| fs::write(f, "half").unwrap());
+    trial.install().unwrap();
+    assert!(!ours.iter().any(|f| f.exists()) && theirs.iter().all(|f| f.exists()));
 }
 
 #[test]
@@ -602,6 +631,7 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
     step(job, 0.85, "Tidying up");
     forget(&places.roaming.join("Shoko"), &places.local.join("Shoko"));
     forget_copies(&places.copies);
+    forget_work(&places.work);
     step(job, 1.0, "Done");
     Ok(())
 }
@@ -655,6 +685,61 @@ fn forget_copies(copies: &Path) {
         shoko_shell::copies::sweep(copies, false);
         let _ = fs::remove_dir(copies);
     }
+}
+
+/// The files for taking turns, and notes about work that is over. A note about something that is still there stays, so
+/// a later Shoko can find it. Whatever another Shoko has locked is in use.
+fn forget_work(work: &Path) {
+    let trusted = |dir: &Path| checked_path(dir, true) && dir.is_dir();
+    let remove = |path: PathBuf, over: &dyn Fn(&fs::File) -> bool| {
+        let plain = path.symlink_metadata().is_ok_and(|m| m.is_file() && !shoko_shell::is_link(&m));
+        if plain
+            && let Ok(file) = fs::File::options().read(true).write(true).open(&path)
+            && file.try_lock().is_ok()
+            && over(&file)
+        {
+            let _ = fs::remove_file(&path);
+        }
+    };
+    if !trusted(work) {
+        return;
+    }
+    let (turns, notes) = (work.join("turns"), work.join("unfinished"));
+    if trusted(&turns) {
+        for row in 0..64 {
+            remove(turns.join(row.to_string()), &|file| file.metadata().is_ok_and(|m| m.len() == 0));
+        }
+        let _ = fs::remove_dir(turns);
+    }
+    if trusted(&notes) {
+        for note in fs::read_dir(&notes).into_iter().flatten().flatten() {
+            let name = note.file_name();
+            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".work")) {
+                remove(note.path(), &|file| work_is_over(file, id));
+            }
+        }
+        let _ = fs::remove_dir(notes);
+    }
+    let _ = fs::remove_dir(work);
+}
+
+/// The note says what it is about, and that is gone, although the folder around it is there. On a drive that was taken
+/// out, nobody knows.
+fn work_is_over(note: &fs::File, id: &str) -> bool {
+    use io::{BufRead, Read};
+    let mut lines = io::BufReader::new(note.take(1 << 17)).lines();
+    let mut line = || lines.next()?.ok();
+    let (Some(head), Some(stamp), Some(path)) = (line(), line(), line()) else { return false };
+    let path = Path::new(&path);
+    let name = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(".shoko-"));
+    id.len() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit())
+        && matches!(head.as_str(), "Shoko 2" | "Shoko 3")
+        && stamp.parse::<u128>().is_ok()
+        && path.is_absolute()
+        && name.and_then(|n| n.split_once('-')).is_some_and(|(_, own)| own == id)
+        && missing(path)
+        && path.parent().is_some_and(|p| p.symlink_metadata().is_ok())
 }
 
 /// `link` from `shoko_shell::is_link`: a junction, symbolic link or mount point. A OneDrive folder is not one.
@@ -773,6 +858,58 @@ mod tests {
         shoko_shell::copies::finished(&dir, &["page".into()].into());
         forget_copies(&copies);
         assert!(!dir.exists() && copies.join("keep").exists());
+    }
+
+    #[test]
+    fn finished_work_is_forgotten_and_the_rest_stays() {
+        let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("shoko-work-{id}"));
+        let work = root.join("Shoko-work");
+        let (turns, notes) = (work.join("turns"), work.join("unfinished"));
+        let fill = || {
+            fs::create_dir_all(&turns).unwrap();
+            fs::create_dir_all(&notes).unwrap();
+            for row in ["0", "63"] {
+                fs::write(turns.join(row), "").unwrap();
+            }
+        };
+        let note = |n: u32, folder: &Path| {
+            let (id, at) = (format!("{n:032x}"), notes.join(format!("{n:032x}.work")));
+            let path = folder.join(format!(".shoko-partial-{id}"));
+            fs::write(&at, format!("Shoko 3\n5\n{}\narchive ?\n", path.display())).unwrap();
+            (at, path)
+        };
+        fill();
+        note(1, &root);
+        forget_work(&work);
+        assert!(!work.exists());
+
+        fill();
+        let (over, _) = note(1, &root);
+        let (open, path) = note(2, &root);
+        fs::write(path, "half").unwrap();
+        let (away, _) = note(3, &root.join("a drive that was taken out"));
+        let (busy, _) = note(4, &root);
+        let held = fs::File::open(&busy).unwrap();
+        held.lock().unwrap();
+        let row = fs::File::open(turns.join("63")).unwrap();
+        row.lock().unwrap();
+        let theirs = [turns.join("64"), turns.join("1"), notes.join("theirs.work"), work.join("theirs.txt")];
+        theirs.iter().for_each(|f| fs::write(f, "theirs").unwrap());
+        forget_work(&work);
+        assert!(!over.exists() && !turns.join("0").exists());
+        assert!([open, away, busy, turns.join("63")].iter().chain(&theirs).all(|f| f.exists()));
+        drop((held, row));
+
+        // Never through a link.
+        let (mine, other) = (root.join("mine"), root.join("linked"));
+        fs::create_dir(&mine).unwrap();
+        link(&other, &work);
+        forget_work(&other);
+        link(&mine.join("turns"), &turns);
+        forget_work(&mine);
+        assert!(turns.join("63").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

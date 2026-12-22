@@ -86,7 +86,8 @@ Settings, Problems shows what went wrong lately. It is in `%LOCALAPPDATA%\Shoko\
   or write anything. With those rights, a planted link could make them write where only administrators may. Where Windows
   gives every program these rights, they start.
 - To unpack into a protected folder, use the command line program (`crates/cli`) in a terminal with those rights.
-- Uninstalling removes only files and folders with Shoko's own names, and nothing behind a link.
+- Uninstalling removes only files and folders with Shoko's own names, and nothing behind a link. In
+  `%TEMP%\Shoko-work`, notes about half-done work that still exists stay, so a later Shoko can clean it up.
 
 ## How it is checked
 

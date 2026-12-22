@@ -59,16 +59,17 @@ impl Recorded {
 
 // No file names or archive contents in the receipt. A missing, changed, linked or unreadable
 // item, even deep in a folder, invalidates the whole job. Cap the work on very large trees.
-fn fingerprint(dir: &Path) -> Option<(String, Vec<Recorded>)> {
+fn fingerprint(dir: &Path) -> Option<(Prints, Vec<Recorded>)> {
     if !plain(dir) {
         return None;
     }
-    let mut hash = DefaultHasher::new();
+    let (mut sum, mut hash) = (Sum::default(), DefaultHasher::new());
     let mut paths = Vec::new();
     let mut pending = vec![dir.to_owned()];
     let mut budget = 20_000usize;
     while let Some(path) = pending.pop() {
         let entry = Recorded::read(&path)?;
+        sum.add(&entry);
         entry.hash(&mut hash);
         let folder = entry.directory;
         paths.push(entry);
@@ -82,7 +83,73 @@ fn fingerprint(dir: &Path) -> Option<(String, Vec<Recorded>)> {
             pending.extend(entries);
         }
     }
-    Some((format!("Shoko copies 1\n{:016x}", hash.finish()), paths))
+    let old = format!("Shoko copies 1\n{:016x}", hash.finish());
+    Some((Prints { new: format!("Shoko copies 2\n{:032x}", sum.0), old }, paths))
+}
+
+/// What a receipt says about a job.
+struct Prints {
+    new: String,
+    /// As in Shoko 0.11.2 and older. Rust may change this sum at any time. Then those receipts fit nothing, and
+    /// their jobs stay.
+    old: String,
+}
+
+/// FNV-1a with 128 bits. It has to come out the same in every later Shoko.
+struct Sum(u128);
+
+impl Default for Sum {
+    fn default() -> Sum {
+        Sum(0x6c62272e07bb014262b821756295c58d)
+    }
+}
+
+impl Sum {
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u128::from(b)).wrapping_mul(0x0000000001000000000000000000013b);
+        }
+    }
+
+    fn add(&mut self, r: &Recorded) {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<u8> = r.path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect();
+        self.bytes(&(path.len() as u64 / 2).to_le_bytes());
+        self.bytes(&path);
+        for number in [r.created, r.changed, r.bytes] {
+            self.bytes(&number.to_le_bytes());
+        }
+        self.bytes(&[u8::from(r.directory)]);
+    }
+}
+
+#[test]
+fn the_sum_never_changes() {
+    let mut sum = Sum::default();
+    sum.add(&Recorded { path: "C:\\made up\\ä.txt".into(), created: 1, changed: 2, bytes: 3, directory: false });
+    assert_eq!(format!("{:032x}", sum.0), "4381e9b0e8ecbc605c3f87d134b14002");
+}
+
+#[test]
+fn receipts_of_older_versions_still_count() {
+    let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("shoko-receipts-{id}"));
+    fs::create_dir(&root).unwrap();
+    let job = |name: &str, change: &dyn Fn(String) -> String| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("page"), "page").unwrap();
+        let old = fingerprint(&dir).unwrap().0.old;
+        fs::write(receipt(&dir).unwrap(), change(old)).unwrap();
+        dir
+    };
+    let good = job("take-123456789abc", &|t| t);
+    let other = job("take-123456789abd", &|_| "Shoko copies 1\n0123456789abcdef".into());
+    let mixed = job("take-123456789abe", &|t| t.replace("copies 1", "copies 2"));
+    sweep(&root, false);
+    assert!(!good.exists() && !receipt(&good).unwrap().exists());
+    assert!(other.join("page").exists() && mixed.join("page").exists());
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// Call once, before another program receives the completed copies.
@@ -93,7 +160,7 @@ pub fn finished(dir: &Path, created: &std::collections::HashSet<PathBuf>) {
         && paths.iter().skip(1).all(|p| p.path.strip_prefix(dir).is_ok_and(|name| created.contains(name)))
         && let Ok(mut file) = File::create_new(note)
     {
-        let _ = file.write_all(value.as_bytes());
+        let _ = file.write_all(value.new.as_bytes());
     }
 }
 
@@ -111,17 +178,19 @@ fn verified(dir: &Path) -> Option<(Recorded, Vec<Recorded>)> {
     let written = text(&note)?;
     let (value, paths) = fingerprint(dir)?;
     let record = Recorded::read(&note)?;
-    (value == written).then_some((record, paths))
+    (written == value.new || written == value.old).then_some((record, paths))
 }
 
 /// Explorer moves a drop's files out of the job folder, and a cancelled drop never gets any. `remove_dir` only ever
 /// takes an empty folder, so nobody's file can go with it.
 fn emptied(dir: &Path) {
     let Some(note) = receipt(dir) else { return };
-    if fs::remove_dir(dir).is_ok() && text(&note).is_some_and(|t| t.starts_with("Shoko copies 1\n")) {
+    if fs::remove_dir(dir).is_ok() && text(&note).is_some_and(|t| RECEIPTS.iter().any(|r| t.starts_with(r))) {
         let _ = fs::remove_file(note);
     }
 }
+
+const RECEIPTS: [&str; 2] = ["Shoko copies 1\n", "Shoko copies 2\n"];
 
 const SECOND: u64 = 10_000_000;
 
