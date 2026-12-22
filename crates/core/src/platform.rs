@@ -38,13 +38,19 @@ impl HeldDirectory {
 pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
     use std::os::windows::fs::OpenOptionsExt;
     const ATTRIBUTES: u32 = 0x80;
+    // Windows only keeps others from moving a folder that is open for reading, not for a look at its attributes.
+    const LIST: u32 = 0x1;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let file = std::fs::OpenOptions::new()
-        .access_mode(ATTRIBUTES)
-        .share_mode(3) // read and write, without sharing delete or rename
-        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-        .open(dir)?;
+    let open = |access| {
+        std::fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(3) // read and write, without sharing delete or rename
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+            .open(dir)
+    };
+    // Some folders on the way don't show their contents to everybody. Then the check has to do.
+    let file = open(ATTRIBUTES | LIST).or_else(|_| open(ATTRIBUTES))?;
     let meta = file.metadata()?;
     if !meta.is_dir() || is_link(&meta) {
         return Err(io::Error::other("expected an ordinary folder, without a link"));
@@ -128,6 +134,22 @@ fn std_reads_the_tag() {
         }
     }
     std::fs::remove_dir(&junction).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_held_folder_stays_in_place() {
+    let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("shoko-stays-{id}"));
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let held = hold(&dir.join("in")).unwrap();
+    assert!(std::fs::rename(dir.join("in"), dir.join("away")).is_err());
+    assert!(std::fs::remove_dir(dir.join("in")).is_err());
+    std::fs::write(dir.join("in/a.txt"), "a").unwrap();
+    std::fs::rename(dir.join("in/a.txt"), dir.join("in/b.txt")).unwrap();
+    held.release();
+    std::fs::rename(dir.join("in"), dir.join("away")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
