@@ -75,6 +75,8 @@ pub fn follow() {
 pub enum End {
     /// Everything is in the folder. With the password that worked, if it was asked for.
     Ready(Option<Password>),
+    /// The same, but Windows' marker for files from the internet got lost.
+    Unmarked(Option<Password>),
     Cancelled,
     /// Something went wrong, and the job knows what.
     Failed(Box<Job>),
@@ -83,6 +85,7 @@ pub enum End {
 }
 
 pub const SAME_NAME: &str = "The archive has more than one of that name, so use Extract instead of dragging.";
+pub const UNMARKED: &str = "These files lost Windows' \"from the internet\" marker, so it won't warn you about them.";
 pub const NO_ROOM: &str = "Windows' folder for temporary files can't be used right now. Try Extract instead.";
 
 /// Unpacks into `into`, and asks as often as it takes. The program that takes the drop was told about
@@ -128,6 +131,7 @@ pub fn fill(
             (Some(archive), _) => (Question::Password, archive),
             (None, Task::Take { archive, .. }) if outcome.swollen => (Question::Anyway, archive.clone()),
             _ if outcome.problems.is_empty() && !same(into, files) => return End::Refused(SAME_NAME),
+            _ if outcome.problems.is_empty() && outcome.unmarked => return End::Unmarked(typed),
             _ if outcome.problems.is_empty() => return End::Ready(typed),
             _ => return End::Failed(Box::new(job)),
         };

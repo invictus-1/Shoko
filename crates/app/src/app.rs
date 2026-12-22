@@ -664,16 +664,17 @@ impl App {
     }
 
     /// The files in `into` are ready to paste.
-    fn unpacked(&mut self, into: &Path) {
+    fn unpacked(&mut self, into: &Path, unmarked: bool) {
         let files: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
         match files.is_empty() {
             true => self.say("There was nothing to unpack."),
-            false => self.copied(&files),
+            false => self.copied(&files, unmarked),
         }
     }
 
-    fn copied(&mut self, files: &[PathBuf]) {
+    fn copied(&mut self, files: &[PathBuf], unmarked: bool) {
         match shoko_shell::copy(files) {
+            true if unmarked => self.say(late::UNMARKED),
             true => self.say(format!("Copied {}. Paste in any folder.", count(files.len() as u64, "item"))),
             false => {
                 note(Problem::Clipboard, Detail::None);
@@ -687,7 +688,7 @@ impl App {
         if b.on_disk {
             let files = b.chosen();
             if !drag {
-                return self.copied(&files);
+                return self.copied(&files, false);
             }
             // Only ever a copy, so a slip of the mouse cannot move anyone's files.
             self.let_go = true;
@@ -745,7 +746,7 @@ impl App {
         let (slot, to, wanted) = (end.clone(), into.clone(), files.clone());
         let fill = move || {
             let end = late::fill(task.clone(), &to, &wanted, &before, late::ask);
-            let ready = matches!(end, End::Ready(_));
+            let ready = matches!(end, End::Ready(_) | End::Unmarked(_));
             *slot.borrow_mut() = Some(end);
             ready
         };
@@ -754,16 +755,20 @@ impl App {
             drop(_held);
             let _ = std::fs::remove_dir(&into);
         }
-        match end.take() {
+        let end = end.take();
+        if matches!(end, Some(End::Unmarked(_))) {
+            self.say(late::UNMARKED);
+        }
+        match end {
             // The open archive keeps the password, so it is asked for only once.
-            Some(End::Ready(Some(password))) => {
+            Some(End::Ready(Some(password)) | End::Unmarked(Some(password))) => {
                 if let Some(b) = &mut self.browser {
                     b.password = Some(password);
                 }
             }
             Some(End::Failed(job)) => self.job = Some(*job),
             Some(End::Refused(why)) => self.say(why),
-            Some(End::Ready(None) | End::Cancelled) | None => {}
+            Some(End::Ready(None) | End::Unmarked(None) | End::Cancelled) | None => {}
         }
         ui.ctx().request_repaint();
     }
@@ -1049,7 +1054,7 @@ impl App {
                 Task::Take { into, .. } if outcome.problems.is_empty() && !outcome.cancelled => {
                     let into = into.clone();
                     self.close_job(ui);
-                    return self.unpacked(&into);
+                    return self.unpacked(&into, outcome.unmarked);
                 }
                 Task::Take { .. } => {
                     outcome.result = None;

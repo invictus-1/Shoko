@@ -161,6 +161,8 @@ pub struct Outcome {
     pub wrong_password: bool,
     /// It stopped because too much came out. The user may know better.
     pub swollen: bool,
+    /// Windows' marker for files from the internet got lost.
+    pub unmarked: bool,
     verb: &'static str,
     /// More than one means they get counted instead of the files.
     archives: u64,
@@ -549,7 +551,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                 if report.problems.is_empty() {
                     shoko_shell::copies::finished(&into, &report.created);
                 }
-                Ok(report)
+                Ok(only_with_warning(report))
             });
             if !nest && outcome.problems.is_empty() && outcome.locked.is_empty() && !outcome.cancelled {
                 // Changes to this copy would not reach the archive. Programs then offer to save elsewhere.
@@ -623,6 +625,16 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
     }
 }
 
+/// Without its marker, a program from the internet would start without a word from Windows.
+fn only_with_warning(mut report: Report) -> Report {
+    if report.unmarked {
+        let text = "This file comes from the internet, and the drive with Windows' folder for temporary files can't store \
+                    that. Windows would not warn about it, so Shoko didn't open it. You can extract it instead.";
+        report.problems.push(text.into());
+    }
+    report
+}
+
 /// Notes what went wrong with an archive, and where `writing` says if Windows refused something. A
 /// password isn't a problem, and neither is the question about an archive that swells up.
 #[track_caller]
@@ -683,6 +695,7 @@ fn many(
                 all.problems.extend(r.problems.into_iter().map(tell));
                 all.notes.extend(r.notes.into_iter().map(tell));
                 all.result = Some(r.output);
+                all.unmarked |= r.unmarked;
             }
             Err(e @ Error::Password { wrong }) => {
                 all.locked.push((archive.clone(), explain(&e)));
@@ -821,6 +834,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("shoko-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::browse::TempDir(dir)
+    }
+
+    #[test]
+    fn a_lost_marker_is_told() {
+        let work = |unmarked, look: fn(Report) -> Report| {
+            let each = |_: &Path| Ok(look(Report { files: 1, unmarked, ..Default::default() }));
+            many(&["a.zip".into()], "Opened", Instant::now(), &Batch::new(&[]), &Control::default(), each)
+        };
+        assert!(work(false, only_with_warning).problems.is_empty());
+        assert_eq!(work(true, only_with_warning).problems.len(), 1);
+        assert!(work(true, |r| r).unmarked && !work(false, |r| r).unmarked);
     }
 
     #[test]

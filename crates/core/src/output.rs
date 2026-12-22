@@ -63,6 +63,9 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Someone chose to leave some files in the archive.
     pub skipped: bool,
+    /// Windows won't warn about these files: the archive has its marker for files from the internet, but the drive
+    /// could not store it.
+    pub unmarked: bool,
     /// Relative paths made during a selection, for short-lived Explorer copies.
     pub created: HashSet<PathBuf>,
 }
@@ -88,6 +91,8 @@ pub(crate) struct Output<'a> {
     root: Option<PathBuf>,
     capture: Option<Capture>,
     web_mark: Option<Vec<u8>>,
+    write_mark: fn(&Path, &[u8]) -> io::Result<()>,
+    unmarked: AtomicBool,
     selection: Option<&'a Selection>,
     limits: &'a Limits,
     pub control: &'a Control,
@@ -130,6 +135,8 @@ impl<'a> Output<'a> {
             root,
             capture: None,
             web_mark,
+            write_mark: write_web_mark,
+            unmarked: AtomicBool::new(false),
             selection: options.selection.as_ref(),
             limits: &options.limits,
             control,
@@ -323,13 +330,10 @@ impl<'a> Output<'a> {
         }
         // Marked before any content is written, so no unmarked file can be left behind.
         if let Some(mark) = &self.web_mark
-            && write_web_mark(&out.path, mark).is_err()
+            && (self.write_mark)(&out.path, mark).is_err()
+            && !self.unmarked.swap(true, Relaxed)
         {
-            let text = "some files could not get Windows' \"downloaded from the internet\" marker";
-            let mut notes = lock(&self.notes);
-            if !notes.iter().any(|n| n == text) {
-                notes.push(text.into());
-            }
+            self.note("some files could not get Windows' \"downloaded from the internet\" marker".into());
         }
         Ok(out)
     }
@@ -404,6 +408,7 @@ impl<'a> Output<'a> {
             problems: self.problems.into_inner().unwrap_or_else(PoisonError::into_inner),
             notes: self.notes.into_inner().unwrap_or_else(PoisonError::into_inner),
             skipped: false,
+            unmarked: self.unmarked.into_inner(),
             created: self.created.into_inner().unwrap_or_else(PoisonError::into_inner),
         };
         (report, self.made.into_inner().unwrap_or_else(PoisonError::into_inner))
@@ -536,4 +541,28 @@ pub(crate) fn inside(folder: &Path, path: &Path) -> String {
 /// Archive-supplied text must not carry control characters into a terminal or the UI.
 pub(crate) fn printable(name: &str) -> String {
     name.chars().take(300).map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_that_does_not_stick_is_told() {
+        let dir = std::env::temp_dir().join(format!("shoko-mark-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (options, control) = (ExtractOptions::default(), Control::default());
+        // A drive like FAT32 can't store it. The archive may also have none.
+        for (n, mark) in [Some(b"[ZoneTransfer]\r\nZoneId=3".to_vec()), None].into_iter().enumerate() {
+            let marked = mark.is_some();
+            let mut out = Output::new(Some(&dir), mark, &options, &control, 0).unwrap();
+            out.write_mark = |_, _| Err(ErrorKind::Unsupported.into());
+            for i in 0..2 {
+                out.create(&sanitize(&format!("{n}{i}.txt")).unwrap()).unwrap().finish(None).unwrap();
+            }
+            let report = out.into_report().0;
+            assert_eq!((report.unmarked, report.notes.len()), (marked, usize::from(marked)));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
