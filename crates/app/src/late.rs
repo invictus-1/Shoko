@@ -240,7 +240,8 @@ fn wait(job: &Job) -> crate::jobs::Outcome {
             return outcome;
         }
         std::thread::sleep(Duration::from_millis(5));
-        if window.is_none() && job.started.elapsed() > Duration::from_millis(600) {
+        // On a busy PC the tests take that long too, and nobody asked them for a window.
+        if !cfg!(test) && window.is_none() && job.started.elapsed() > Duration::from_millis(600) {
             window = shoko_shell::Progress::new(&job.title());
         }
         let (done, total) = (job.control.bytes_done.load(Relaxed), job.control.bytes_total.load(Relaxed));
