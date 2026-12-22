@@ -1309,7 +1309,11 @@ fn work_that_could_not_be_removed_goes_at_the_next_start() {
 fn files_that_cannot_move_are_not_lost_without_a_word() {
     use std::os::windows::fs::OpenOptionsExt;
     let t = Temp::new();
-    zip_with(&t.join("a.zip"), &[(b"a.txt", b"a"), (b"b.txt", b"b")]);
+    // Enough after the first one that a slow PC gets to open it before all are done.
+    let more: Vec<_> = (0..300).map(|n| format!("more/{n}.txt")).collect();
+    let more = more.iter().map(|n| (n.as_bytes(), &b"c"[..]));
+    let files: Vec<_> = [(&b"a.txt"[..], &b"a"[..]), (b"b.txt", b"b")].into_iter().chain(more).collect();
+    zip_with(&t.join("a.zip"), &files);
     let work = || {
         let mut dirs = fs::read_dir(t.join("o")).into_iter().flatten().flatten().map(|d| d.path());
         dirs.find(|d| d.file_name().unwrap().to_string_lossy().starts_with(".shoko-unpacking-"))
