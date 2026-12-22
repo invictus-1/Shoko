@@ -224,6 +224,7 @@ enum Job {
 fn plan(
     sources: Vec<Source>,
     chunk: usize,
+    sample: impl Fn(&File, u64) -> bool,
     problems: &Problems,
     send: &mut dyn FnMut(Job) -> Result<()>,
 ) -> Result<()> {
@@ -252,7 +253,7 @@ fn plan(
             batch.push(source);
             continue;
         }
-        let compress = looks_compressible(&file, size);
+        let compress = sample(&file, size);
         let mut offset = 0;
         while offset < size {
             let len = (size - offset).min(chunk as u64) as usize;
@@ -549,7 +550,7 @@ pub fn create_zip(
         pipeline::run(
             pipeline::threads() * 8,
             true,
-            |send| plan(sources, ZIP_CHUNK, problems, send),
+            |send| plan(sources, ZIP_CHUNK, looks_compressible, problems, send),
             || ZipWorker::new(level, options.password.as_ref()),
             |w, job| work(w, job, problems),
             |next| {
@@ -751,7 +752,8 @@ pub fn create_fast(
         pipeline::run(
             pipeline::threads() * 2,
             true,
-            |send| plan(sources, FAST_CHUNK, problems, send),
+            // Always compressed, so there is nothing to find out. On a hard disk the samples would cost a lot.
+            |send| plan(sources, FAST_CHUNK, |_, _| true, problems, send),
             || FastWorker::new(level),
             |worker, job| worker.run(job, control, problems),
             |next| {

@@ -12,8 +12,9 @@ use shoko_look::*;
 use shoko_problems::Problem;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 const MAX_PICTURE: usize = 256 << 20;
 /// Enough to see what it is. More would make the window slow.
@@ -48,14 +49,23 @@ pub struct Preview {
     state: State,
     started: Instant,
     control: Arc<Control>,
+    /// Nobody looks any more.
+    gone: Arc<AtomicBool>,
     /// The key press that opened it must not close it too.
     fresh: bool,
 }
 
 impl Drop for Preview {
     fn drop(&mut self) {
+        self.gone.store(true, Relaxed);
         self.control.cancel();
     }
+}
+
+/// How long to wait before reading. A held arrow key goes past many pictures, and each would keep a processor core busy.
+fn pause(last: Option<Instant>) -> Duration {
+    let held = last.is_some_and(|at| at.elapsed() < Duration::from_millis(200));
+    if held { Duration::from_millis(80) } else { Duration::ZERO }
 }
 
 pub enum Wish {
@@ -71,21 +81,25 @@ pub enum Wish {
 
 impl Preview {
     pub fn start(id: usize, name: String, bytes: u64, source: Source, ctx: &egui::Context) -> Preview {
-        let control = Arc::new(Control::default());
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let last = LAST.lock().unwrap_or_else(PoisonError::into_inner).replace(Instant::now());
+        let wait = pause(last);
+        let (control, gone) = (Arc::new(Control::default()), Arc::new(AtomicBool::new(false)));
         let (send, result) = mpsc::channel();
-        let (c, ctx, n) = (control.clone(), ctx.clone(), name.clone());
+        let (c, ctx, n, left) = (control.clone(), ctx.clone(), name.clone(), gone.clone());
         std::thread::spawn(move || {
-            let look = shoko_core::guard(|| look(&n, source, &c));
+            std::thread::sleep(wait);
+            let look = shoko_core::guard(|| look(&n, source, &c, &left));
             let _ = send.send(look.unwrap_or_else(|| Ok(Look::Nothing("This file can't be shown".into()))));
             ctx.request_repaint();
         });
-        Preview { id, name, bytes, state: State::Loading(result), started: Instant::now(), control, fresh: true }
+        Preview { id, name, bytes, state: State::Loading(result), started: Instant::now(), control, gone, fresh: true }
     }
 
     /// Says why this file can't be shown.
     pub fn refused(id: usize, name: String, bytes: u64, why: &str) -> Preview {
-        let (state, control) = (State::Nothing(why.into()), Default::default());
-        Preview { id, name, bytes, state, started: Instant::now(), control, fresh: true }
+        let (state, control, gone) = (State::Nothing(why.into()), Default::default(), Default::default());
+        Preview { id, name, bytes, state, started: Instant::now(), control, gone, fresh: true }
     }
 
     #[cfg(test)]
@@ -202,19 +216,36 @@ impl Preview {
     }
 }
 
+/// Holding an arrow key must not start one decoder for each picture on the way.
+#[test]
+fn pictures_nobody_waits_for_are_not_read() {
+    assert_eq!(pause(None), Duration::ZERO);
+    assert!(pause(Some(Instant::now())) > Duration::ZERO);
+    assert_eq!(pause(Instant::now().checked_sub(Duration::from_secs(1))), Duration::ZERO);
+    let nowhere = || Source::Disk("C:\\made up\\nothing.png".into());
+    let (control, gone) = (Control::default(), AtomicBool::new(true));
+    assert!(matches!(look("a.png", nowhere(), &control, &gone), Err(Error::Cancelled)));
+    gone.store(false, Relaxed);
+    assert!(matches!(look("a.png", nowhere(), &control, &gone), Err(Error::Io { .. })));
+}
+
 fn picture_kind(name: &str) -> Option<ImageFormat> {
     let kind = ImageFormat::from_path(name).ok()?;
     use ImageFormat::{Bmp, Gif, Ico, Jpeg, Png, WebP};
     matches!(kind, Png | Jpeg | Gif | WebP | Bmp | Ico).then_some(kind)
 }
 
-fn look(name: &str, source: Source, control: &Control) -> shoko_core::Result<Look> {
+fn look(name: &str, source: Source, control: &Control, gone: &AtomicBool) -> shoko_core::Result<Look> {
     let kind = picture_kind(name);
     let most = if kind.is_some() { MAX_PICTURE } else { MAX_TEXT };
+    let wanted = || if gone.load(Relaxed) { Err(Error::Cancelled) } else { Ok(()) };
+    wanted()?;
     let (data, complete) = match source {
         Source::Disk(path) => read_disk(&path, most)?,
         Source::Archive(path, options) => shoko_core::peek(&path, most, &options, control)?,
     };
+    // Unpacking the picture itself is the most work, and can't be stopped.
+    wanted()?;
     Ok(match kind {
         Some(_) if !complete => Look::Nothing("This picture is too big to show here".into()),
         Some(kind) => picture(&data, kind).unwrap_or_else(|_| Look::Nothing("This picture can't be read".into())),

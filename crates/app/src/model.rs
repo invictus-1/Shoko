@@ -19,6 +19,12 @@ pub struct Node {
     /// The archive tried to place this outside the destination. It will not be unpacked.
     pub blocked: bool,
     pub encrypted: bool,
+    /// There are folders right inside.
+    pub folders: bool,
+    /// The name in small letters, for searching.
+    lower: String,
+    /// Its place if everything were sorted by name.
+    rank: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,6 +51,9 @@ impl Tree {
             modified: String::new(),
             blocked: false,
             encrypted: false,
+            folders: false,
+            lower: String::new(),
+            rank: 0,
         };
         let mut nodes = vec![node("", 0, true)];
         let mut folders: HashMap<(usize, String), usize> = HashMap::new();
@@ -87,7 +96,30 @@ impl Tree {
             nodes[parent].size = nodes[parent].size.saturating_add(size);
             nodes[parent].files += files;
         }
-        Tree { nodes }
+        Tree { nodes }.ready()
+    }
+
+    /// Works out once what searching and sorting need again and again.
+    fn ready(mut self) -> Tree {
+        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
+        order.sort_by_cached_key(|&i| natural(&self.nodes[i].name));
+        for (rank, id) in order.into_iter().enumerate() {
+            self.nodes[id].rank = rank as u32;
+        }
+        for id in 1..self.nodes.len() {
+            let parent = self.nodes[id].parent;
+            self.nodes[parent].folders |= self.nodes[id].is_dir;
+            self.nodes[id].lower = self.nodes[id].name.to_lowercase();
+        }
+        self
+    }
+
+    /// The folders right inside this one, by name.
+    pub fn folders(&self, id: usize) -> Vec<usize> {
+        let mut folders = self.nodes[id].children.clone();
+        folders.retain(|&c| self.nodes[c].is_dir);
+        folders.sort_by_key(|&c| self.nodes[c].rank);
+        folders
     }
 
     /// One folder on disk, without what is further down.
@@ -108,9 +140,12 @@ impl Tree {
                 files: u64::from(!e.is_dir),
                 blocked: false,
                 encrypted: false,
+                folders: false,
+                lower: String::new(),
+                rank: 0,
             });
         }
-        tree
+        tree.ready()
     }
 
     /// From the top folder down to `id`, without the root.
@@ -135,9 +170,9 @@ impl Tree {
             self.nodes[folder].children.clone()
         } else {
             let wanted = search.to_lowercase();
-            (1..self.nodes.len()).filter(|&i| self.nodes[i].name.to_lowercase().contains(&wanted)).collect()
+            (1..self.nodes.len()).filter(|&i| self.nodes[i].lower.contains(&wanted)).collect()
         };
-        rows.sort_by_cached_key(|&i| natural(&self.nodes[i].name));
+        rows.sort_by_key(|&i| self.nodes[i].rank);
         match sort {
             Sort::Name => {}
             Sort::Size => rows.sort_by_key(|&i| self.nodes[i].size),
@@ -197,5 +232,28 @@ mod tests {
         assert_eq!(names(tree.rows(a, "", Sort::Name, false)), ["sub", "file 2.txt", "file 10.txt"]);
         assert_eq!(names(tree.rows(0, "FILE", Sort::Size, true)), ["file 2.txt", "file 10.txt"]);
         assert!(tree.nodes[tree.rows(0, "evil", Sort::Name, false)[0]].blocked);
+        assert_eq!((names(tree.folders(0)), names(tree.folders(a))), (vec!["a".into()], vec!["sub".into()]));
+        let sub = tree.folders(a)[0];
+        assert!(tree.nodes[0].folders && tree.nodes[a].folders && !tree.nodes[sub].folders);
+    }
+
+    /// Names that count as the same keep the order they have in the archive.
+    #[test]
+    fn the_ready_order_is_the_old_one() {
+        let names = ["b", "A 10", "a 9", "a 010", "B", "a 10", "Ä", "ä 2", "", "a"];
+        let item = |name: &&str| EntryInfo {
+            name: name.to_string(),
+            size: 1,
+            packed: None,
+            modified: None,
+            is_dir: false,
+            encrypted: false,
+        };
+        let tree = Tree::flat(names.iter().map(item).collect());
+        let mut old: Vec<usize> = (1..=names.len()).collect();
+        old.sort_by_cached_key(|&i| natural(names[i - 1]));
+        assert_eq!(tree.rows(0, "", Sort::Name, false), old);
+        old.retain(|&i| names[i - 1].to_lowercase().contains("ä"));
+        assert_eq!(tree.rows(0, "Ä", Sort::Size, false), old);
     }
 }

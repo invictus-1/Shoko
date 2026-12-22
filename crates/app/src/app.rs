@@ -1218,6 +1218,12 @@ impl App {
         asks || locked || (self.outcome.is_some() && !self.closes_itself())
     }
 
+    /// Until the next picture while something works. Each one costs time that the work could use, and Windows
+    /// doesn't say when another window covers this one.
+    fn pace(&self) -> Duration {
+        Duration::from_millis(if self.focused { 33 } else { 100 })
+    }
+
     fn job_ui(&mut self, ui: &mut Ui) {
         let Some(mut job) = self.job.take() else { return };
         let time = ui.input(|i| i.time) as f32;
@@ -1242,7 +1248,7 @@ impl App {
                 self.job = Some(job);
                 return;
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
+            ui.ctx().request_repaint_after(self.pace());
             // Quick jobs never flash a card.
             if self.small || job.started.elapsed() > Duration::from_millis(200) {
                 self.card(ui, "job", job_size(&job), |ui, r| working(ui, r, &mut job, time));
@@ -1451,7 +1457,7 @@ impl eframe::App for App {
                 self.home_ui(ui, frame);
             }
             if self.loading.is_some() {
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
+                ui.ctx().request_repaint_after(self.pace());
             }
         }
         self.drop_hint(ui);

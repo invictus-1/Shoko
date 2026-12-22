@@ -9,6 +9,7 @@ use crate::model::{Sort, Tree};
 use egui::{Align2, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{Control, EntryInfo, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
 use shoko_look::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -198,6 +199,34 @@ enum Press {
     Explorer,
 }
 
+/// What is selected, and what every frame asks about it. Any change forgets the answers.
+#[derive(Default)]
+pub struct Selected {
+    set: HashSet<usize>,
+    total: Cell<Option<u64>>,
+    archives: Cell<Option<bool>>,
+}
+
+impl std::ops::Deref for Selected {
+    type Target = HashSet<usize>;
+    fn deref(&self) -> &HashSet<usize> {
+        &self.set
+    }
+}
+
+impl std::ops::DerefMut for Selected {
+    fn deref_mut(&mut self) -> &mut HashSet<usize> {
+        (self.total, self.archives) = Default::default();
+        &mut self.set
+    }
+}
+
+impl From<HashSet<usize>> for Selected {
+    fn from(set: HashSet<usize>) -> Selected {
+        Selected { set, ..Default::default() }
+    }
+}
+
 pub struct Browser {
     pub path: PathBuf,
     pub encoding: NameEncoding,
@@ -217,7 +246,7 @@ pub struct Browser {
     reverse: bool,
     rows: Vec<usize>,
     stale: bool,
-    pub selected: HashSet<usize>,
+    pub selected: Selected,
     /// Row numbers: where a Shift selection starts, and where the keyboard is.
     anchor: usize,
     cursor: usize,
@@ -255,7 +284,7 @@ impl Browser {
             reverse: false,
             rows: Vec::new(),
             stale: true,
-            selected: HashSet::new(),
+            selected: Selected::default(),
             anchor: 0,
             cursor: 0,
             reveal: false,
@@ -378,7 +407,18 @@ impl Browser {
 
     fn all_archives(&self) -> bool {
         let archive = |&i: &usize| !self.tree.nodes[i].is_dir && Format::is_known(Path::new(&self.tree.nodes[i].name));
-        !self.selected.is_empty() && self.selected.iter().all(archive)
+        let known = self.selected.archives.get();
+        let all = known.unwrap_or_else(|| !self.selected.is_empty() && self.selected.iter().all(archive));
+        self.selected.archives.set(Some(all));
+        all
+    }
+
+    /// The size of all selected files together.
+    fn total(&self) -> u64 {
+        let add = |t: u64, &i: &usize| t.saturating_add(self.tree.nodes[i].size);
+        let total = self.selected.total.get().unwrap_or_else(|| self.selected.iter().fold(0, add));
+        self.selected.total.set(Some(total));
+        total
     }
 
     /// The selected files without the folders around them.
@@ -612,7 +652,7 @@ impl Browser {
                     return;
                 }
                 Key::A if ctrl && !typing => {
-                    self.selected = self.rows.iter().copied().collect();
+                    *self.selected = self.rows.iter().copied().collect();
                     return;
                 }
                 Key::F if ctrl => return ui.memory_mut(|m| m.request_focus(search)),
@@ -663,9 +703,7 @@ impl Browser {
         self.status_bar(ui, status, &mut act);
 
         let mut list = Rect::from_min_max(bar.left_bottom(), status.right_top());
-        let has_folders =
-            !self.on_disk && self.tree.nodes.iter().any(|n| n.is_dir && n.parent == 0 && !n.name.is_empty());
-        if has_folders && full.width() > 780.0 {
+        if !self.on_disk && self.tree.nodes[0].folders && full.width() > 780.0 {
             let side = Rect::from_min_max(list.min, pos2(list.left() + 230.0, list.bottom()));
             list.min.x = side.right();
             self.sidebar(ui, full, side);
@@ -709,7 +747,7 @@ impl Browser {
             }
             ui.separator();
             if !self.rows.is_empty() && ui.add(egui::Button::new("Select all").shortcut_text("Ctrl+A")).clicked() {
-                self.selected = self.rows.iter().copied().collect();
+                *self.selected = self.rows.iter().copied().collect();
                 ui.close();
             }
             if !drives && ui.add(egui::Button::new("Up one folder").shortcut_text("Backspace")).clicked() {
@@ -953,8 +991,7 @@ impl Browser {
         let text = if self.selected.is_empty() {
             count(self.rows.len() as u64, "item")
         } else {
-            let total = self.selected.iter().fold(0u64, |t, &i| t.saturating_add(self.tree.nodes[i].size));
-            format!("{} selected  ·  {}", count(self.selected.len() as u64, "item"), size(total))
+            format!("{} selected  ·  {}", count(self.selected.len() as u64, "item"), size(self.total()))
         };
         line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
         if self.on_disk || matches!(self.format, Format::SevenZ | Format::Iso | Format::Single(_)) {
@@ -990,11 +1027,7 @@ impl Browser {
             while let Some((id, depth)) = todo.pop() {
                 self.side.push((id, depth));
                 if self.expanded.contains(&id) {
-                    let folders =
-                        self.tree.rows(id, "", Sort::Name, false).into_iter().filter(|&c| self.tree.nodes[c].is_dir);
-                    let mut folders: Vec<_> = folders.map(|c| (c, depth + 1)).collect();
-                    folders.reverse();
-                    todo.extend(folders);
+                    todo.extend(self.tree.folders(id).into_iter().rev().map(|c| (c, depth + 1)));
                 }
             }
         }
@@ -1015,7 +1048,7 @@ impl Browser {
                     let x = row.left() + 8.0 + depth.min(8) as f32 * 14.0;
                     let open = self.expanded.contains(&id);
                     let arrow = Rect::from_center_size(pos2(x + 4.0, row.center().y), vec2(20.0, 30.0));
-                    if id != 0 && node.children.iter().any(|&c| self.tree.nodes[c].is_dir) {
+                    if id != 0 && node.folders {
                         chevron(ui.painter(), arrow.center(), open);
                         if hit.double_clicked()
                             || hit.interact_pointer_pos().is_some_and(|p| hit.clicked() && arrow.contains(p))
@@ -1073,7 +1106,7 @@ impl Browser {
         let band = self.band.as_mut().filter(|b| b.over.is_none())?;
         let (esc, now) = ui.input(|i| (i.key_pressed(Key::Escape), i.time));
         if esc {
-            self.selected = band.cancel(now);
+            *self.selected = band.cancel(now);
             (self.anchor, self.cursor) = self.resting;
             return None;
         }
@@ -1331,7 +1364,7 @@ impl Browser {
     /// name can point anywhere on the PC, and these become files.
     pub fn tops(&self, selection: &Selection) -> HashMap<String, bool> {
         let mut tops = HashMap::new();
-        for id in &self.selected {
+        for id in self.selected.iter() {
             let trail = self.tree.trail(*id);
             if let Some(&top) = trail.get(selection.skip).filter(|&&top| !self.tree.nodes[top].blocked) {
                 tops.insert(self.tree.nodes[top].name.clone(), self.tree.nodes[top].is_dir);
@@ -1408,7 +1441,7 @@ mod tests {
         let entry =
             EntryInfo { name: "a.zip".into(), size: 1, packed: None, modified: None, is_dir: false, encrypted: false };
         let mut b = Browser::folder(PathBuf::from("C:\\Downloads"), Tree::new(&[entry]));
-        b.selected = HashSet::from([1]);
+        b.selected = HashSet::from([1]).into();
         let labels: Vec<_> = fitting(b.buttons(), 560.0 - 60.0 - 64.0 - 130.0).iter().map(|b| b.label).collect();
         assert!(labels.contains(&"Extract") && labels.contains(&"Delete (Del)"), "{labels:?}");
         b.path = PathBuf::new();
@@ -1430,7 +1463,7 @@ mod tests {
             PathBuf::new(),
             Tree::new(&[entry("good.txt"), entry("../evil"), entry("C:/evil"), entry("//host/evil")]),
         );
-        b.selected = (1..b.tree.nodes.len()).collect();
+        *b.selected = (1..b.tree.nodes.len()).collect();
         let tops = b.tops(&Selection { names: HashSet::new(), skip: 0 });
         assert_eq!(tops.into_keys().collect::<Vec<_>>(), ["good.txt"]);
     }
@@ -1465,7 +1498,7 @@ mod tests {
         for (id, twice) in
             (1..b.tree.nodes.len()).map(|id| (id, b.tree.nodes[id].name == "notes.txt")).collect::<Vec<_>>()
         {
-            b.selected = HashSet::from([id]);
+            b.selected = HashSet::from([id]).into();
             let skip = b.tree.trail(id).len() - 1;
             assert_eq!(b.twice(&Selection { names: HashSet::new(), skip }), twice, "{id}");
         }
@@ -1658,6 +1691,18 @@ mod tests {
         h.key(Key::Escape);
         h.key(Key::ArrowDown);
         assert_eq!(h.selected(), [3]);
+    }
+
+    #[test]
+    fn a_changed_selection_is_added_up_again() {
+        let mut b = Hands::new(3).b;
+        (1..4).for_each(|i| b.tree.nodes[i].size = i as u64);
+        *b.selected = HashSet::from([1, 2]);
+        assert_eq!((b.total(), b.total(), b.all_archives()), (3, 3, false));
+        b.selected.insert(3);
+        assert_eq!(b.total(), 6);
+        b.selected.clear();
+        assert_eq!((b.total(), b.all_archives()), (0, false));
     }
 
     /// An archive that was changed is read again, and the next of the results is still there.

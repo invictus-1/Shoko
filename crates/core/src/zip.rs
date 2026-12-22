@@ -118,12 +118,13 @@ impl Zip {
     pub fn extract(&self, password: Option<&Password>, out: &Output) -> Result<()> {
         self.reject_overlaps()?;
         self.try_password(password, |name| out.wants(name))?;
-        out.expect(self.entries.iter().map(|e| (e.info.name.as_str(), e.info.size)));
-        let mut order: Vec<&Entry> = self.entries.iter().collect();
+        let mut order: Vec<&Entry> = self.entries.iter().filter(|e| out.concerns(&e.info.name)).collect();
+        out.expect(order.iter().map(|e| (e.info.name.as_str(), e.info.size)));
         order.sort_by_key(|e| std::cmp::Reverse(e.info.size.max(BIG)));
         let nonsense = AtomicBool::new(false);
         pipeline::run(
-            1024,
+            // Each thread opens the archive for itself, so there are no more of them than entries.
+            order.len().clamp(1, 1024),
             false,
             |send| order.into_iter().try_for_each(send),
             // Windows lets only one thread at a time read through a handle, so each gets its own.

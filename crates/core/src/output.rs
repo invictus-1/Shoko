@@ -224,6 +224,11 @@ impl<'a> Output<'a> {
         self.selection.is_none_or(|s| sanitize(name).is_ok_and(|p| s.place(p).is_some()))
     }
 
+    /// Wanted, or refused, which `accept` has to report.
+    pub fn concerns(&self, name: &str) -> bool {
+        self.selection.is_none_or(|s| sanitize(name).map_or(true, |p| s.place(p).is_some()))
+    }
+
     /// No file came out right so far.
     pub fn empty(&self) -> bool {
         self.files.load(Relaxed) == 0
