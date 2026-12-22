@@ -31,7 +31,10 @@ fn hold_temp(dir: &Path) -> io::Result<Vec<File>> {
         .into_iter()
         .rev()
         .map(|p| {
-            let held = File::options().access_mode(0x80).share_mode(3).custom_flags(0x02200000).open(p)?;
+            let open = |access| File::options().access_mode(access).share_mode(3).custom_flags(0x02200000).open(p);
+            // Windows only keeps others from moving a folder that is open for reading (1), not for a look at its
+            // attributes (0x80). Some folders on the way don't show their contents to everybody.
+            let held = open(0x81).or_else(|_| open(0x80))?;
             if held.metadata()?.file_attributes() & 0x410 != 0x10 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -60,6 +63,21 @@ fn duplicate(exe: &Path, copy: &Path) -> io::Result<(Vec<File>, File)> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok((dirs, held))
+}
+
+#[test]
+fn a_held_folder_stays_in_place() {
+    let stamp = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("shoko-held-{stamp}"));
+    let (inside, away) = (dir.join("in"), dir.join("away"));
+    std::fs::create_dir_all(&inside).unwrap();
+    let held = hold_temp(&inside).unwrap();
+    assert!(std::fs::rename(&inside, &away).is_err() && std::fs::remove_dir(&inside).is_err());
+    // The copy still gets in.
+    std::fs::write(inside.join("copy"), "made up").unwrap();
+    drop(held);
+    std::fs::rename(&inside, &away).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
