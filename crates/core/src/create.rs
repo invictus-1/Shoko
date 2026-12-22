@@ -6,7 +6,7 @@
 use crate::index::{self, Item};
 use crate::output::{create_numbered, printable};
 use crate::parts;
-use crate::platform::read_exact_at;
+use crate::platform::{PATIENCE, read_exact_at, rename};
 use crate::secret::{AES_FIELD, Password, Seal};
 use crate::tidy::Unfinished;
 use crate::{Control, Error, Result, pipeline};
@@ -307,7 +307,7 @@ impl<'a> Sink<'a> {
         let temps: Vec<PathBuf> = files.into_iter().map(|(temp, _)| temp).collect();
         let mut done = 0;
         while done < count && result.is_ok() {
-            result = fs::rename(&temps[done], name(done)).map_err(|e| Error::io(&name(done), e));
+            result = rename(&temps[done], &name(done), false, &mut { PATIENCE }).map_err(|e| Error::io(&name(done), e));
             done += usize::from(result.is_ok());
         }
         if result.is_err() {

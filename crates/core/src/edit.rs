@@ -157,12 +157,20 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         platform::write_web_mark(&output, &mark).map_err(|e| Error::io(archive, e))?;
     }
     flush(&output)?;
-    control.check()?;
-    if stamp(&real)? != before {
-        let why = "another program changed it in the meantime, so Shoko left it alone";
-        return Err(Error::io(archive, std::io::Error::other(why)));
+    let mut tries = platform::PATIENCE;
+    loop {
+        control.check()?;
+        // Whoever keeps it busy may also be changing it, so look again after every wait.
+        if stamp(&real)? != before {
+            let why = "another program changed it in the meantime, so Shoko left it alone";
+            return Err(Error::io(archive, std::io::Error::other(why)));
+        }
+        match fs::rename(&output, &real) {
+            Err(_) if tries > 0 => tries -= 1,
+            done => break done.map_err(|e| Error::io(archive, e))?,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    fs::rename(&output, &real).map_err(|e| Error::io(archive, e))?;
     Ok(CreateReport { output: archive.to_owned(), ..report })
 }
 
@@ -202,7 +210,8 @@ fn repack(
         if from.to_lowercase() != to.to_lowercase() && taken {
             return Err(name_taken(to));
         }
-        fs::rename(place(from), place(to)).map_err(|e| Error::io(&place(from), e))?;
+        let moved = platform::rename(&place(from), &place(to), true, &mut { platform::PATIENCE });
+        moved.map_err(|e| Error::io(&place(from), e))?;
     }
     for name in &change.remove {
         let Ok(name) = sanitize(name) else { continue };
@@ -331,7 +340,7 @@ pub fn convert(
         flush(part)?;
     }
     for (done, part) in parts.iter().enumerate() {
-        if let Err(e) = fs::rename(part, place(part)) {
+        if let Err(e) = platform::rename(part, &place(part), false, &mut { platform::PATIENCE }) {
             parts[..done].iter().for_each(|p| drop(fs::remove_file(place(p))));
             return Err(Error::io(&place(part), e));
         }

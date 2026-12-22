@@ -1238,3 +1238,26 @@ fn endless_folders_are_stopped() {
     assert_eq!(fs::read_dir(t.join("o")).unwrap().count(), 0);
     assert_eq!(go(Limits::default()).unwrap().files, 20);
 }
+
+/// A virus scanner or a backup looks at the archive just when the new one takes its place.
+#[cfg(windows)]
+#[test]
+fn a_moment_of_somebody_else_does_not_undo_the_work() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Temp::new();
+    fs::write(t.join("new.txt"), "new").unwrap();
+    for (name, make) in [("a.zip", create_zip as Make), ("a.7z", create_7z)] {
+        let archive = t.join(name);
+        make(&archive, &[t.join("new.txt")], &Default::default(), &Control::default()).unwrap();
+        // Others may read it, but not replace it.
+        let busy = fs::File::options().read(true).share_mode(1).open(&archive).unwrap();
+        let moment = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            drop(busy);
+        });
+        let change = Change { new_folder: Some("more".into()), ..Default::default() };
+        edit(&archive, &change, &direct(), &Control::default()).unwrap();
+        moment.join().unwrap();
+        assert_eq!(list(&archive, &direct(), &Control::default()).unwrap().entries.len(), 2, "{name}");
+    }
+}

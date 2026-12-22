@@ -5,6 +5,7 @@ use crate::guard::guard;
 use crate::names::NameEncoding;
 use crate::output::{BUFFER, Conflict, Made, Output, Report, Selection, numbered};
 use crate::pipeline::decoder_crashed;
+use crate::platform::PATIENCE;
 use crate::sanitize::sanitize;
 use crate::secret::Password;
 use crate::tidy::Unfinished;
@@ -12,6 +13,7 @@ use crate::{
     Clash, Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, rar::Rar, sevenz::SevenZ, zip::Zip,
 };
 use crate::{platform, tarball};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,7 +144,13 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     match unpack(archive, format, Some(&work), false, options, control) {
         Ok((mut report, made)) => {
             let keep = (options.conflict != Conflict::Rename).then(|| own_files(archive));
-            let rule = Rule { conflict: options.conflict, keep, numbered: made.numbered, control };
+            let rule = Rule {
+                conflict: options.conflict,
+                keep,
+                numbered: made.numbered,
+                tries: Cell::new(PATIENCE * 4),
+                control,
+            };
             let done = if direct {
                 join(&work, into, &rule, &mut report).map(|()| into.to_owned())
             } else {
@@ -254,6 +262,8 @@ struct Rule<'a> {
     keep: Option<HashSet<String>>,
     /// Files whose name the archive has more than once, with that name.
     numbered: HashMap<PathBuf, String>,
+    /// How often to try again, for all files together: a folder full of files in use must not take hours.
+    tries: Cell<u32>,
     control: &'a Control,
 }
 
@@ -359,6 +369,7 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
         let item = item.map_err(|e| Error::io(from, e))?;
         let (item, mut target) = (item.path(), to.join(item.file_name()));
         let name = item.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut replace = false;
         if let Ok(there) = fs::symlink_metadata(&target) {
             let (folder, file, alias) = (item.is_dir(), there.is_file(), is_alias(&target));
             if folder && platform::is_link(&there) {
@@ -394,17 +405,14 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
                 target = free.ok_or_else(|| Error::Unsupported(format!("too many files named {name}")))?;
                 let saved = target.file_name().unwrap_or_default().to_string_lossy();
                 report.notes.push(format!("{name} already exists, saved as {saved}"));
+            } else {
+                replace = true;
             }
         }
-        // Antivirus or Explorer may still be looking at the new files for a moment.
-        let mut moved = fs::rename(&item, &target);
-        for _ in 0..20 {
-            if moved.is_ok() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            moved = fs::rename(&item, &target);
-        }
+        let most = rule.tries.get().min(PATIENCE);
+        let mut left = most;
+        let moved = platform::rename(&item, &target, replace, &mut left);
+        rule.tries.set(rule.tries.get() - (most - left));
         if let Err(e) = moved {
             report.problems.push(format!("{name}: {e}"));
             report.files = report.files.saturating_sub(files_in(&item));

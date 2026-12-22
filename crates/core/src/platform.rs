@@ -143,6 +143,25 @@ fn redirected_folders_are_never_destinations() {
     assert!(!file.join("below").exists());
 }
 
+/// How often a file that somebody else is looking at gets another try: for about three seconds.
+pub(crate) const PATIENCE: u32 = 60;
+
+/// Gives a finished file its place. An antivirus, a backup or Explorer may be looking at it, or at the one it
+/// replaces, for a moment, so this tries again and counts `tries` down. Only `replace` ever replaces anything.
+pub(crate) fn rename(from: &Path, to: &Path, replace: bool, tries: &mut u32) -> io::Result<()> {
+    loop {
+        // Looked at each time, because something can appear while this waits.
+        if !replace && to.symlink_metadata().is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        match std::fs::rename(from, to) {
+            Err(_) if *tries > 0 => *tries -= 1,
+            done => return done,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Contents of the archive's "downloaded from the internet" marker, if it has one that matters.
 #[cfg(windows)]
 pub(crate) fn read_web_mark(archive: &Path) -> Option<Vec<u8>> {
