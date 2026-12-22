@@ -82,6 +82,17 @@ impl Preview {
         Preview { id, name, bytes, state: State::Loading(result), started: Instant::now(), control, fresh: true }
     }
 
+    /// Says why this file can't be shown.
+    pub fn refused(id: usize, name: String, bytes: u64, why: &str) -> Preview {
+        let (state, control) = (State::Nothing(why.into()), Default::default());
+        Preview { id, name, bytes, state, started: Instant::now(), control, fresh: true }
+    }
+
+    #[cfg(test)]
+    pub fn says(&self) -> Option<&str> {
+        if let State::Nothing(why) = &self.state { Some(why) } else { None }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) -> Option<Wish> {
         let mut wish = None;
         if let State::Loading(result) = &self.state

@@ -25,6 +25,10 @@ use std::rc::Rc;
 use std::sync::{Arc, atomic::Ordering::Relaxed, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod tests;
+
 pub const EXTRACT_SIZE: egui::Vec2 = vec2(580.0, 326.0);
 pub const CREATE_SIZE: egui::Vec2 = vec2(520.0, 492.0);
 pub const QUESTION_SIZE: egui::Vec2 = vec2(460.0, 250.0);
@@ -282,12 +286,12 @@ pub struct App {
     /// What a small window was last told to be.
     size: Cell<egui::Vec2>,
     job: Option<Job>,
-    /// What was picked so far for files that are already there, while the job waits for that.
-    picks: Vec<usize>,
-    /// Since when it waits.
-    asked: Instant,
+    /// Files that are already there, while the job waits for what to do with them.
+    asked: Option<Asked>,
     /// The finished job's outcome and when it arrived.
     outcome: Option<(Outcome, Instant)>,
+    /// A minimized window blinks in the taskbar once when it needs the person.
+    called: bool,
     /// How the other archives went, while the locked ones get another try.
     earlier: Option<Outcome>,
     /// Windows keeps the end of a drag to itself, so the window has to be told.
@@ -302,6 +306,14 @@ pub struct App {
     robot: crate::robot::Robot,
 }
 
+/// One question about files that are already there. The next one has a list of its own, even if it's as long.
+struct Asked {
+    clashes: Arc<Vec<Clash>>,
+    /// Places in `CLASH`.
+    picks: Vec<usize>,
+    since: Instant,
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext, start: Start, settings: Settings, small: bool, crashed: bool) -> App {
         let windows_dark = cc.egui_ctx.system_theme() != Some(egui::Theme::Light);
@@ -309,33 +321,8 @@ impl App {
         title_bar(&cc.egui_ctx, &settings);
         let main = matches!(start, Start::Home | Start::Settings | Start::Browse(_));
         let left_over = mpsc::channel();
-        let mut app = App {
-            small,
-            main_window: None,
-            settings,
-            page: false,
-            problems: None,
-            updates: Updates::new(),
-            windows_dark,
-            recent: if small { vec![] } else { read_recent() },
-            browser: None,
-            loading: None,
-            dialog: None,
-            preview: None,
-            size: Cell::default(),
-            job: None,
-            picks: vec![],
-            asked: Instant::now(),
-            outcome: None,
-            earlier: None,
-            let_go: false,
-            message: None,
-            left: Vec::new(),
-            left_over: left_over.1,
-            fresh: true,
-            #[cfg(debug_assertions)]
-            robot: Default::default(),
-        };
+        let recent = if small { vec![] } else { read_recent() };
+        let mut app = App { windows_dark, recent, left_over: left_over.1, ..App::bare(settings, small) };
         match start {
             Start::Home => {}
             Start::Settings => app.page = true,
@@ -375,6 +362,37 @@ impl App {
             }
         });
         app
+    }
+
+    /// Before anything was read or started.
+    fn bare(settings: Settings, small: bool) -> App {
+        App {
+            small,
+            main_window: None,
+            settings,
+            page: false,
+            problems: None,
+            updates: Updates::new(),
+            windows_dark: true,
+            recent: vec![],
+            browser: None,
+            loading: None,
+            dialog: None,
+            preview: None,
+            size: Cell::default(),
+            job: None,
+            asked: None,
+            outcome: None,
+            called: false,
+            earlier: None,
+            let_go: false,
+            message: None,
+            left: Vec::new(),
+            left_over: mpsc::channel().1,
+            fresh: true,
+            #[cfg(debug_assertions)]
+            robot: Default::default(),
+        }
     }
 
     fn load(&mut self, path: PathBuf, encoding: NameEncoding, password: Option<Password>, ctx: &egui::Context) {
@@ -516,7 +534,10 @@ impl App {
             let options = ExtractOptions { encoding, password, selection, ..Default::default() };
             Source::Archive(b.path.clone(), Box::new(options))
         };
-        self.preview = Some(Preview::start(id, node.name.clone(), node.size, source, ctx));
+        self.preview = Some(match b.twin(id) {
+            true => Preview::refused(id, node.name.clone(), node.size, TWICE),
+            false => Preview::start(id, node.name.clone(), node.size, source, ctx),
+        });
     }
 
     fn preview_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
@@ -879,6 +900,7 @@ impl App {
             }
             Act::Encoding(encoding) => self.load(archive, encoding, password, ui.ctx()),
             Act::Blocked => self.say("Blocked: this file tries to unpack outside the folder you choose."),
+            Act::Open(id) if browser.twin(id) => self.say(TWICE),
             Act::Open(id) => {
                 let into = peek_dir().join(stamp());
                 if reserve_take(&into).is_err() {
@@ -1030,10 +1052,11 @@ impl App {
         shown.inner
     }
 
-    fn job_ui(&mut self, ui: &mut Ui) {
-        let Some(mut job) = self.job.take() else { return };
+    /// The end of a job, for a minimized window too, where nothing is drawn. Only here, so it happens once.
+    fn job_over(&mut self, ctx: &egui::Context) {
         if self.outcome.is_none()
-            && let Some(mut outcome) = job.outcome()
+            && let Some(mut outcome) = self.job.as_ref().and_then(Job::outcome)
+            && let Some(job) = self.job.take()
         {
             if let Some(earlier) = self.earlier.take() {
                 outcome = outcome.after(earlier);
@@ -1049,21 +1072,21 @@ impl App {
                 let wrong = outcome.wrong_password;
                 let then = Then::Retry(Box::new(job), Box::new(outcome));
                 self.dialog = Some(Dialog::password(title, wrong, then));
-                return ui.ctx().request_repaint();
+                return ctx.request_repaint();
             }
             match &job.task {
                 // An archive that changed is read again, in the folder that was open.
                 Task::Edit { archive, options, .. } if outcome.result.is_some() => {
                     let back = self.browser.as_ref().map_or(String::new(), |b| b.tree.path(b.folder));
-                    self.load_at(archive.clone(), back, options.password.clone(), ui.ctx());
+                    self.load_at(archive.clone(), back, options.password.clone(), ctx);
                     if outcome.problems.is_empty() {
                         self.say(outcome.title);
-                        return self.close_job(ui);
+                        return self.close_job(ctx);
                     }
                 }
                 Task::Take { into, .. } if outcome.problems.is_empty() && !outcome.cancelled => {
                     let into = into.clone();
-                    self.close_job(ui);
+                    self.close_job(ctx);
                     return self.unpacked(&into, outcome.unmarked);
                 }
                 Task::Take { .. } => {
@@ -1072,7 +1095,7 @@ impl App {
                 Task::Peek { into, file, nest: true, .. } => {
                     let copy = TempDir(into.clone());
                     if outcome.problems.is_empty() && !outcome.cancelled {
-                        self.load(file.clone(), NameEncoding::Auto, None, ui.ctx());
+                        self.load(file.clone(), NameEncoding::Auto, None, ctx);
                         if let Some((loading, _)) = &mut self.loading {
                             loading.nest = Some(copy);
                         }
@@ -1081,56 +1104,83 @@ impl App {
                 Task::Bin { open, .. } => {
                     let (open, path) = (*open, self.browser.as_ref().map(|b| b.path.clone()));
                     match path {
-                        Some(path) if !open => self.load(path, NameEncoding::Auto, None, ui.ctx()),
-                        Some(path) if !path.exists() => self.leave(1, ui.ctx()),
+                        Some(path) if !open => self.load(path, NameEncoding::Auto, None, ctx),
+                        Some(path) if !path.exists() => self.leave(1, ctx),
                         _ => {}
                     }
                     if outcome.problems.is_empty() {
                         self.say(outcome.title);
-                        return self.close_job(ui);
+                        return self.close_job(ctx);
                     }
                 }
-                // The open archive may be in the Recycle Bin now.
-                Task::Extract { .. } => {
-                    let gone = |b: &&Browser| !b.on_disk && b.outer.is_none() && !b.path.exists();
-                    if self.browser.as_ref().filter(gone).is_some() {
-                        self.leave(1, ui.ctx());
-                    }
-                }
-                // A folder shows the new files.
-                Task::ExtractHere { .. } | Task::Convert { .. } => {
-                    if let Some(path) = self.browser.as_ref().filter(|b| b.on_disk).map(|b| b.path.clone()) {
-                        self.load(path, NameEncoding::Auto, None, ui.ctx());
+                Task::Extract { .. } | Task::ExtractHere { .. } | Task::Convert { .. } | Task::Create { .. } => {
+                    match &self.browser {
+                        // A folder shows the new files, and no archive that is in the Recycle Bin now.
+                        Some(b) if b.on_disk => self.load(b.path.clone(), NameEncoding::Auto, None, ctx),
+                        // The open archive may be there too.
+                        Some(b) if b.outer.is_none() && !b.path.exists() => self.leave(1, ctx),
+                        _ => {}
                     }
                 }
                 _ => {}
             }
             let peek = matches!(job.task, Task::Peek { .. });
             if outcome.cancelled || (peek && outcome.problems.is_empty()) {
-                return self.close_job(ui);
+                return self.close_job(ctx);
             }
             reveal(&self.settings, &job.task, &outcome);
+            self.job = Some(job);
             self.outcome = Some((outcome, Instant::now()));
+            ctx.request_repaint();
         }
+        match (&self.job, &self.outcome) {
+            // A window that is seen looks far more often.
+            (Some(_), None) => ctx.request_repaint_after(Duration::from_millis(250)),
+            // From the right-click menu, a clean result needs no reading.
+            (Some(_), Some((_, at))) if self.closes_itself() => {
+                if at.elapsed() > Duration::from_millis(700) {
+                    return self.close_job(ctx);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            _ => {}
+        }
+    }
+
+    /// Checking exists to show its answer, so that one stays.
+    fn closes_itself(&self) -> bool {
+        let checking = self.job.as_ref().is_some_and(|j| matches!(j.task, Task::Test { .. } | Task::Convert { .. }));
+        let clean = self.outcome.as_ref().is_some_and(|(o, _)| o.problems.is_empty() && o.notes.is_empty());
+        self.small && clean && !checking
+    }
+
+    /// The job can't go on, or go away, without the person.
+    fn waits(&self) -> bool {
+        let asks = self.job.as_ref().is_some_and(|j| j.control.question().is_some());
+        let locked = matches!(&self.dialog, Some(Dialog::Password(PasswordDialog { then: Then::Retry(..), .. })));
+        asks || locked || (self.outcome.is_some() && !self.closes_itself())
+    }
+
+    fn job_ui(&mut self, ui: &mut Ui) {
+        let Some(mut job) = self.job.take() else { return };
         let time = ui.input(|i| i.time) as f32;
         let Some((outcome, at)) = self.outcome.clone() else {
             if let Some(clashes) = job.control.question() {
-                let mut picks = std::mem::take(&mut self.picks);
-                if picks.len() != clashes.len() {
+                let same = |a: &Asked| Arc::ptr_eq(&a.clashes, &clashes);
+                let mut asked = self.asked.take().filter(same).unwrap_or_else(|| {
                     letters(ui.ctx(), clashes.iter().map(|c| c.name.as_str()));
-                    picks = vec![0; clashes.len()];
-                    self.asked = Instant::now();
-                }
+                    Asked { clashes: clashes.clone(), picks: vec![0; clashes.len()], since: Instant::now() }
+                });
                 let rows = clashes.len().min(6) as f32;
                 let size = vec2(720.0, 252.0 + rows * CLASH_ROW);
                 // A key that is still held down from before is no answer.
-                let sure = self.asked.elapsed() > Duration::from_millis(600);
-                match self.card(ui, "clashes", size, |ui, r| clashes_ui(ui, r, &clashes, &mut picks, sure)) {
-                    Some(true) => job.control.answer(picks.drain(..).map(|p| CLASH[p].1).collect()),
+                let sure = asked.since.elapsed() > Duration::from_millis(600);
+                match self.card(ui, "clashes", size, |ui, r| clashes_ui(ui, r, &clashes, &mut asked.picks, sure)) {
+                    Some(true) => job.control.answer(asked.picks.iter().map(|&p| CLASH[p].1).collect()),
                     Some(false) => job.control.cancel(),
                     None => {}
                 }
-                self.picks = picks;
+                self.asked = Some(asked);
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
                 self.job = Some(job);
                 return;
@@ -1144,28 +1194,24 @@ impl App {
             return;
         };
         let lines: Vec<&String> = outcome.problems.iter().chain(&outcome.notes).collect();
-        // From the right-click menu, a clean result needs no reading.
-        let checking = matches!(job.task, Task::Test { .. } | Task::Convert { .. });
-        if self.small && lines.is_empty() && !checking {
+        // The mark comes in.
+        if at.elapsed() < Duration::from_millis(700) {
             ui.ctx().request_repaint();
-            if at.elapsed() > Duration::from_millis(700) {
-                return self.close_job(ui);
-            }
         }
         let size = vec2(460.0, if lines.is_empty() { 220.0 } else { 360.0 });
         let close = self.card(ui, "job", size, |ui, r| finished(ui, r, &outcome, &lines, at.elapsed().as_secs_f32()));
         match close {
             None => self.job = Some(job),
-            Some(Finish::Close) => self.close_job(ui),
+            Some(Finish::Close) => self.close_job(ui.ctx()),
             Some(Finish::Again) => self.start(job.task.clone().trust()),
         }
     }
 
-    fn close_job(&mut self, ui: &Ui) {
+    fn close_job(&mut self, ctx: &egui::Context) {
         self.job = None;
         self.outcome = None;
         if self.small {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
@@ -1250,6 +1296,17 @@ impl App {
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         theme().bg.to_normalized_gamma_f32()
+    }
+
+    /// Before each `ui`, and alone while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.job_over(ctx);
+        let calls = self.waits() && ctx.input(|i| i.viewport().minimized == Some(true));
+        if calls && !self.called {
+            let kind = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(kind));
+        }
+        self.called = calls;
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -1815,6 +1872,8 @@ fn password_field(ui: &mut Ui, rect: Rect, text: &mut String, hidden: &mut bool,
     }
     r
 }
+
+const TWICE: &str = "The archive has this file twice. Extract it to see both.";
 
 fn locked_title(path: &Path) -> String {
     format!("{} is locked", path.file_name().unwrap_or_default().to_string_lossy())

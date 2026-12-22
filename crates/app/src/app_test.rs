@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
+//! The whole window without a screen: keys go in, and what it asks of Windows comes out.
+
+use super::*;
+use eframe::App as _;
+
+struct Desk {
+    ctx: egui::Context,
+    app: App,
+    frame: eframe::Frame,
+    time: f64,
+    /// A folder for one test.
+    dir: PathBuf,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Desk {
+    /// Never touches the settings or the recent archives of whoever runs the test.
+    fn new(small: bool) -> Desk {
+        let dir = std::env::temp_dir().join(format!("shoko-window-{}-{}", std::process::id(), stamp()));
+        std::fs::create_dir(&dir).unwrap();
+        let ctx = egui::Context::default();
+        install(&ctx, 0);
+        let settings = Settings { recent: false, updates: false, ..Default::default() };
+        Desk { ctx, app: App::bare(settings, small), frame: eframe::Frame::_new_kittest(), time: 0.0, dir }
+    }
+
+    fn input(&mut self, minimized: bool) -> egui::RawInput {
+        self.time += 1.0 / 60.0;
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(minimized);
+        input
+    }
+
+    /// One frame of a window that is seen.
+    fn draw(&mut self, events: Vec<egui::Event>) {
+        let input = egui::RawInput { events, ..self.input(false) };
+        let (app, frame) = (&mut self.app, &mut self.frame);
+        let mut out = self.ctx.run_ui(input, |ui| {
+            app.logic(ui.ctx(), frame);
+            app.ui(ui, frame);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// The same for a minimized one, where nothing is drawn. Returns what it asked of Windows.
+    fn unseen(&mut self) -> Vec<ViewportCommand> {
+        let input = self.input(true);
+        let (app, frame) = (&mut self.app, &mut self.frame);
+        let mut out = self.ctx.run_logic(&input, |ctx| app.logic(ctx, frame));
+        out.viewport_commands.remove(&egui::ViewportId::ROOT).unwrap_or_default()
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !done(&self.app) {
+            assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+            self.draw(vec![]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        let ctx = self.ctx.clone();
+        self.app.load(path, NameEncoding::Auto, None, &ctx);
+        self.until("the list", |app| app.loading.is_none());
+        assert!(self.app.browser.is_some());
+    }
+
+    fn key(&mut self, key: Key) {
+        let modifiers = egui::Modifiers::NONE;
+        self.draw(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        std::fs::write(&path, name).unwrap();
+        path
+    }
+
+    fn zip(&self, name: &str, files: &[PathBuf]) -> PathBuf {
+        let path = self.dir.join(name);
+        shoko_core::create_zip(&path, files, &Default::default(), &Control::default()).unwrap();
+        path
+    }
+
+    fn extract(&self, archive: PathBuf, conflict: Conflict) -> Task {
+        let options = ExtractOptions { destination: Destination::Direct, conflict, ..Default::default() };
+        Task::Extract { archive, into: self.dir.join("into"), options, bin: false }
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.app.browser.iter().flat_map(|b| b.tree.nodes.iter().skip(1).map(|n| n.name.clone())).collect()
+    }
+}
+
+fn calls(commands: &[ViewportCommand]) -> usize {
+    commands.iter().filter(|c| matches!(c, ViewportCommand::RequestUserAttention(_))).count()
+}
+
+#[test]
+fn a_minimized_window_finishes_its_job_once() {
+    let mut d = Desk::new(true);
+    let archive = d.zip("made up.zip", &[d.file("a.txt")]);
+    d.app.start(d.extract(archive, Conflict::Skip));
+    let (start, mut all) = (Instant::now(), vec![]);
+    while start.elapsed() < Duration::from_secs(20) && !all.contains(&ViewportCommand::Close) {
+        all.extend(d.unseen());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(d.dir.join("into/a.txt").is_file() && d.app.job.is_none());
+    (0..5).for_each(|_| all.extend(d.unseen()));
+    d.draw(vec![]);
+    assert_eq!(all.iter().filter(|c| **c == ViewportCommand::Close).count(), 1);
+    assert_eq!(calls(&all), 0, "nothing to look at");
+}
+
+#[test]
+fn a_minimized_window_calls_when_it_needs_someone() {
+    // A question, and an archive that isn't there.
+    for question in [true, false] {
+        let mut d = Desk::new(true);
+        let mut archive = d.dir.join("nothing.zip");
+        if question {
+            archive = d.zip("made up.zip", &[d.file("a.txt")]);
+            std::fs::create_dir(d.dir.join("into")).unwrap();
+            std::fs::write(d.dir.join("into/a.txt"), "mine").unwrap();
+        }
+        d.app.start(d.extract(archive, Conflict::Ask));
+        let (start, mut all) = (Instant::now(), vec![]);
+        while start.elapsed() < Duration::from_secs(20) && calls(&all) == 0 {
+            all.extend(d.unseen());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (0..20).for_each(|_| all.extend(d.unseen()));
+        assert_eq!(calls(&all), 1, "once is enough");
+        assert!(d.app.job.is_some() && !all.contains(&ViewportCommand::Close));
+        assert_eq!(d.app.outcome.is_none(), question);
+        if let Some(job) = &d.app.job {
+            job.stop();
+        }
+    }
+}
+
+#[test]
+fn a_folder_shows_the_new_archive() {
+    let mut d = Desk::new(false);
+    let file = d.file("a.txt");
+    d.open(d.dir.clone());
+    let output = d.dir.join("new.zip");
+    d.app.start(Task::Create { files: vec![file], output, pack: Pack::Zip, options: CreateOptions::default() });
+    d.until("the job", |app| app.outcome.is_some());
+    d.until("the list", |app| app.loading.is_none());
+    assert_eq!(d.names(), ["a.txt", "new.zip"]);
+    // Unpacking may have sent the archive to the Recycle Bin.
+    std::fs::rename(d.dir.join("new.zip"), d.dir.join("away.zip")).unwrap();
+    d.app.start(d.extract(d.dir.join("away.zip"), Conflict::Skip));
+    d.until("the job", |app| app.outcome.is_some());
+    d.until("the list", |app| app.loading.is_none());
+    assert_eq!(d.names(), ["a.txt", "away.zip", "into"]);
+}
+
+#[test]
+fn a_cancelled_question_leaves_no_answers() {
+    let mut d = Desk::new(false);
+    let archive = d.zip("made up.zip", &[d.file("a.txt")]);
+    std::fs::create_dir(d.dir.join("into")).unwrap();
+    std::fs::write(d.dir.join("into/a.txt"), "mine").unwrap();
+    let long_ago = Instant::now();
+    for _ in 0..2 {
+        d.app.start(d.extract(archive.clone(), Conflict::Ask));
+        d.until("the question", |app| app.job.as_ref().is_some_and(|j| j.control.question().is_some()));
+        d.draw(vec![]);
+        let asked = d.app.asked.as_mut().unwrap();
+        assert_eq!(asked.picks, [0], "always starts with the first choice");
+        assert!(asked.since > long_ago, "and with the short wait");
+        (asked.picks, asked.since) = (vec![2], long_ago);
+        d.key(Key::Escape);
+        d.until("the end", |app| app.job.is_none());
+    }
+}
+
+/// A tar where a newer version of a file was added behind the old one, as `tar -r` does.
+fn tar(files: &[(&str, &str)]) -> Vec<u8> {
+    let mut all = Vec::new();
+    for (name, text) in files {
+        let mut head = [0u8; 512];
+        head[..name.len()].copy_from_slice(name.as_bytes());
+        head[100..108].copy_from_slice(b"0000644\0");
+        head[124..136].copy_from_slice(format!("{:011o}\0", text.len()).as_bytes());
+        head[136..148].copy_from_slice(b"00000000000\0");
+        head[148..156].fill(b' ');
+        head[156] = b'0';
+        head[257..265].copy_from_slice(b"ustar\x0000");
+        let sum: u32 = head.iter().map(|&b| u32::from(b)).sum();
+        head[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        all.extend(head);
+        all.extend(text.as_bytes());
+        all.resize(all.len().next_multiple_of(512), 0);
+    }
+    all.resize(all.len() + 1024, 0);
+    all
+}
+
+#[test]
+fn a_file_that_is_there_twice_is_not_guessed() {
+    let mut d = Desk::new(false);
+    let path = d.dir.join("made up.tar");
+    std::fs::write(&path, tar(&[("a.txt", "old"), ("b.txt", "b"), ("a.txt", "new")])).unwrap();
+    d.open(path);
+    let ctx = d.ctx.clone();
+    for (id, twice) in [(1, true), (2, false), (3, true)] {
+        d.app.look(id, &ctx);
+        assert_eq!(d.app.preview.as_ref().and_then(Preview::says), twice.then_some(TWICE), "{id}");
+    }
+    d.app.preview = None;
+    let (input, app, frame) = (d.input(false), &mut d.app, &d.frame);
+    let mut out = d.ctx.run_ui(input, |ui| app.act(Act::Open(3), ui, frame));
+    out.textures_delta.clear();
+    assert!(app.job.is_none() && app.message.as_ref().is_some_and(|m| m.0 == TWICE));
+}
