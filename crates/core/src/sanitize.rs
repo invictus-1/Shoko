@@ -116,7 +116,7 @@ fn is_forbidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
         // Text-direction overrides, used to make "exe.jpg" out of "gpj.exe".
-        || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Device names are reserved with any extension, and with spaces before the dot.
@@ -182,6 +182,7 @@ mod tests {
             ("what?*.txt", "what__.txt"),
             ("a\nb", "a_b"),
             ("photo\u{202E}gpj.exe", "photo_gpj.exe"),
+            ("a\u{061C}b.txt", "a_b.txt"),
         ] {
             let p = sanitize(raw).unwrap();
             assert_eq!(p.to_string(), want, "{raw:?}");
