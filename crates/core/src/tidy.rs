@@ -539,7 +539,11 @@ mod tests {
 
         fn told(&self, left: &[Left]) {
             let [left] = left else { panic!("{left:?}") };
-            assert_eq!((&left.folder, left.archive.as_deref()), (&self.work, Some(self.archive.as_path())));
+            // The archive is told by its full name, also when the temp folder came in as a short one (RUNNER~1).
+            // One test takes the archive away, so only its folder is looked up.
+            let full = |p: &Path| fs::canonicalize(p.parent().unwrap()).unwrap().join(p.file_name().unwrap());
+            assert_eq!(left.folder, self.work);
+            assert_eq!(left.archive.as_deref().map(full), Some(full(&self.archive)));
             assert!(!left.removable || left.what().contains("unpacking"));
             assert_eq!(self.notes(), 1);
         }
