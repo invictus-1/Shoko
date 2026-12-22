@@ -4,14 +4,14 @@
 //! Changing an archive. A complete new one is written beside it and only then takes its place, so
 //! a failure at any point leaves the original as it was.
 
-use crate::extract::{make_dir, web_mark};
+use crate::extract::{make_dir, unpack, web_mark};
 use crate::parts::Parts;
 use crate::sanitize::sanitize;
 use crate::tidy::{Unfinished, turn};
 use crate::zip::{Entry, Zip};
-use crate::{Control, CreateOptions, CreateReport, Destination, Error, ExtractOptions, Format, Password, Result};
-use crate::{create_7z, create_fast, create_zip, extract, list, names, parts, platform, tarball};
-use std::collections::HashSet;
+use crate::{Control, CreateOptions, CreateReport, Error, ExtractOptions, Format, Password, Result};
+use crate::{create_7z, create_fast, create_zip, list, names, parts, platform, tarball};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -183,7 +183,7 @@ fn repack(
     control: &Control,
     make: Make,
 ) -> Result<CreateReport> {
-    let (mut create, notes) = unpack_for(archive, work, create, options, control)?;
+    let Unpacked { mut create, notes, all } = unpack_for(archive, work, create, options, control)?;
     // Whatever did not come out exactly would be renamed in the new archive.
     if let Some(why) = notes.first() {
         return Err(would_lose(why));
@@ -213,21 +213,70 @@ fn repack(
     if change.add.is_empty() && fs::read_dir(base).map_err(|e| Error::io(base, e))?.next().is_none() {
         return Err(nothing_left());
     }
-    make(output, &change.add, &create, control)
+    let made = make(output, &change.add, &create, control)?;
+    let added: Vec<String> =
+        change.add.iter().filter_map(|p| Some(p.canonicalize().ok()?.file_name()?.to_str()?.into())).collect();
+    let added =
+        added.into_iter().map(|n: String| if create.folder.is_empty() { n } else { format!("{}/{n}", create.folder) });
+    let stays = all.into_iter().filter(|(name, _)| !change.removes(name));
+    let stays = stays.map(|(name, size)| (change.renamed(&name).unwrap_or(name), size)).collect();
+    complete(&made.output, &stays, &added.collect::<Vec<_>>(), &create, options, control)?;
+    Ok(made)
+}
+
+/// Something may have taken a file away between unpacking and packing. An antivirus does that. So everything
+/// that came out of the old archive has to be in the new one, before that takes its place.
+fn complete(
+    archive: &Path,
+    stays: &HashMap<String, Option<u64>>,
+    added: &[String],
+    create: &CreateOptions,
+    options: &ExtractOptions,
+    control: &Control,
+) -> Result<()> {
+    let look =
+        ExtractOptions { password: create.password.clone(), limits: options.limits.clone(), ..Default::default() };
+    let there = list(archive, &look, control)?.entries;
+    let there: HashMap<String, Option<u64>> = there
+        .iter()
+        .filter_map(|e| Some((sanitize(&e.name).ok()?.to_string(), (!e.is_dir).then_some(e.size))))
+        .collect();
+    let lower: HashSet<String> = there.keys().map(|n| n.to_lowercase()).collect();
+    let added: Vec<String> = added.iter().map(|n| n.to_lowercase()).collect();
+    // New files may take the place of old ones, and then have another size, or other capitals.
+    let new = |name: &str| {
+        added.iter().any(|a| name.strip_prefix(a.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+    };
+    let fine = |(name, size): (&String, &Option<u64>)| {
+        there.get(name) == Some(size) || Some(name.to_lowercase()).is_some_and(|n| new(&n) && lower.contains(&n))
+    };
+    match stays.iter().find(|s| !fine(*s)).map(|s| s.0).or_else(|| added.iter().find(|n| !lower.contains(*n))) {
+        Some(name) => Err(would_lose(&format!("{name} went missing on the way, maybe an antivirus took it"))),
+        None => Ok(()),
+    }
 }
 
 fn would_lose(why: &str) -> Error {
     Error::Unsupported(format!("changing this archive, part of it would be lost ({why})"))
 }
 
-/// Unpacks everything to be packed again, with the same password. Also returns what was adjusted.
+/// An archive that is about to be packed again.
+struct Unpacked {
+    create: CreateOptions,
+    /// What was adjusted.
+    notes: Vec<String>,
+    /// Everything that came out.
+    all: HashMap<String, Option<u64>>,
+}
+
+/// Unpacks everything to be packed again, with the same password.
 fn unpack_for(
     archive: &Path,
     work: &Path,
     mut create: CreateOptions,
     options: &ExtractOptions,
     control: &Control,
-) -> Result<(CreateOptions, Vec<String>)> {
+) -> Result<Unpacked> {
     let entries = list(archive, options, control)?.entries;
     // A 7z with only folders or empty files has nothing to encrypt but its list.
     let open = ExtractOptions { password: None, ..options.clone() };
@@ -236,8 +285,9 @@ fn unpack_for(
         create.password = Some(options.password.clone().ok_or(Error::Password { wrong: false })?);
     }
     let base = make_dir(work, "contents")?;
-    let all = ExtractOptions { destination: Destination::Direct, selection: None, ..options.clone() };
-    let report = extract(archive, &base, &all, control)?;
+    let _held = platform::hold_folders(&base, false).map_err(|e| Error::io(&base, e))?;
+    let everything = ExtractOptions { selection: None, ..options.clone() };
+    let (report, made) = unpack(archive, Format::detect(archive)?, Some(&base), true, &everything, control)?;
     if let Some(why) = report.problems.first() {
         return Err(would_lose(why));
     }
@@ -247,7 +297,7 @@ fn unpack_for(
         Some((sanitize(&e.name).ok()?.components().join("/"), time.as_secs()))
     });
     create.base = Some((base, dates.collect()));
-    Ok((create, report.notes))
+    Ok(Unpacked { create, notes: report.notes, all: made.all })
 }
 
 /// Packs the contents of an archive into a new one, which keeps its password. The old one stays.
@@ -262,8 +312,9 @@ pub fn convert(
     let archive = &Format::first_part(archive);
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let work = Workplace::new(dir, "converting")?;
-    let (create, notes) = unpack_for(archive, &work.0, create, options, control)?;
+    let Unpacked { create, notes, all } = unpack_for(archive, &work.0, create, options, control)?;
     let made = make(&work.0.join(output.file_name().unwrap_or_default()), &[], &create, control)?;
+    complete(&made.output, &all, &[], &create, options, control)?;
     // One file, or all the parts of it.
     let parts = parts::pieces(&made.output)?;
     let place = |p: &PathBuf| dir.join(p.file_name().unwrap_or_default());

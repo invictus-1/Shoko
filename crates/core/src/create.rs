@@ -373,7 +373,12 @@ fn write_output(
     // Scanned before the output exists, so an archive never tries to contain itself.
     let mut sources = scan(inputs, &options.folder, control, &mut problems)?;
     if let Some((base, dates)) = &options.base {
+        let own = problems.len();
         sources = join_base(base, sources, control, &mut problems)?;
+        // These come from the old archive, and may be nowhere else.
+        if let Some(why) = problems.get(own) {
+            return Err(Error::Unsupported(format!("leaving out a file that cannot be read ({why})")));
+        }
         for s in sources.iter_mut().filter(|s| s.is_dir) {
             s.mtime = dates.get(&s.name).copied().unwrap_or(s.mtime);
         }

@@ -74,6 +74,15 @@ pub(crate) struct Capture {
     complete: AtomicBool,
 }
 
+/// What came out: paths in the folder, and how big each file is.
+#[derive(Default)]
+pub(crate) struct Made {
+    /// Files that could not keep their name because another entry has it, and that name. Full paths.
+    pub numbered: HashMap<PathBuf, String>,
+    /// Everything, with forward slashes. Folders have no size. Only if somebody asked for it.
+    pub all: HashMap<String, Option<u64>>,
+}
+
 pub(crate) struct Output<'a> {
     /// `None` when only testing.
     root: Option<PathBuf>,
@@ -92,8 +101,9 @@ pub(crate) struct Output<'a> {
     claimed: Mutex<HashMap<String, u32>>,
     /// Where each file went, for formats that store equal files only once.
     places: Mutex<Option<HashMap<String, PathBuf>>>,
-    /// Files that could not keep their name because another entry has it, and that name.
-    numbered: Mutex<HashMap<PathBuf, String>>,
+    made: Mutex<Made>,
+    /// Whether to remember everything that is made.
+    keep_list: bool,
     problems: Mutex<Vec<String>>,
     notes: Mutex<Vec<String>>,
 }
@@ -130,10 +140,16 @@ impl<'a> Output<'a> {
             created: Mutex::default(),
             claimed: Mutex::default(),
             places: Mutex::default(),
-            numbered: Mutex::default(),
+            made: Mutex::default(),
+            keep_list: false,
             problems: Mutex::default(),
             notes: Mutex::default(),
         })
+    }
+
+    /// Remembers everything that is made, for `into_report`.
+    pub fn keep_list(&mut self) {
+        self.keep_list = true;
     }
 
     /// Keeps up to `most` bytes of what is selected, then stops the job.
@@ -232,7 +248,7 @@ impl<'a> Output<'a> {
                 continue;
             }
             match fs::create_dir(&at) {
-                Ok(()) => self.remember_copy(&at),
+                Ok(()) => self.remember_copy(&at, None),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     let meta = fs::symlink_metadata(&at).map_err(|e| Error::io(&at, e))?;
                     if meta.file_type().is_symlink() {
@@ -296,7 +312,7 @@ impl<'a> Output<'a> {
         let saved = out.path.file_name().unwrap_or_default().to_string_lossy();
         if saved != name.as_str() {
             self.note(format!("{} already exists, saved as {saved}", printable(name)));
-            lock(&self.numbered).insert(out.path.clone(), name.clone());
+            lock(&self.made).numbered.insert(out.path.clone(), name.clone());
         }
         // Marked before any content is written, so no unmarked file can be left behind.
         if let Some(mark) = &self.web_mark
@@ -356,7 +372,12 @@ impl<'a> Output<'a> {
         self.check_total(total + self.produced.load(Relaxed))
     }
 
-    fn remember_copy(&self, path: &Path) {
+    fn remember_copy(&self, path: &Path, size: Option<u64>) {
+        if self.keep_list
+            && let Some(root) = &self.root
+        {
+            lock(&self.made).all.insert(inside(root, path), size);
+        }
         if self.selection.is_some()
             && let Some(root) = &self.root
             && let Ok(relative) = path.strip_prefix(root)
@@ -368,7 +389,7 @@ impl<'a> Output<'a> {
         }
     }
 
-    pub fn into_report(self) -> (Report, HashMap<PathBuf, String>) {
+    pub fn into_report(self) -> (Report, Made) {
         let report = Report {
             files: self.files.into_inner(),
             bytes: self.produced.into_inner(),
@@ -378,7 +399,7 @@ impl<'a> Output<'a> {
             skipped: false,
             created: self.created.into_inner().unwrap_or_else(PoisonError::into_inner),
         };
-        (report, self.numbered.into_inner().unwrap_or_else(PoisonError::into_inner))
+        (report, self.made.into_inner().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -436,7 +457,7 @@ impl OutFile<'_> {
                 let _ = file.set_modified(t);
             }
             drop(file);
-            self.out.remember_copy(&self.path);
+            self.out.remember_copy(&self.path, Some(self.written));
         }
         self.done = true;
         if let Some(c) = &self.out.capture {
@@ -497,6 +518,12 @@ pub(crate) fn create_numbered(dir: &Path, name: &str) -> Result<(PathBuf, File)>
         }
     }
     Err(Error::Unsupported(format!("too many files named {name}")))
+}
+
+/// Where something is in a folder, as archives write it.
+pub(crate) fn inside(folder: &Path, path: &Path) -> String {
+    let names = path.strip_prefix(folder).into_iter().flat_map(|p| p.components());
+    names.map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 
 /// Archive-supplied text must not carry control characters into a terminal or the UI.

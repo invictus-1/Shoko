@@ -3,7 +3,7 @@
 
 use crate::guard::guard;
 use crate::names::NameEncoding;
-use crate::output::{BUFFER, Conflict, Output, Report, Selection, numbered};
+use crate::output::{BUFFER, Conflict, Made, Output, Report, Selection, numbered};
 use crate::pipeline::decoder_crashed;
 use crate::sanitize::sanitize;
 use crate::secret::Password;
@@ -127,7 +127,7 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
 /// Reads and verifies everything without writing anything.
 pub fn test(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
     let archive = &Format::first_part(archive);
-    unpack(archive, Format::detect(archive)?, None, options, control).map(|(report, _)| report)
+    unpack(archive, Format::detect(archive)?, None, false, options, control).map(|(report, _)| report)
 }
 
 pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
@@ -139,10 +139,10 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     // format without reading the archive twice, and a job that stops leaves nothing behind.
     let work = make_dir(into, &crate::tidy::work_name("unpacking")?)?;
     let _note = Unfinished::new(&work);
-    match unpack(archive, format, Some(&work), options, control) {
-        Ok((mut report, numbered)) => {
+    match unpack(archive, format, Some(&work), false, options, control) {
+        Ok((mut report, made)) => {
             let keep = (options.conflict != Conflict::Rename).then(|| own_files(archive));
-            let rule = Rule { conflict: options.conflict, keep, numbered, control };
+            let rule = Rule { conflict: options.conflict, keep, numbered: made.numbered, control };
             let done = if direct {
                 join(&work, into, &rule, &mut report).map(|()| into.to_owned())
             } else {
@@ -166,17 +166,21 @@ pub(crate) fn web_mark(archive: &Path) -> Option<Vec<u8>> {
     Format::all_parts(archive).iter().find_map(|p| platform::read_web_mark(p))
 }
 
-/// Into a folder that nobody else uses. Also returns the files that got a number, with their real names.
-fn unpack(
+/// Into a folder that nobody else uses. With `keep_list`, it also returns everything that came out.
+pub(crate) fn unpack(
     archive: &Path,
     format: Format,
     into: Option<&Path>,
+    keep_list: bool,
     options: &ExtractOptions,
     control: &Control,
-) -> Result<(Report, HashMap<PathBuf, String>)> {
+) -> Result<(Report, Made)> {
     let _root = into.map(|d| platform::hold(d).map_err(|e| Error::io(d, e))).transpose()?;
     let mark = into.and_then(|_| web_mark(archive));
-    let out = Output::new(into, mark, options, control, size_of(archive)?)?;
+    let mut out = Output::new(into, mark, options, control, size_of(archive)?)?;
+    if keep_list {
+        out.keep_list();
+    }
     guard(|| read_into(&out, archive, format, options)).unwrap_or_else(|| Err(decoder_crashed()))?;
     Ok(out.into_report())
 }

@@ -1128,3 +1128,41 @@ fn a_short_name_never_replaces_the_file_behind_it() {
     assert_eq!(choose(&archive, &t.0, &direct(), |_| Conflict::Overwrite).1, 0, "nothing to ask about");
     assert!(fs::read(&archive).unwrap() == before);
 }
+
+/// An antivirus can take a file away after it came out and before it is packed again.
+#[test]
+fn a_file_that_vanishes_halfway_stops_the_change() {
+    use std::sync::atomic::AtomicBool;
+    let t = Temp::new();
+    fs::write(t.join("a.txt"), "small").unwrap();
+    fs::write(t.join("big.bin"), noise(24 << 20, 3)).unwrap();
+    fs::write(t.join("new.txt"), "new").unwrap();
+    let quick = CreateOptions { lzma_level: 1, zstd_level: 1, ..Default::default() };
+    for (name, make) in [("a.7z", create_7z as Make), ("a.tar.zst", create_fast)] {
+        let (archive, other) = (t.join(name), t.join(&format!("{name}.zip")));
+        make(&archive, &[t.join("a.txt"), t.join("big.bin")], &quick, &Control::default()).unwrap();
+        let before = fs::read(&archive).unwrap();
+        let (stop, taken) = (AtomicBool::new(false), AtomicU32::new(0));
+        let (changed, converted) = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !stop.load(Relaxed) {
+                    for dir in fs::read_dir(&t.0).into_iter().flatten().flatten() {
+                        let work = dir.file_name().to_string_lossy().starts_with(".shoko-");
+                        if work && fs::remove_file(dir.path().join("contents").join("a.txt")).is_ok() {
+                            taken.fetch_add(1, Relaxed);
+                        }
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            let change = Change { add: vec![t.join("new.txt")], ..Default::default() };
+            let changed = edit(&archive, &change, &direct(), &Control::default());
+            let converted = convert(&archive, &other, create_zip, quick.clone(), &direct(), &Control::default());
+            stop.store(true, Relaxed);
+            (changed, converted)
+        });
+        assert_eq!(taken.into_inner(), 2, "{name}: the test took it away both times");
+        assert!(changed.is_err() && converted.is_err(), "{name}: {changed:?} {converted:?}");
+        assert!(fs::read(&archive).unwrap() == before && !other.exists(), "{name}");
+    }
+}
