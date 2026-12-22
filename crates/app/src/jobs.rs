@@ -156,6 +156,8 @@ pub struct Outcome {
     pub notes: Vec<String>,
     pub result: Option<PathBuf>,
     pub cancelled: bool,
+    /// Cancelled after some of the archives.
+    stopped: bool,
     /// Archives that need a password, or a different one, and how to say so.
     pub locked: Vec<(PathBuf, String)>,
     pub wrong_password: bool,
@@ -176,6 +178,8 @@ pub struct Outcome {
 impl Outcome {
     fn sum_up(&mut self) {
         self.title = match self.verb {
+            _ if self.stopped && self.worked == 0 => "Cancelled".into(),
+            _ if self.stopped => format!("Cancelled after {}", count(self.worked, "archive")),
             "Checked" if self.problems.is_empty() => "No problems found".into(),
             verb if self.archives > 1 => format!("{verb} {}", count(self.worked, "archive")),
             verb => format!("{verb} {}", count(self.files, "file")),
@@ -210,8 +214,12 @@ impl Outcome {
 
     /// Joins the second try at the locked archives to what happened before it.
     pub fn after(mut self, mut earlier: Outcome) -> Outcome {
-        if self.cancelled || !earlier.is_partial() {
+        if !earlier.is_partial() {
             return self;
+        }
+        if self.cancelled {
+            earlier.stopped = true;
+            return earlier.give_up();
         }
         if let ([(path, _)], [problem], FAILED) = (&earlier.locked[..], &mut self.problems[..], self.title.as_str()) {
             *problem = named(path, problem);
@@ -219,6 +227,7 @@ impl Outcome {
         earlier.problems.append(&mut self.problems);
         earlier.notes.append(&mut self.notes);
         earlier.result = self.result.or(earlier.result);
+        earlier.stopped |= self.stopped;
         earlier.worked += self.worked;
         earlier.binned += self.binned;
         earlier.files += self.files;
@@ -702,7 +711,12 @@ fn many(
                 all.wrong_password |= wrong;
             }
             Err(e) if archives.len() == 1 => return failed(e, FAILED),
-            Err(Error::Cancelled) => return failed(Error::Cancelled, ""),
+            Err(Error::Cancelled) if all.worked == 0 && all.problems.is_empty() => return failed(Error::Cancelled, ""),
+            Err(Error::Cancelled) => {
+                all.stopped = true;
+                all.seconds = started.elapsed().as_secs_f64();
+                return all.give_up();
+            }
             Err(e) => all.problems.push(named(archive, &explain(&e))),
         }
     }
@@ -834,6 +848,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("shoko-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::browse::TempDir(dir)
+    }
+
+    /// What was done before it counts, and so does what went wrong with it.
+    #[test]
+    fn stopping_halfway_says_what_is_done() {
+        let archives: Vec<PathBuf> = ["a.zip", "b.zip", "c.zip"].map(PathBuf::from).to_vec();
+        let work = |archives: &[PathBuf], results: Vec<Result<Report>>| {
+            let results = std::cell::RefCell::new(results.into_iter());
+            let each = |_: &Path| results.borrow_mut().next().unwrap();
+            many(archives, "Unpacked", Instant::now(), &Batch::new(archives), &Control::default(), each)
+        };
+        let done = || Ok(Report { files: 2, problems: vec!["x: damaged".into()], ..Default::default() });
+        let locked = || Err(Error::Password { wrong: false });
+        let one = work(&archives, vec![done(), Err(Error::Cancelled)]);
+        assert_eq!((one.title.as_str(), one.problems.len(), one.cancelled), ("Cancelled after 1 archive", 1, false));
+        assert!(one.problems[0].contains("a.zip"));
+        // Nothing asks for a password after that.
+        let one = work(&archives, vec![locked(), done(), Err(Error::Cancelled)]);
+        assert!(one.locked.is_empty() && one.problems.len() == 2 && !one.cancelled);
+        assert!(work(&archives, vec![Err(Error::Cancelled)]).cancelled);
+        assert!(work(&archives, vec![locked(), Err(Error::Cancelled)]).cancelled);
+        // The second try at the locked ones can be stopped, too.
+        let first = work(&archives, vec![done(), locked(), done()]);
+        let both = work(&archives[1..2], vec![Err(Error::Cancelled)]).after(first);
+        assert_eq!(
+            (both.title.as_str(), both.problems.len(), both.cancelled),
+            ("Cancelled after 2 archives", 3, false)
+        );
+        assert!(both.locked.is_empty());
     }
 
     #[test]
