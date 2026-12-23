@@ -2,6 +2,6 @@
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
 //! A package has to name a program, so it names this one. Nothing ever starts it.
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 fn main() {}
