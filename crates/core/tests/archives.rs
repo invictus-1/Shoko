@@ -88,36 +88,19 @@ fn direct() -> ExtractOptions {
 }
 
 #[test]
-fn round_trips() {
-    let t = Temp::new();
-    let root = sample(&t);
+fn a_zip_round_trips() {
+    round_trips("a.zip", create_zip);
+}
+
+#[test]
+fn a_7z_round_trips() {
+    round_trips("a.7z", create_7z);
+}
+
+#[test]
+fn a_tar_zst_round_trips() {
+    let (t, root) = round_trips("a.tar.zst", create_fast);
     let want = tree(&root);
-    for (name, make) in
-        [("a.zip", create_zip as fn(&_, &_, &_, &_) -> _), ("a.7z", create_7z), ("a.tar.zst", create_fast)]
-    {
-        let archive = t.join(name);
-        let made: CreateReport =
-            make(&archive, std::slice::from_ref(&root), &CreateOptions::default(), &Control::default()).unwrap();
-        assert!(made.problems.is_empty(), "{:?}", made.problems);
-        assert_eq!(made.files, 707);
-
-        let listing = list(&archive, &ExtractOptions::default(), &Control::default()).unwrap();
-        assert!(listing.instant);
-        assert_eq!(listing.entries.len(), want.len() + 1);
-        assert_eq!(test(&archive, &ExtractOptions::default(), &Control::default()).unwrap().files, 707);
-
-        let out = t.join(&format!("out-{name}"));
-        let report = x(&archive, &out, &ExtractOptions::default()).unwrap();
-        assert!(report.problems.is_empty() && report.notes.is_empty(), "{report:?}");
-        assert_eq!(report.output.file_name(), root.file_name(), "single folder is used as is");
-        assert_eq!(tree(&report.output), want);
-        let time = |p: &Path| fs::metadata(p.join("text.log")).unwrap().modified().unwrap();
-        assert!(time(&root).duration_since(time(&report.output)).unwrap().as_secs() < 2);
-
-        // A second time must not touch the first result.
-        assert!(x(&archive, &out, &ExtractOptions::default()).unwrap().output.ends_with("サンプル v1.2 (2)"));
-        assert_eq!(fs::read_dir(&out).unwrap().count(), 2, "no leftovers");
-    }
     // The indexed file must be an ordinary .tar.zst for everyone else.
     let plain = zstd::stream::decode_all(fs::File::open(t.join("a.tar.zst")).unwrap()).unwrap();
     fs::write(t.join("plain.tar"), &plain).unwrap();
@@ -126,6 +109,36 @@ fn round_trips() {
         assert!(!list(&t.join(name), &ExtractOptions::default(), &Control::default()).unwrap().instant);
         assert_eq!(tree(&x(&t.join(name), &t.join("s"), &ExtractOptions::default()).unwrap().output), want);
     }
+}
+
+/// Gives back its folder, and the one that was packed.
+fn round_trips(name: &str, make: Make) -> (Temp, PathBuf) {
+    let t = Temp::new();
+    let root = sample(&t);
+    let want = tree(&root);
+    let archive = t.join(name);
+    let made: CreateReport =
+        make(&archive, std::slice::from_ref(&root), &CreateOptions::default(), &Control::default()).unwrap();
+    assert!(made.problems.is_empty(), "{:?}", made.problems);
+    assert_eq!(made.files, 707);
+
+    let listing = list(&archive, &ExtractOptions::default(), &Control::default()).unwrap();
+    assert!(listing.instant);
+    assert_eq!(listing.entries.len(), want.len() + 1);
+    assert_eq!(test(&archive, &ExtractOptions::default(), &Control::default()).unwrap().files, 707);
+
+    let out = t.join(&format!("out-{name}"));
+    let report = x(&archive, &out, &ExtractOptions::default()).unwrap();
+    assert!(report.problems.is_empty() && report.notes.is_empty(), "{report:?}");
+    assert_eq!(report.output.file_name(), root.file_name(), "single folder is used as is");
+    assert_eq!(tree(&report.output), want);
+    let time = |p: &Path| fs::metadata(p.join("text.log")).unwrap().modified().unwrap();
+    assert!(time(&root).duration_since(time(&report.output)).unwrap().as_secs() < 2);
+
+    // A second time must not touch the first result.
+    assert!(x(&archive, &out, &ExtractOptions::default()).unwrap().output.ends_with("サンプル v1.2 (2)"));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2, "no leftovers");
+    (t, root)
 }
 
 fn zip_with(path: &Path, entries: &[(&[u8], &[u8])]) {
@@ -304,9 +317,18 @@ fn hostile_7z_stays_inside() {
     assert!(!tree(&t.0).iter().any(|(n, _)| n.contains("escape")));
 }
 
-/// Files bigger than a solid block take their own route into the archive.
 #[test]
-fn big_files_in_7z_are_complete() {
+fn big_files_in_a_quick_7z_are_complete() {
+    big_files_in_7z_are_complete(1);
+}
+
+#[test]
+fn big_files_in_a_small_7z_are_complete() {
+    big_files_in_7z_are_complete(9);
+}
+
+/// Files bigger than a solid block take their own route into the archive.
+fn big_files_in_7z_are_complete(lzma_level: u32) {
     let t = Temp::new();
     let root = t.join("big");
     fs::create_dir_all(&root).unwrap();
@@ -316,13 +338,11 @@ fn big_files_in_7z_are_complete() {
     fs::write(root.join("photo.jpg"), noise(900_000, 8)).unwrap();
     fs::write(root.join("self.dll"), fs::read(std::env::current_exe().unwrap()).unwrap()).unwrap();
     fs::write(root.join("notes.txt"), (0..9_000).map(|i| format!("note {} ", i * i)).collect::<String>()).unwrap();
-    for lzma_level in [1, 9] {
-        let options = CreateOptions { lzma_level, ..Default::default() };
-        let archive = t.join(&format!("{lzma_level}.7z"));
-        let made = create_7z(&archive, std::slice::from_ref(&root), &options, &Control::default()).unwrap();
-        assert!(made.problems.is_empty(), "{made:?}");
-        assert!(tree(&x(&archive, &t.join("o"), &ExtractOptions::default()).unwrap().output) == tree(&root));
-    }
+    let options = CreateOptions { lzma_level, ..Default::default() };
+    let archive = t.join(&format!("{lzma_level}.7z"));
+    let made = create_7z(&archive, std::slice::from_ref(&root), &options, &Control::default()).unwrap();
+    assert!(made.problems.is_empty(), "{made:?}");
+    assert!(tree(&x(&archive, &t.join("o"), &ExtractOptions::default()).unwrap().output) == tree(&root));
 }
 
 #[test]
@@ -480,9 +500,9 @@ fn junctions_are_not_followed_and_web_mark_is_kept() {
 }
 
 /// A small stand-in for the real fuzzers: damage archives at random and make sure the result is
-/// always an error or a correct file, never a crash, a hang or a silently wrong file.
-#[test]
-fn random_damage_never_goes_unnoticed() {
+/// always an error or a correct file, never a crash, a hang or a silently wrong file. In six pieces that run beside
+/// each other: together the same 150 rounds for each kind.
+fn random_damage_never_goes_unnoticed(name: &str, make: Make, rounds: std::ops::Range<u64>) {
     let t = Temp::new();
     let root = t.join("data");
     fs::create_dir_all(&root).unwrap();
@@ -493,39 +513,65 @@ fn random_damage_never_goes_unnoticed() {
     let want = tree(&t.join("data"));
     let quick = CreateOptions { zip_level: 1, zstd_level: 1, lzma_level: 1, ..Default::default() };
     let inputs = [root];
-    create_zip(&t.join("a.zip"), &inputs, &quick, &Control::default()).unwrap();
-    create_fast(&t.join("a.tar.zst"), &inputs, &quick, &Control::default()).unwrap();
-    create_7z(&t.join("a.7z"), &inputs, &quick, &Control::default()).unwrap();
-    for name in ["a.zip", "a.7z", "a.tar.zst"] {
-        let good = fs::read(t.join(name)).unwrap();
-        for round in 0..150u64 {
-            let mut bad = good.clone();
-            let r = noise(16, round * 7919 + 1);
-            let n = u64::from_le_bytes(r[..8].try_into().unwrap()) as usize;
-            // Aim most of the damage at the headers and the index rather than the big file.
-            let tail = bad.len().saturating_sub(1500);
-            let at = if round % 4 == 0 { n % bad.len() } else { tail + n % (bad.len() - tail) };
-            if round % 10 == 9 {
-                bad.truncate(at)
-            } else {
-                bad[at] ^= r[9].max(1)
-            }
-            let dir = Temp::new();
-            let file = dir.join(name);
-            fs::write(&file, bad).unwrap();
-            let _ = list(&file, &ExtractOptions::default(), &Control::default());
-            if let Ok(report) = x(&file, &dir.join("o"), &direct())
-                && report.problems.is_empty()
-            {
-                for (path, data) in tree(&dir.join("o/data")) {
-                    // A damaged name is fine; damaged contents are not.
-                    if let Some(w) = want.iter().find(|w| w.0 == path) {
-                        assert!(w.1 == data, "{name} round {round}: {path} is silently wrong");
-                    }
+    make(&t.join(name), &inputs, &quick, &Control::default()).unwrap();
+    let good = fs::read(t.join(name)).unwrap();
+    for round in rounds {
+        let mut bad = good.clone();
+        let r = noise(16, round * 7919 + 1);
+        let n = u64::from_le_bytes(r[..8].try_into().unwrap()) as usize;
+        // Aim most of the damage at the headers and the index rather than the big file.
+        let tail = bad.len().saturating_sub(1500);
+        let at = if round % 4 == 0 { n % bad.len() } else { tail + n % (bad.len() - tail) };
+        if round % 10 == 9 {
+            bad.truncate(at)
+        } else {
+            bad[at] ^= r[9].max(1)
+        }
+        let dir = Temp::new();
+        let file = dir.join(name);
+        fs::write(&file, bad).unwrap();
+        let _ = list(&file, &ExtractOptions::default(), &Control::default());
+        if let Ok(report) = x(&file, &dir.join("o"), &direct())
+            && report.problems.is_empty()
+        {
+            for (path, data) in tree(&dir.join("o/data")) {
+                // A damaged name is fine; damaged contents are not.
+                if let Some(w) = want.iter().find(|w| w.0 == path) {
+                    assert!(w.1 == data, "{name} round {round}: {path} is silently wrong");
                 }
             }
         }
     }
+}
+
+#[test]
+fn random_damage_to_a_zip() {
+    random_damage_never_goes_unnoticed("a.zip", create_zip, 0..75);
+}
+
+#[test]
+fn more_random_damage_to_a_zip() {
+    random_damage_never_goes_unnoticed("a.zip", create_zip, 75..150);
+}
+
+#[test]
+fn random_damage_to_a_7z() {
+    random_damage_never_goes_unnoticed("a.7z", create_7z, 0..75);
+}
+
+#[test]
+fn more_random_damage_to_a_7z() {
+    random_damage_never_goes_unnoticed("a.7z", create_7z, 75..150);
+}
+
+#[test]
+fn random_damage_to_a_tar_zst() {
+    random_damage_never_goes_unnoticed("a.tar.zst", create_fast, 0..75);
+}
+
+#[test]
+fn more_random_damage_to_a_tar_zst() {
+    random_damage_never_goes_unnoticed("a.tar.zst", create_fast, 75..150);
 }
 
 #[test]
