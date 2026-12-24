@@ -13,6 +13,7 @@ use crate::{Error, Limits, Result, pipeline};
 use rars::read_session::ReadSession;
 use rars::{Archive, ArchiveMember, ArchiveReadOptions, ErrorKind, ExtractedLink, ExtractionDecision};
 use rars::{ExtractionErrorAction, Timestamp};
+use shoko_words::tr;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -110,10 +111,10 @@ fn error(e: &rars::Error) -> Error {
         ErrorKind::Cancelled => Error::Cancelled,
         ErrorKind::ResourceLimit => Error::Limit(e.to_string()),
         _ if matches!(e, rars::Error::Rar3VmProgramRefused) => {
-            Error::Unsupported("a file packed with its own little program".into())
+            Error::Unsupported(tr("a file packed with its own little program").into())
         }
         ErrorKind::UnsupportedFeature | ErrorKind::UnsupportedFormat => Error::Unsupported(e.to_string()),
-        ErrorKind::ChecksumMismatch => Error::Corrupt("checksum does not match".into()),
+        ErrorKind::ChecksumMismatch => Error::Corrupt(tr("checksum does not match").into()),
         _ => Error::corrupt(e),
     }
 }
@@ -122,7 +123,7 @@ fn error(e: &rars::Error) -> Error {
 fn guarded<T>(work: impl FnOnce() -> rars::Result<T>) -> Result<T> {
     match crate::guard(work) {
         Some(result) => result.map_err(|e| error(&e)),
-        None => Err(Error::Corrupt("the decoder failed on malformed data".into())),
+        None => Err(Error::Corrupt(tr("the decoder failed on malformed data").into())),
     }
 }
 
@@ -154,7 +155,7 @@ impl Rar {
         // The end of each volume says whether there is another one.
         while volumes[0].is_volume() && volumes.last().is_some_and(continues) {
             let next = volumes[0].volume_path(path, volumes.len());
-            let next = next.ok_or_else(|| Error::corrupt("the parts have names Shoko doesn't know"))?;
+            let next = next.ok_or_else(|| Error::corrupt(tr("the parts have names Shoko doesn't know")))?;
             if !next.is_file() {
                 return Err(Error::missing(&next));
             }
@@ -230,7 +231,7 @@ impl Rar {
                 let taken = inbox.take_all(taker, &mut copies);
                 // Hanging up makes the library stop if we did.
                 drop(inbox);
-                let ran = library.join().unwrap_or_else(|_| Err(Error::corrupt("the decoder failed")));
+                let ran = library.join().unwrap_or_else(|_| Err(Error::corrupt(tr("the decoder failed"))));
                 taken.and(ran)
             })
         })?;
@@ -344,7 +345,7 @@ impl Rar {
             ExtractedLink::HardLink { target } | ExtractedLink::FileCopy { target } => {
                 News::Copy(Copy { name, of: String::from_utf8_lossy(target).into_owned(), modified })
             }
-            _ => News::Failed { name, error: Error::Unsupported("links inside archives are not created".into()) },
+            _ => News::Failed { name, error: Error::Unsupported(tr("links inside archives are not created").into()) },
         }
     }
 }

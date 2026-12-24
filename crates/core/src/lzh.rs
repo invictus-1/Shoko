@@ -10,6 +10,7 @@ use crate::parts::Parts;
 use crate::{Error, Limits, Result, stream};
 use delharc::decode::DecoderAny;
 use delharc::{LhaDecodeReader, LhaHeader};
+use shoko_words::{self as words, tr};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -93,7 +94,7 @@ impl Lzh {
                 let Some(path) = out.accept(&e.info.name, e.info.is_dir) else { continue };
                 // Links are folders with the target behind a bar.
                 let result = if e.info.is_dir && e.info.name.contains('|') {
-                    Err(Error::Unsupported("links inside archives are not created".into()))
+                    Err(Error::Unsupported(tr("links inside archives are not created").into()))
                 } else if e.info.is_dir {
                     out.make_dir(&path)
                 } else {
@@ -105,7 +106,7 @@ impl Lzh {
                         taker.file(path, Some(e.info.size), e.info.modified, &mut Checked(data))
                     } else {
                         let method = String::from_utf8_lossy(&e.header.compression).into_owned();
-                        Err(Error::Unsupported(format!("LZH compression method {method}")))
+                        Err(Error::Unsupported(words::fill("LZH compression method {method}", &[("method", &method)])))
                     }
                 };
                 out.settle(&e.info.name, result)?;
@@ -113,7 +114,7 @@ impl Lzh {
             Ok(())
         })?;
         if self.damaged && out.takes_all() {
-            out.problem("The end of the archive", "it is damaged, so files may be missing");
+            out.problem(tr("The end of the archive"), tr("it is damaged, so files may be missing"));
         }
         Ok(())
     }
@@ -126,7 +127,7 @@ impl<R: Read> Read for Checked<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = fill(&mut self.0, buf)?;
         if n < buf.len() && !self.0.crc_is_ok() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "checksum does not match"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, tr("checksum does not match")));
         }
         Ok(n)
     }

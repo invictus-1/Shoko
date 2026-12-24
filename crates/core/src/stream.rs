@@ -7,6 +7,7 @@
 use crate::output::{BUFFER, Output};
 use crate::sanitize::SafePath;
 use crate::{Error, Result, pipeline};
+use shoko_words::tr;
 use std::io::{Chain, Cursor, Read, Take};
 use std::time::SystemTime;
 
@@ -38,7 +39,7 @@ impl Taker<'_> {
         let mut data = Vec::with_capacity(size.unwrap_or(0).min(SMALL) as usize);
         let mut start: Take<&mut dyn Read> = from.take(SMALL + 1);
         start.read_to_end(&mut data).map_err(Error::corrupt)?;
-        let wrong = || Error::Corrupt("its size is not what the archive says".into());
+        let wrong = || Error::Corrupt(tr("its size is not what the archive says").into());
         if data.len() as u64 <= SMALL {
             if size.is_some_and(|s| s != data.len() as u64) {
                 return Err(wrong());

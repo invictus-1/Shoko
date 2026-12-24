@@ -9,6 +9,7 @@
 
 use crate::parts::Parts;
 use crate::{Error, Result};
+use shoko_words::tr;
 
 const LIST_MAGIC: u32 = 0x184D_2A5D;
 const SEEK_MAGIC: u32 = 0x184D_2A5E;
@@ -71,7 +72,7 @@ pub(crate) fn encode(frames: &[(u32, u32)], items: &[Item]) -> Result<Vec<u8>> {
         list.extend(i.name.as_bytes());
     }
     let packed = zstd::bulk::compress(&list, 3).map_err(Error::corrupt)?;
-    let too_big = |_| Error::Unsupported("too many files for one archive".into());
+    let too_big = |_| Error::Unsupported(tr("too many files for one archive").into());
     let mut out = Vec::new();
     out.extend(LIST_MAGIC.to_le_bytes());
     out.extend(u32::try_from(packed.len() + 16).map_err(too_big)?.to_le_bytes());

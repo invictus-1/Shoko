@@ -4,11 +4,12 @@
 //! The inside of an archive, or a folder on disk: folder tree, file list, search and selection.
 
 use crate::band::{Band, Mode, speed};
-use crate::jobs::{count, size};
+use crate::jobs::size;
 use crate::model::{Sort, Tree};
 use egui::{Align2, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{Control, EntryInfo, Error, ExtractOptions, Format, Listing, NameEncoding, Password, Selection};
 use shoko_look::*;
+use shoko_words::{self as words, count, fill, key, tr};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,10 +17,10 @@ use std::sync::{Arc, mpsc};
 
 const ROW: f32 = 34.0;
 const ENCODINGS: [(NameEncoding, &str); 4] = [
-    (NameEncoding::Auto, "Automatic"),
+    (NameEncoding::Auto, key("Automatic")),
     (NameEncoding::Utf8, "UTF-8"),
-    (NameEncoding::ShiftJis, "Japanese (Shift-JIS)"),
-    (NameEncoding::Cp437, "Western (CP437)"),
+    (NameEncoding::ShiftJis, key("Japanese (Shift-JIS)")),
+    (NameEncoding::Cp437, key("Western (CP437)")),
 ];
 
 /// Reads an archive's file list, or a folder, beside the window.
@@ -62,7 +63,8 @@ impl Loading {
             }
             let read = || shoko_core::list(&p, &options, &c).map(|l| Browser::new(p.clone(), l, options.clone()));
             let _ = send.send(
-                shoko_core::guard(read).unwrap_or_else(|| Err(Error::Corrupt("the file list is unreadable".into()))),
+                shoko_core::guard(read)
+                    .unwrap_or_else(|| Err(Error::Corrupt(tr("the file list is unreadable").into()))),
             );
             ctx.request_repaint();
         });
@@ -304,7 +306,7 @@ impl Browser {
     pub fn title(&self) -> String {
         match self.path.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
-            None if self.path.as_os_str().is_empty() => "This PC".into(),
+            None if self.path.as_os_str().is_empty() => tr("This PC").into(),
             None => self.path.display().to_string(),
         }
     }
@@ -435,37 +437,37 @@ impl Browser {
     fn picks(&self) -> Vec<(&'static str, Pick)> {
         let mut picks = Vec::new();
         if self.selected.len() == 1 {
-            picks.push(("Open", Pick::Open));
+            picks.push((tr("Open"), Pick::Open));
         }
         if self.peekable().is_some() {
-            picks.push(("Quick look", Pick::Preview));
+            picks.push((tr("Quick look"), Pick::Preview));
         }
         // Asked once: it looks at every selected name.
         let archives = self.on_disk && self.all_archives();
         if !self.on_disk || archives {
-            picks.push(("Extract", Pick::Extract));
+            picks.push((tr("Extract"), Pick::Extract));
         }
         if archives {
-            picks.push(("Test", Pick::Test));
+            picks.push((tr("Test"), Pick::Test));
             if self.selected.iter().any(|&i| !Format::is_7z(Path::new(&self.tree.nodes[i].name))) {
-                picks.push(("Convert to 7z", Pick::Convert));
+                picks.push((tr("Convert to 7z"), Pick::Convert));
             }
         }
         if self.real_folder() {
-            picks.push(("Compress", Pick::Compress));
+            picks.push((tr("Compress"), Pick::Compress));
         }
-        picks.push(("Copy", Pick::Copy));
+        picks.push((tr("Copy"), Pick::Copy));
         if self.renamable().is_some() {
-            picks.push(("Rename", Pick::Rename));
+            picks.push((tr("Rename"), Pick::Rename));
         }
         if self.changeable() {
-            picks.push(("Delete", Pick::Delete));
+            picks.push((tr("Delete"), Pick::Delete));
         }
         if self.real_folder() && self.selected.len() == 1 {
-            picks.push(("Show in File Explorer", Pick::Show));
+            picks.push((tr("Show in File Explorer"), Pick::Show));
         }
         if self.selected.len() == 1 {
-            picks.push(("Info", Pick::Info));
+            picks.push((tr("Info"), Pick::Info));
         }
         picks
     }
@@ -720,53 +722,57 @@ impl Browser {
         empty.context_menu(|ui| {
             let drives = self.on_disk && self.path.as_os_str().is_empty();
             if self.on_disk {
-                menu_item(ui, "Open archive", "Ctrl+O", act, Act::PickArchive);
-                menu_item(ui, "New archive", "", act, Act::NewArchive);
+                menu_item(ui, tr("Open archive"), "Ctrl+O", act, Act::PickArchive);
+                menu_item(ui, tr("New archive"), "", act, Act::NewArchive);
                 ui.separator();
                 if !drives {
-                    menu_item(ui, "New folder", "Ctrl+Shift+N", act, Act::NewFolder);
-                    menu_item(ui, "Open in File Explorer", "", act, Act::Explorer);
+                    menu_item(ui, tr("New folder"), "Ctrl+Shift+N", act, Act::NewFolder);
+                    menu_item(ui, tr("Open in File Explorer"), "", act, Act::Explorer);
                 }
-                menu_item(ui, "Refresh", "F5", act, Act::Refresh);
+                menu_item(ui, tr("Refresh"), "F5", act, Act::Refresh);
             } else {
-                menu_item(ui, "Extract all", "", act, Act::Extract(None));
-                menu_item(ui, "Test", "", act, Act::Test);
+                menu_item(ui, tr("Extract all"), "", act, Act::Extract(None));
+                menu_item(ui, tr("Test"), "", act, Act::Test);
                 if !Format::is_7z(&self.path) {
-                    menu_item(ui, "Convert to 7z", "", act, Act::Convert);
+                    menu_item(ui, tr("Convert to 7z"), "", act, Act::Convert);
                 }
-                menu_item(ui, "Info", "", act, Act::Info);
+                menu_item(ui, tr("Info"), "", act, Act::Info);
                 if self.editable {
                     ui.separator();
-                    menu_item(ui, "Add files", "", act, Act::Add);
-                    menu_item(ui, "New folder", "Ctrl+Shift+N", act, Act::NewFolder);
+                    menu_item(ui, tr("Add files"), "", act, Act::Add);
+                    menu_item(ui, tr("New folder"), "Ctrl+Shift+N", act, Act::NewFolder);
                 }
                 if self.deletable() {
                     ui.separator();
-                    menu_item(ui, "Delete this archive", "", act, Act::DeleteArchive);
+                    menu_item(ui, tr("Delete this archive"), "", act, Act::DeleteArchive);
                 }
             }
             ui.separator();
-            if !self.rows.is_empty() && ui.add(egui::Button::new("Select all").shortcut_text("Ctrl+A")).clicked() {
+            if !self.rows.is_empty()
+                && ui.add(egui::Button::new(tr("Select all")).shortcut_text(words::keys("Ctrl+A"))).clicked()
+            {
                 *self.selected = self.rows.iter().copied().collect();
                 ui.close();
             }
-            if !drives && ui.add(egui::Button::new("Up one folder").shortcut_text("Backspace")).clicked() {
+            if !drives
+                && ui.add(egui::Button::new(tr("Up one folder")).shortcut_text(words::keys("Backspace"))).clicked()
+            {
                 self.up(act);
                 ui.close();
             }
             ui.separator();
             if !self.on_disk {
-                menu_item(ui, "Open another archive", "Ctrl+O", act, Act::PickArchive);
+                menu_item(ui, tr("Open another archive"), "Ctrl+O", act, Act::PickArchive);
             }
-            menu_item(ui, "Home", "", act, Act::Home);
-            menu_item(ui, "Settings", "Ctrl+,", act, Act::Settings);
+            menu_item(ui, tr("Home"), "", act, Act::Home);
+            menu_item(ui, tr("Settings"), "Ctrl+,", act, Act::Settings);
         });
     }
 
     fn top_bar(&mut self, ui: &mut Ui, r: Rect, act: &mut Option<Act>) {
         let logo = Rect::from_center_size(pos2(r.left() + 34.0, r.center().y), vec2(28.0, 28.0));
-        let home = ui.interact(logo.expand(8.0), ui.scope_id().with("home"), Sense::click()).on_hover_text("Home");
-        home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Home"));
+        let home = ui.interact(logo.expand(8.0), ui.scope_id().with("home"), Sense::click()).on_hover_text(tr("Home"));
+        home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Home")));
         let k = ui.ctx().animate_bool_with_time(home.id, home.hovered() || home.has_focus(), 0.15);
         Chest { open: [k, k * 0.5], ..Default::default() }.paint(ui.painter(), logo);
         if home.clicked() {
@@ -776,7 +782,15 @@ impl Browser {
         if gear_at(ui, pos2(r.right() - 34.0, r.center().y)) {
             *act = Some(Act::Settings);
         }
-        let buttons = fitting(self.buttons(), r.right() - 60.0 - x - 130.0);
+        let mut buttons = self.buttons();
+        for b in &mut buttons {
+            // Beside the words, one of them has a drawing.
+            let more = if matches!(b.look, Look::Both(_)) { 24.0 } else { 0.0 };
+            if !matches!(b.look, Look::Icon(_)) {
+                b.width = room(ui, b.label, b.width - more) + more;
+            }
+        }
+        let buttons = fitting(buttons, r.right() - 60.0 - x - 130.0);
         let mut right = r.right() - 60.0;
         let mut press = None;
         for b in buttons.iter().rev() {
@@ -808,7 +822,7 @@ impl Browser {
         let root = &self.tree.nodes[0];
         let about = match self.on_disk {
             true => self.path.display().to_string(),
-            false => format!("{}  ·  {}  ·  {}", self.format, count(root.files, "file"), size(root.size)),
+            false => format!("{}  ·  {}  ·  {}", self.format, count("{n} files", root.files, &[]), size(root.size)),
         };
         line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), theme().muted, right - x - 12.0);
     }
@@ -819,17 +833,17 @@ impl Browser {
         let some = !self.selected.is_empty();
         let picks = self.picks();
         let can = |p: Pick| some && picks.iter().any(|q| q.1 == p);
-        let words = |label, width, kind, rank, press| Button { label, width, look: Look::Words(kind), rank, press };
+        let named = |label, width, kind, rank, press| Button { label, width, look: Look::Words(kind), rank, press };
         let icon = |label, icon, rank, press| Button { label, width: 36.0, look: Look::Icon(icon), rank, press };
         let mut all = Vec::new();
         let delete = match self.on_disk {
-            true => ("Delete (Del)", Icon::Bin, 2, Pick::Delete),
-            false => ("Remove from the archive (Del)", Icon::TakeOut, 2, Pick::Delete),
+            true => (tr("Delete (Del)"), Icon::Bin, 2, Pick::Delete),
+            false => (tr("Remove from the archive (Del)"), Icon::TakeOut, 2, Pick::Delete),
         };
         for (label, i, rank, p) in [
-            ("Info", Icon::Info, 8, Pick::Info),
-            ("Copy (Ctrl+C)", Icon::Copy, 5, Pick::Copy),
-            ("Rename (F2)", Icon::Pencil, 4, Pick::Rename),
+            (tr("Info"), Icon::Info, 8, Pick::Info),
+            (tr("Copy (Ctrl+C)"), Icon::Copy, 5, Pick::Copy),
+            (tr("Rename (F2)"), Icon::Pencil, 4, Pick::Rename),
             delete,
         ] {
             if can(p) {
@@ -837,27 +851,27 @@ impl Browser {
             }
         }
         if !some && !self.on_disk {
-            all.push(icon("Info", Icon::Info, 8, Press::Info));
+            all.push(icon(tr("Info"), Icon::Info, 8, Press::Info));
         }
         if !some && self.changeable() {
-            all.push(icon("New folder (Ctrl+Shift+N)", Icon::NewFolder, 6, Press::NewFolder));
+            all.push(icon(tr("New folder (Ctrl+Shift+N)"), Icon::NewFolder, 6, Press::NewFolder));
         }
         if self.on_disk {
             if !some && self.real_folder() {
-                all.push(icon("Open in File Explorer", Icon::Outside, 7, Press::Explorer));
+                all.push(icon(tr("Open in File Explorer"), Icon::Outside, 7, Press::Explorer));
             }
-            all.push(icon("Refresh (F5)", Icon::Refresh, 9, Press::Refresh));
+            all.push(icon(tr("Refresh (F5)"), Icon::Refresh, 9, Press::Refresh));
             // The first of these is what people most likely want.
             let wanted = [
-                ("Extract", 92.0, 0, Pick::Extract),
-                ("Compress", 106.0, 1, Pick::Compress),
-                ("Test", 60.0, 3, Pick::Test),
+                (tr("Extract"), 92.0, 0, Pick::Extract),
+                (tr("Compress"), 106.0, 1, Pick::Compress),
+                (tr("Test"), 60.0, 3, Pick::Test),
             ];
             let mut kind = Kind::Primary;
             let mut main = Vec::new();
             for (label, width, rank, p) in wanted {
                 if can(p) {
-                    main.push(words(label, width, kind, rank, Press::Pick(p)));
+                    main.push(named(label, width, kind, rank, Press::Pick(p)));
                     kind = Kind::Quiet;
                 }
             }
@@ -867,19 +881,19 @@ impl Browser {
         }
         if self.deletable() {
             let look = Look::Both(Icon::Bin);
-            all.push(Button { label: "Delete archive", width: 142.0, look, rank: 3, press: Press::DeleteArchive });
+            all.push(Button { label: tr("Delete archive"), width: 142.0, look, rank: 3, press: Press::DeleteArchive });
         }
         if !Format::is_7z(&self.path) && !some {
-            all.push(words("Convert to 7z", 118.0, Kind::Quiet, 10, Press::Convert));
+            all.push(named(tr("Convert to 7z"), 118.0, Kind::Quiet, 10, Press::Convert));
         }
         if self.editable {
-            all.push(words("Add", 56.0, Kind::Quiet, 5, Press::Add));
+            all.push(named(tr("Add"), 56.0, Kind::Quiet, 5, Press::Add));
         }
-        all.push(words("Test", 60.0, Kind::Quiet, 7, Press::Test));
+        all.push(named(tr("Test"), 60.0, Kind::Quiet, 7, Press::Test));
         if some {
-            all.push(words("Extract selected", 148.0, Kind::Primary, 1, Press::Pick(Pick::Extract)));
+            all.push(named(tr("Extract selected"), 148.0, Kind::Primary, 1, Press::Pick(Pick::Extract)));
         }
-        all.push(words("Extract all", 112.0, if some { Kind::Plain } else { Kind::Primary }, 0, Press::ExtractAll));
+        all.push(named(tr("Extract all"), 112.0, if some { Kind::Plain } else { Kind::Primary }, 0, Press::ExtractAll));
         all
     }
 
@@ -888,7 +902,7 @@ impl Browser {
             pos2((r.right() - 256.0).max(r.center().x), r.top() + 4.0),
             pos2(r.right() - 16.0, r.bottom() - 8.0),
         );
-        let edit = egui::TextEdit::singleline(&mut self.search).id(search).hint_text("Search").font(font(13.5));
+        let edit = egui::TextEdit::singleline(&mut self.search).id(search).hint_text(tr("Search")).font(font(13.5));
         let edit = edit.align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(10, 4));
         let edited = ui.put(field, edit);
         crate::app::edit_menu(&edited, false);
@@ -900,19 +914,19 @@ impl Browser {
         let up = Rect::from_center_size(pos2(r.left() + 34.0, r.center().y - 2.0), vec2(32.0, 30.0));
         let at_top = self.on_disk && self.path.as_os_str().is_empty();
         let hit = ui.interact(up, ui.scope_id().with("up"), if at_top { Sense::hover() } else { Sense::click() });
-        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !at_top, "Up"));
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !at_top, tr("Up||to the folder above")));
         if !at_top && (hit.hovered() || hit.has_focus()) {
             ui.painter().rect_filled(up, 8.0, theme().hover);
         }
         let (c, stroke) = (up.center(), Stroke::new(1.6, if at_top { theme().line } else { theme().ink }));
         ui.painter().line_segment([c + vec2(0.0, 6.0), c - vec2(0.0, 6.0)], stroke);
         ui.painter().line(vec![c + vec2(-5.0, -1.0), c - vec2(0.0, 6.0), c + vec2(5.0, -1.0)], stroke);
-        if hit.on_hover_text("Up one folder (Backspace)").clicked() {
+        if hit.on_hover_text(tr("Up one folder (Backspace)")).clicked() {
             return self.up(act);
         }
         let mut x = up.right() + 6.0;
         if !self.search.is_empty() {
-            let text = format!("{} for \"{}\"", count(self.rows.len() as u64, "result"), self.search);
+            let text = count("{n} results for \"{search}\"", self.rows.len() as u64, &[("search", &self.search)]);
             line(
                 ui.painter(),
                 pos2(x + 6.0, r.center().y - 2.0),
@@ -932,7 +946,7 @@ impl Browser {
         }
         let mut trail: Vec<(String, To)> = Vec::new();
         if self.on_disk {
-            trail.push(("This PC".into(), To::Disk(PathBuf::new())));
+            trail.push((tr("This PC").into(), To::Disk(PathBuf::new())));
             let mut parts: Vec<&Path> = self.path.ancestors().filter(|p| !p.as_os_str().is_empty()).collect();
             parts.reverse();
             for p in parts {
@@ -989,15 +1003,15 @@ impl Browser {
     fn status_bar(&mut self, ui: &mut Ui, r: Rect, act: &mut Option<Act>) {
         ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, theme().line));
         let text = if self.selected.is_empty() {
-            count(self.rows.len() as u64, "item")
+            count("{n} items", self.rows.len() as u64, &[])
         } else {
-            format!("{} selected  ·  {}", count(self.selected.len() as u64, "item"), size(self.total()))
+            format!("{}  ·  {}", count("{n} items selected", self.selected.len() as u64, &[]), size(self.total()))
         };
         line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
         if self.on_disk || matches!(self.format, Format::SevenZ | Format::Iso | Format::Single(_)) {
             return;
         }
-        let current = ENCODINGS.iter().find(|e| e.0 == self.encoding).map_or("", |e| e.1);
+        let current = ENCODINGS.iter().find(|e| e.0 == self.encoding).map_or("", |e| tr(e.1));
         let area = Rect::from_min_max(pos2(r.right() - 260.0, r.top() + 1.0), pos2(r.right() - 12.0, r.bottom()));
         ui.scope_builder(
             UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)),
@@ -1005,16 +1019,19 @@ impl Browser {
                 let text = |t: String| egui::RichText::new(t).size(12.5);
                 ui.spacing_mut().interact_size.y = 24.0;
                 ui.spacing_mut().button_padding = vec2(8.0, 2.0);
-                ui.menu_button(text(format!("File names: {current}")).color(theme().muted), |ui| {
-                    for (encoding, label) in ENCODINGS {
-                        if ui.selectable_label(encoding == self.encoding, text(label.into())).clicked() {
-                            *act = Some(Act::Encoding(encoding));
-                            ui.close();
+                ui.menu_button(
+                    text(fill("File names: {encoding}", &[("encoding", &current)])).color(theme().muted),
+                    |ui| {
+                        for (encoding, label) in ENCODINGS {
+                            if ui.selectable_label(encoding == self.encoding, text(tr(label).into())).clicked() {
+                                *act = Some(Act::Encoding(encoding));
+                                ui.close();
+                            }
                         }
-                    }
-                })
+                    },
+                )
                 .response
-                .on_hover_text("Change this if names look garbled");
+                .on_hover_text(tr("Change this if names look garbled"));
             },
         );
     }
@@ -1041,7 +1058,7 @@ impl Browser {
                 for &(id, depth) in &self.side[range] {
                     let node = &self.tree.nodes[id];
                     let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                    let label = if id == 0 { "Archive" } else { &node.name };
+                    let label = if id == 0 { tr("Archive||the top folder in it") } else { &node.name };
                     hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, id == self.folder, label));
                     background(ui.painter(), row, id == self.folder, hit.hovered(), hit.has_focus());
                     // Very deep folders stop indenting so their names stay visible.
@@ -1150,11 +1167,16 @@ impl Browser {
         let name_end = size_right - 96.0;
         let head = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
         let mut columns = vec![
-            (Sort::Name, "Name", pos2(r.left() + 42.0, head.center().y), Align2::LEFT_CENTER),
-            (Sort::Size, "Size", pos2(size_right, head.center().y), Align2::RIGHT_CENTER),
+            (Sort::Name, tr("Name"), pos2(r.left() + 42.0, head.center().y), Align2::LEFT_CENTER),
+            (Sort::Size, tr("Size"), pos2(size_right, head.center().y), Align2::RIGHT_CENTER),
         ];
         if dates {
-            columns.push((Sort::Modified, "Modified", pos2(size_right + 32.0, head.center().y), Align2::LEFT_CENTER));
+            columns.push((
+                Sort::Modified,
+                tr("Modified||the date"),
+                pos2(size_right + 32.0, head.center().y),
+                Align2::LEFT_CENTER,
+            ));
         }
         for (sort, label, at, align) in columns {
             let on = self.sort == sort;
@@ -1172,7 +1194,14 @@ impl Browser {
             let rect = align.anchor_size(at, galley.size());
             ui.painter().galley(rect.min, galley, theme().ink);
             let hit = ui.interact(rect.expand2(vec2(10.0, 6.0)), ui.scope_id().with(("sort", label)), Sense::click());
-            hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Sort by {label}")));
+            hit.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    on,
+                    fill("Sort by {column}", &[("column", &label)]),
+                )
+            });
             if hit.has_focus() {
                 ui.painter().rect_stroke(
                     rect.expand(4.0),
@@ -1210,7 +1239,7 @@ impl Browser {
         self.stretch(body, steer.unwrap_or(offset));
         if self.rows.is_empty() {
             self.draw_band(ui, body, 0.0);
-            let text = if self.search.is_empty() { "This folder is empty" } else { "Nothing matches" };
+            let text = if self.search.is_empty() { tr("This folder is empty") } else { tr("Nothing matches") };
             centered(ui.painter(), body.center(), text, font(14.0), theme().muted, body.width());
             return;
         }
@@ -1247,14 +1276,17 @@ impl Browser {
                     let x = rect.left() + 42.0;
                     let mut room = name_end - x;
                     let tag = if node.blocked {
-                        "blocked"
+                        tr("blocked||a file")
                     } else if node.encrypted && self.password.is_none() {
-                        "locked"
+                        tr("locked")
                     } else {
                         ""
                     };
+                    // English fits into what was always kept free for it.
+                    let words = p.layout_no_wrap(tag.to_owned(), font(12.0), theme().accent_ink).size().x;
+                    let words = if words::lang() == words::Lang::En { 60.0 } else { words.max(60.0) + 1.0 };
                     if !tag.is_empty() {
-                        room -= 64.0;
+                        room -= words + 4.0;
                     }
                     let used = line(
                         p,
@@ -1267,7 +1299,7 @@ impl Browser {
                     let mut name_right = x + used;
                     if !tag.is_empty() {
                         name_right += 10.0;
-                        name_right += line(p, pos2(name_right, y), tag, font(12.0), theme().accent_ink, 60.0);
+                        name_right += line(p, pos2(name_right, y), tag, font(12.0), theme().accent_ink, words);
                     } else if !self.search.is_empty() && node.parent != 0 {
                         let at = self.tree.path(node.parent);
                         if room - used > 60.0 {
@@ -1285,7 +1317,7 @@ impl Browser {
                         p.text(
                             pos2(size_right + 32.0, y),
                             Align2::LEFT_CENTER,
-                            &node.modified,
+                            words::moment(&node.modified),
                             font(13.0),
                             theme().muted,
                         );
@@ -1395,7 +1427,7 @@ impl Browser {
 /// A line in a right-click menu. `keys` does the same without the menu.
 pub fn menu_item<T>(ui: &mut Ui, label: &str, keys: &str, picked: &mut Option<T>, what: T) {
     ui.set_min_width(170.0);
-    if ui.add(egui::Button::new(label).shortcut_text(keys)).clicked() {
+    if ui.add(egui::Button::new(label).shortcut_text(words::keys(keys))).clicked() {
         *picked = Some(what);
         ui.close();
     }

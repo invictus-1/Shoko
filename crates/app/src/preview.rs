@@ -10,6 +10,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use shoko_core::{Control, Error, ExtractOptions, names};
 use shoko_look::*;
 use shoko_problems::Problem;
+use shoko_words::tr;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -90,7 +91,7 @@ impl Preview {
         std::thread::spawn(move || {
             std::thread::sleep(wait);
             let look = shoko_core::guard(|| look(&n, source, &c, &left));
-            let _ = send.send(look.unwrap_or_else(|| Ok(Look::Nothing("This file can't be shown".into()))));
+            let _ = send.send(look.unwrap_or_else(|| Ok(Look::Nothing(tr("This file can't be shown").into()))));
             ctx.request_repaint();
         });
         Preview { id, name, bytes, state: State::Loading(result), started: Instant::now(), control, gone, fresh: true }
@@ -140,20 +141,21 @@ impl Preview {
             let body = Rect::from_min_max(head.left_bottom(), card.max).shrink2(vec2(20.0, 0.0));
             let body = body.with_max_y(card.bottom() - 20.0);
 
+            let (close, open) = (room(ui, tr("Close"), 76.0), room(ui, tr("Open"), 72.0));
             let button =
                 |x: f32, w: f32| Rect::from_center_size(pos2(head.right() - x, head.center().y), vec2(w, 34.0));
-            if button_at(ui, button(54.0, 76.0), "Close", Kind::Plain, true, 1.0) {
+            if button_at(ui, button(16.0 + close / 2.0, close), tr("Close"), Kind::Plain, true, 1.0) {
                 wish = Some(Wish::Close);
             }
-            if button_at(ui, button(132.0, 72.0), "Open", Kind::Quiet, true, 1.0) {
+            if button_at(ui, button(20.0 + close + open / 2.0, open), tr("Open"), Kind::Quiet, true, 1.0) {
                 wish = Some(Wish::Open);
             }
-            let room = head.width() - 200.0;
+            let room = head.width() - 52.0 - close - open;
             let at = pos2(head.left() + 20.0, head.center().y);
             let used = line(ui.painter(), at, &self.name, bold(15.5), theme().ink, room * 0.7);
             let about = match &self.state {
                 State::Picture(_, [w, h]) => format!("{w} × {h}  ·  {}", size(self.bytes)),
-                State::Text { cut: true, .. } => format!("only the beginning  ·  {}", size(self.bytes)),
+                State::Text { cut: true, .. } => format!("{}  ·  {}", tr("only the beginning"), size(self.bytes)),
                 _ => size(self.bytes),
             };
             line(ui.painter(), at + vec2(used + 14.0, 0.0), &about, font(12.5), theme().muted, room - used - 14.0);
@@ -163,7 +165,7 @@ impl Preview {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 State::Loading(_) => {
-                    centered(ui.painter(), body.center(), "Loading", font(14.0), theme().muted, body.width());
+                    centered(ui.painter(), body.center(), tr("Loading"), font(14.0), theme().muted, body.width());
                 }
                 State::Nothing(why) => {
                     centered(ui.painter(), body.center(), why, font(14.0), theme().muted, body.width());
@@ -247,8 +249,8 @@ fn look(name: &str, source: Source, control: &Control, gone: &AtomicBool) -> sho
     // Unpacking the picture itself is the most work, and can't be stopped.
     wanted()?;
     Ok(match kind {
-        Some(_) if !complete => Look::Nothing("This picture is too big to show here".into()),
-        Some(kind) => picture(&data, kind).unwrap_or_else(|_| Look::Nothing("This picture can't be read".into())),
+        Some(_) if !complete => Look::Nothing(tr("This picture is too big to show here").into()),
+        Some(kind) => picture(&data, kind).unwrap_or_else(|_| Look::Nothing(tr("This picture can't be read").into())),
         None => text(&data, complete),
     })
 }
@@ -285,10 +287,10 @@ fn text(data: &[u8], complete: bool) -> Look {
         String::from_utf16_lossy(&units)
     };
     let text = match data {
-        [] => return Look::Nothing("This file is empty".into()),
+        [] => return Look::Nothing(tr("This file is empty").into()),
         [0xFF, 0xFE, ..] => wide(u16::from_le_bytes),
         [0xFE, 0xFF, ..] => wide(u16::from_be_bytes),
-        _ if data.contains(&0) => return Look::Nothing("No preview for this type of file".into()),
+        _ if data.contains(&0) => return Look::Nothing(tr("No preview for this type of file").into()),
         _ => {
             // A letter cut in half at the end must not decide how the rest is read.
             let whole = match std::str::from_utf8(data) {
@@ -301,7 +303,7 @@ fn text(data: &[u8], complete: bool) -> Look {
     };
     let odd = text.chars().filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x0C' | '\x1B')).count();
     if odd * 50 > text.chars().count() {
-        return Look::Nothing("No preview for this type of file".into());
+        return Look::Nothing(tr("No preview for this type of file").into());
     }
     Look::Text { text: text.replace("\r\n", "\n"), cut: !complete }
 }

@@ -4,6 +4,7 @@
 //! Bounded worker pool: one producer, N workers, one consumer on the calling thread.
 
 use crate::{Error, Result, guard};
+use shoko_words::tr;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError, mpsc};
@@ -101,7 +102,7 @@ pub(crate) fn drain(next: &mut dyn FnMut() -> Result<Option<()>>) -> Result<()> 
 }
 
 pub(crate) fn decoder_crashed() -> Error {
-    Error::Corrupt("the decoder failed on malformed data".into())
+    Error::Corrupt(tr("the decoder failed on malformed data").into())
 }
 
 #[cfg(test)]

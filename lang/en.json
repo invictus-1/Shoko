@@ -1,0 +1,166 @@
+{
+  "Added {n} items": [
+    "Added {n} item",
+    "Added {n} items"
+  ],
+  "Cancelled after {n} archives": [
+    "Cancelled after {n} archive",
+    "Cancelled after {n} archives"
+  ],
+  "Checked {n} archives": [
+    "Checked {n} archive",
+    "Checked {n} archives"
+  ],
+  "Checked {n} files": [
+    "Checked {n} file",
+    "Checked {n} files"
+  ],
+  "Checking {n} archives": [
+    "Checking {n} archive",
+    "Checking {n} archives"
+  ],
+  "Converted {n} archives": [
+    "Converted {n} archive",
+    "Converted {n} archives"
+  ],
+  "Converted {n} files": [
+    "Converted {n} file",
+    "Converted {n} files"
+  ],
+  "Converting {n} archives to 7z": [
+    "Converting {n} archive to 7z",
+    "Converting {n} archives to 7z"
+  ],
+  "Copied {n} items. Paste in any folder.": [
+    "Copied {n} item. Paste in any folder.",
+    "Copied {n} items. Paste in any folder."
+  ],
+  "Created {name} in {n} parts": [
+    "Created {name} in {n} part",
+    "Created {name} in {n} parts"
+  ],
+  "Delete {n} items?": [
+    "Delete {n} item?",
+    "Delete {n} items?"
+  ],
+  "Deleted {n} items": [
+    "Deleted {n} item",
+    "Deleted {n} items"
+  ],
+  "Deleting {n} items": [
+    "Deleting {n} item",
+    "Deleting {n} items"
+  ],
+  "Extract {n} selected items": [
+    "Extract {n} selected item",
+    "Extract {n} selected items"
+  ],
+  "Opened {n} archives": [
+    "Opened {n} archive",
+    "Opened {n} archives"
+  ],
+  "Opened {n} files": [
+    "Opened {n} file",
+    "Opened {n} files"
+  ],
+  "Unpack {n} archives?": [
+    "Unpack {n} archive?",
+    "Unpack {n} archives?"
+  ],
+  "Unpacked {n} archives": [
+    "Unpacked {n} archive",
+    "Unpacked {n} archives"
+  ],
+  "Unpacked {n} files": [
+    "Unpacked {n} file",
+    "Unpacked {n} files"
+  ],
+  "Unpacking {n} archives": [
+    "Unpacking {n} archive",
+    "Unpacking {n} archives"
+  ],
+  "and {n} more": [
+    "and {n} more",
+    "and {n} more"
+  ],
+  "more than {n} entries": [
+    "more than {n} entry",
+    "more than {n} entries"
+  ],
+  "needs {n} MB of memory to open": [
+    "needs {n} MB of memory to open",
+    "needs {n} MB of memory to open"
+  ],
+  "this unpacks to over {n} times its size, which could be a zip bomb": [
+    "this unpacks to over {n} times its size, which could be a zip bomb",
+    "this unpacks to over {n} times its size, which could be a zip bomb"
+  ],
+  "unpacks to more than {n} bytes": [
+    "unpacks to more than {n} byte",
+    "unpacks to more than {n} bytes"
+  ],
+  "{done}, but {what}, and {n} more like it.": [
+    "{done}, but {what}, and {n} more like it.",
+    "{done}, but {what}, and {n} more like it."
+  ],
+  "{name} and {n} more": [
+    "{name} and {n} more",
+    "{name} and {n} more"
+  ],
+  "{n} archives": [
+    "{n} archive",
+    "{n} archives"
+  ],
+  "{n} archives are locked": [
+    "{n} archive is locked",
+    "{n} archives are locked"
+  ],
+  "{n} bytes": [
+    "{n} byte",
+    "{n} bytes"
+  ],
+  "{n} files": [
+    "{n} file",
+    "{n} files"
+  ],
+  "{n} files are already there": [
+    "{n} file is already there",
+    "{n} files are already there"
+  ],
+  "{n} files are healthy": [
+    "{n} file is healthy",
+    "{n} files are healthy"
+  ],
+  "{n} items": [
+    "{n} item",
+    "{n} items"
+  ],
+  "{n} items are in the Recycle Bin": [
+    "{n} item is in the Recycle Bin",
+    "{n} items are in the Recycle Bin"
+  ],
+  "{n} items selected": [
+    "{n} item selected",
+    "{n} items selected"
+  ],
+  "{n} items will be added to the folder {folder}.": [
+    "{n} item will be added to the folder {folder}.",
+    "{n} items will be added to the folder {folder}."
+  ],
+  "{n} items will be added.": [
+    "{n} item will be added.",
+    "{n} items will be added."
+  ],
+  "{n} problems": [
+    "{n} problem",
+    "{n} problems"
+  ],
+  "{n} results for \"{search}\"": [
+    "{n} result for \"{search}\"",
+    "{n} results for \"{search}\""
+  ],
+  "{n} times": [
+    "{n} time",
+    "{n} times"
+  ]
+}

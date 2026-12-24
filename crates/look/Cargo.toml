@@ -7,6 +7,10 @@ publish.workspace = true
 
 [dependencies]
 egui = "0.38.0"
+shoko-words = { path = "../words" }
+
+[dev-dependencies]
+shoko-words = { path = "../words", features = ["test"] }
 
 [lints]
 workspace = true

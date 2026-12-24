@@ -11,6 +11,7 @@ use crate::tidy::{Unfinished, turn};
 use crate::zip::{Entry, Zip};
 use crate::{Control, CreateOptions, CreateReport, Error, ExtractOptions, Format, Password, Result};
 use crate::{create_7z, create_fast, create_zip, list, names, parts, platform, tarball};
+use shoko_words::{fill, tr};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -45,11 +46,11 @@ pub struct Change {
 /// One folder or file name, exactly as it would be saved.
 fn clean_name(name: &str) -> Result<()> {
     let clean = sanitize(name).is_ok_and(|p| p.components() == [name]);
-    if clean { Ok(()) } else { Err(Error::Unsupported(format!("the name \"{name}\""))) }
+    if clean { Ok(()) } else { Err(Error::Unsupported(fill("the name \"{name}\"", &[("name", &name)]))) }
 }
 
 fn name_taken(name: &str) -> Error {
-    Error::Unsupported(format!("using the name {name} twice"))
+    Error::Unsupported(fill("using the name {name} twice", &[("name", &name)]))
 }
 
 impl Change {
@@ -60,7 +61,7 @@ impl Change {
             let ((old, _), (new, name)) = (split(from), split(to));
             clean_name(&name)?;
             if old != new || from == to {
-                return Err(Error::Unsupported("moving files inside an archive".into()));
+                return Err(Error::Unsupported(tr("moving files inside an archive").into()));
             }
         }
         self.new_folder.as_deref().map_or(Ok(()), clean_name)
@@ -117,22 +118,22 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
     change.check()?;
     let format = Format::detect(archive)?;
     if Format::is_cut(archive) {
-        return Err(Error::Unsupported("changing an archive in several parts".into()));
+        return Err(Error::Unsupported(tr("changing an archive in several parts").into()));
     }
     let real = fs::canonicalize(archive).map_err(|e| Error::io(archive, e))?;
     for input in &change.add {
         if fs::canonicalize(input).is_ok_and(|i| real.starts_with(i)) {
-            return Err(Error::Unsupported("adding an archive to itself".into()));
+            return Err(Error::Unsupported(tr("adding an archive to itself").into()));
         }
     }
     let folder = match change.folder.as_str() {
         "" => String::new(),
-        f => sanitize(f).map_err(|_| Error::Unsupported("that folder name".into()))?.components().join("/"),
+        f => sanitize(f).map_err(|_| Error::Unsupported(tr("that folder name").into()))?.components().join("/"),
     };
     // Two changes at once would both start from the same archive, and the first would be lost.
     let _turn = turn(&real, control)?;
     let before = stamp(&real)?;
-    let dir = real.parent().ok_or_else(|| Error::Unsupported("invalid archive name".into()))?;
+    let dir = real.parent().ok_or_else(|| Error::Unsupported(tr("invalid archive name").into()))?;
     let work = Workplace::new(dir, "changing", &real)?;
     let output = work.0.join(real.file_name().unwrap_or_default());
     let mut change = change.clone();
@@ -153,7 +154,7 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         Format::Tar(c) if tarball::open_index(&real, c, &options.limits).is_some() => {
             repack(&real, &output, &work, change, create, options, control, create_fast)?
         }
-        other => return Err(Error::Unsupported(format!("changing this kind of {other} file"))),
+        other => return Err(Error::Unsupported(fill("changing this kind of {type} file", &[("type", &other)]))),
     };
     // A downloaded archive stays marked as downloaded.
     if let Some(mark) = platform::read_web_mark(&real) {
@@ -166,7 +167,7 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         control.check()?;
         // Whoever keeps it busy may also be changing it, so look again after every wait.
         if stamp(&real)? != before {
-            let why = "another program changed it in the meantime, so Shoko left it alone";
+            let why = tr("another program changed it in the meantime, so Shoko left it alone");
             return Err(Error::io(archive, std::io::Error::other(why)));
         }
         match fs::rename(&output, &real) {
@@ -180,7 +181,7 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
 
 /// The last file is gone. An empty archive would only confuse.
 fn nothing_left() -> Error {
-    Error::Unsupported("an empty archive. Delete the archive itself instead".into())
+    Error::Unsupported(tr("an empty archive. Delete the archive itself instead").into())
 }
 
 /// Unpacks everything, changes it and packs it again.
@@ -266,13 +267,15 @@ fn complete(
         there.get(name) == Some(size) || Some(name.to_lowercase()).is_some_and(|n| new(&n) && lower.contains(&n))
     };
     match stays.iter().find(|s| !fine(*s)).map(|s| s.0).or_else(|| added.iter().find(|n| !lower.contains(*n))) {
-        Some(name) => Err(would_lose(&format!("{name} went missing on the way, maybe an antivirus took it"))),
+        Some(name) => {
+            Err(would_lose(&fill("{name} went missing on the way, maybe an antivirus took it", &[("name", name)])))
+        }
         None => Ok(()),
     }
 }
 
 fn would_lose(why: &str) -> Error {
-    Error::Unsupported(format!("changing this archive, part of it would be lost ({why})"))
+    Error::Unsupported(fill("changing this archive, part of it would be lost ({why})", &[("why", &why)]))
 }
 
 /// An archive that is about to be packed again.
@@ -402,11 +405,11 @@ fn edit_zip(
         there.insert(name);
     }
     if let Some(name) = gone.iter().find(|n| !there.contains(*n)) {
-        return Err(Error::Unsupported(format!("changing {name}, it is not in the archive")));
+        return Err(Error::Unsupported(fill("changing {name}, it is not in the archive", &[("name", &name)])));
     }
     let mut seen = HashSet::new();
     if let Some(name) = files(&old).into_iter().find(|n| gone.contains(n) && !seen.insert(n.clone())) {
-        return Err(Error::Unsupported(format!("changing {name}, the archive has it twice")));
+        return Err(Error::Unsupported(fill("changing {name}, the archive has it twice", &[("name", &name)])));
     }
     if let Some((from, to)) = &change.rename {
         let (from, to) = (from.to_lowercase(), to.to_lowercase());
@@ -438,7 +441,7 @@ fn edit_zip(
                 .filter_map(|e| key(&e.info.name))
                 .any(|f| old_files.contains(&f))
         {
-            return Err(Error::Unsupported("replacing a folder with a file, or the other way round".into()));
+            return Err(Error::Unsupported(tr("replacing a folder with a file, or the other way round").into()));
         }
     }
     let replaced: HashSet<String> = new.iter().flat_map(|z| &z.entries).filter_map(|e| key(&e.info.name)).collect();
@@ -459,7 +462,7 @@ fn edit_zip(
     out.finish(&old.comment()?)?;
     // Read back before it replaces anything.
     if Zip::open(output, options.encoding, &options.limits)?.entries.len() as u64 != entries {
-        return Err(Error::Corrupt("the changed archive did not pass its check".into()));
+        return Err(Error::Corrupt(tr("the changed archive did not pass its check").into()));
     }
     report.bytes_out = fs::metadata(output).map_err(|e| Error::io(output, e))?.len();
     Ok(report)
@@ -488,7 +491,7 @@ fn fields(mut all: &[u8], but: [u8; 2]) -> Vec<u8> {
 }
 
 fn short_len(data: &[u8]) -> Result<[u8; 2]> {
-    let len = u16::try_from(data.len()).map_err(|_| Error::corrupt("a name or extra field is too long"))?;
+    let len = u16::try_from(data.len()).map_err(|_| Error::corrupt(tr("a name or extra field is too long")))?;
     Ok(len.to_le_bytes())
 }
 
@@ -527,7 +530,7 @@ impl<'a> Merge<'a> {
             let next = starts[starts.partition_point(|&s| s <= e.offset).min(starts.len() - 1)];
             let data_end = zip.data_end(e)?;
             if e.offset >= data_end || data_end > next {
-                return Err(Error::Corrupt("an entry runs into the next one".into()));
+                return Err(Error::Corrupt(tr("an entry runs into the next one").into()));
             }
             let moved = self.at;
             let mut from = e.offset;

@@ -9,6 +9,7 @@ use ctr::Ctr128LE;
 use ctr::cipher::{KeyIvInit, StreamCipher};
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
+use shoko_words::{fill, tr};
 use std::io::{self, Read};
 
 /// Never shows up in debug output.
@@ -107,7 +108,7 @@ impl<R: Read> AesReader<R> {
         let mut head = [0; 18];
         let salt = info.key / 2;
         let head = &mut head[..salt + 2];
-        let left = packed.checked_sub(head.len() as u64 + TAG).ok_or_else(|| Error::corrupt("too short"))?;
+        let left = packed.checked_sub(head.len() as u64 + TAG).ok_or_else(|| Error::corrupt(tr("too short")))?;
         from.read_exact(head).map_err(Error::corrupt)?;
         for spelling in password.spellings() {
             let keys = derive(&spelling, &head[..salt], info.key)?;
@@ -124,7 +125,7 @@ impl<R: Read> AesReader<R> {
         while self.read(&mut buf).map_err(Error::corrupt)? > 0 {}
         let mut tag = [0; TAG as usize];
         self.from.read_exact(&mut tag).map_err(Error::corrupt)?;
-        let bad = |_| Error::Corrupt("the encrypted data was changed or damaged".into());
+        let bad = |_| Error::Corrupt(tr("the encrypted data was changed or damaged").into());
         self.keys.mac.verify_truncated_left(&tag).map_err(bad)
     }
 }
@@ -156,7 +157,8 @@ pub(crate) struct Seal {
 impl Seal {
     pub fn new(password: &Password) -> Result<Seal> {
         let mut head = vec![0; 16];
-        getrandom::fill(&mut head).map_err(|e| Error::Unsupported(format!("no random numbers ({e})")))?;
+        getrandom::fill(&mut head)
+            .map_err(|e| Error::Unsupported(fill("no random numbers ({why})", &[("why", &e)])))?;
         let keys = derive(password.text().as_bytes(), &head, 32)?;
         head.extend(keys.check);
         Ok(Seal { keys, head })

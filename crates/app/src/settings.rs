@@ -10,13 +10,14 @@ use egui::{Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use shoko_core::{CreateOptions, Destination, ExtractOptions};
 use shoko_look::*;
 use shoko_problems::{Detail, Problem, note};
+use shoko_words::{Lang, fill, key, tr};
 use std::path::{Path, PathBuf};
 
-pub const FORMATS: [&str; 3] = ["Zip, for anyone", "7z, smallest", "Fast, for you"];
+pub const FORMATS: [&str; 3] = [key("Zip, for anyone"), key("7z, smallest"), key("Fast, for you")];
 /// Safe for Discord and e-mail up to the USB sticks that can't hold bigger files.
-pub const PARTS: [&str; 6] = ["One file", "10 MB", "25 MB", "100 MB", "1 GB", "4 GB"];
+pub const PARTS: [&str; 6] = [key("One file"), key("10 MB"), key("25 MB"), key("100 MB"), key("1 GB"), key("4 GB")];
 pub const PART_MB: [u64; 6] = [0, 10, 25, 100, 1000, 4000];
-pub const LEVELS: [&str; 3] = ["Speed", "Balance", "Small size"];
+pub const LEVELS: [&str; 3] = [key("Speed"), key("Balance"), key("Small size")];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -38,6 +39,8 @@ pub struct Settings {
     /// A version the user does not want.
     pub skip: String,
     pub window: Option<shoko_shell::Placement>,
+    /// `None` for the one Windows uses.
+    pub language: Option<Lang>,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             checked: 0,
             skip: String::new(),
             window: None,
+            language: None,
         }
     }
 }
@@ -193,6 +197,7 @@ impl Settings {
             checked: pick(self.checked, &before.checked, now.checked),
             skip: pick(self.skip, &before.skip, now.skip),
             window: pick(self.window, &before.window, now.window),
+            language: pick(self.language, &before.language, now.language),
         }
     }
 
@@ -215,6 +220,7 @@ impl Settings {
                 "updates" => s.updates = flag(s.updates),
                 "checked" => s.checked = value.parse().unwrap_or(0),
                 "skip" => s.skip = value.to_owned(),
+                "language" => s.language = Lang::from_tag(value),
                 "window" => {
                     s.window = value
                         .split_whitespace()
@@ -234,13 +240,14 @@ impl Settings {
     fn text(&self) -> String {
         let theme = self.theme.and_then(|i| THEMES.get(i)).map_or("Windows", |t| t.name);
         let Settings { tidy, reveal, bin, pack, level, recent, updates, checked, skip, .. } = self;
+        let language = self.language.map_or("Windows", Lang::tag);
         let window = self
             .window
             .map(|[x, y, w, h, big, small]| format!("window={x} {y} {w} {h} {big} {small}\n"))
             .unwrap_or_default();
         format!(
             "theme={theme}\ntidy={tidy}\nreveal={reveal}\nbin={bin}\nformat={pack}\nlevel={level}\nrecent={recent}\n\
-             updates={updates}\nchecked={checked}\nskip={skip}\n{window}"
+             updates={updates}\nchecked={checked}\nskip={skip}\nlanguage={language}\n{window}"
         )
     }
 
@@ -309,17 +316,40 @@ impl Page<'_> {
 
     fn choice(&mut self, label: &str, labels: &[&str], chosen: &mut usize) {
         let r = self.row(44.0);
-        line(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, 90.0);
-        let rect = Rect::from_min_max(pos2(r.left() + 92.0, r.top() + 4.0), pos2(r.right(), r.bottom() - 4.0));
+        let side = column(self.ui, &[tr("Format"), tr("Aim for")], 92.0);
+        say(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, side - 2.0);
+        let rect = Rect::from_min_max(pos2(r.left() + side, r.top() + 4.0), pos2(r.right(), r.bottom() - 4.0));
         self.ui.painter().rect_stroke(rect, 9.0, Stroke::new(1.0, theme().line), StrokeKind::Outside);
         choice_at(self.ui, rect, labels, chosen);
+    }
+
+    /// Every language by its own name, in two rows.
+    fn languages(&mut self, chosen: &mut Option<Lang>) {
+        let r = self.row(84.0);
+        let rect = Rect::from_min_max(r.min + vec2(0.0, 4.0), r.max - vec2(0.0, 4.0));
+        self.ui.painter().rect_stroke(rect, 9.0, Stroke::new(1.0, theme().line), StrokeKind::Outside);
+        let all: Vec<Option<Lang>> = std::iter::once(None).chain(Lang::ALL.map(Some)).collect();
+        let names: Vec<&str> = all.iter().map(|l| l.map_or(tr("Same as Windows"), Lang::name)).collect();
+        letters(self.ui.ctx(), names.iter().copied());
+        let now = all.iter().position(|l| l == chosen).unwrap_or(0);
+        for (row, names) in names.chunks(4).enumerate() {
+            let place = Rect::from_min_size(rect.min + vec2(0.0, 38.0 * row as f32), vec2(rect.width(), 38.0));
+            // The other row has it.
+            let before = now.checked_sub(4 * row).filter(|n| *n < 4).unwrap_or(usize::MAX);
+            let mut here = before;
+            choice_at(self.ui, place, names, &mut here);
+            if here != before {
+                *chosen = all[4 * row + here];
+            }
+        }
     }
 
     /// Text with a button on the right. True when pressed.
     fn button(&mut self, label: &str, button: &str, kind: Kind, enabled: bool) -> bool {
         let r = self.row(44.0);
-        line(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, r.width() - 150.0);
-        let rect = Rect::from_min_size(pos2(r.right() - 132.0, r.top() + 4.0), vec2(132.0, 36.0));
+        let wide = room(self.ui, button, 132.0);
+        say(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, r.width() - wide - 18.0);
+        let rect = Rect::from_min_size(pos2(r.right() - wide, r.top() + 4.0), vec2(wide, 36.0));
         button_at(self.ui, rect, button, kind, enabled, 1.0)
     }
 
@@ -339,7 +369,7 @@ impl Page<'_> {
 
     fn tile(&mut self, r: Rect, which: Option<usize>, chosen: &mut Option<usize>) {
         let t = which.map_or(&THEMES[0], |i| &THEMES[i]);
-        let (name, about) = if which.is_some() { (t.name, t.about) } else { ("Automatic", "Like Windows") };
+        let (name, about) = if which.is_some() { (t.name, tr(t.about)) } else { (tr("Automatic"), tr("Like Windows")) };
         let hit = self.ui.interact(r, self.ui.scope_id().with(("theme", which)), Sense::click());
         hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *chosen == which, name));
         if hit.clicked() {
@@ -383,9 +413,10 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
     let width = (full.width() - 64.0).min(640.0);
     let left = full.center().x - width / 2.0;
     let head = pos2(left, full.top() + 36.0);
-    line(ui.painter(), head, "Settings", bold(24.0), theme().ink, 300.0);
-    let done = Rect::from_min_size(pos2(left + width - 92.0, head.y - 18.0), vec2(92.0, 36.0));
-    let mut close = button_at(ui, done, "Done", Kind::Primary, true, 1.0);
+    line(ui.painter(), head, tr("Settings"), bold(24.0), theme().ink, 300.0);
+    let wide = room(ui, tr("Done"), 92.0);
+    let done = Rect::from_min_size(pos2(left + width - wide, head.y - 18.0), vec2(wide, 36.0));
+    let mut close = button_at(ui, done, tr("Done"), Kind::Primary, true, 1.0);
     close |= active && ui.input(|i| i.key_pressed(egui::Key::Escape));
     let mut leave = close.then_some(Leave::Done);
 
@@ -395,35 +426,40 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(width);
             let mut p = Page { ui };
-            p.title("Theme");
+            p.title(tr("Theme"));
             p.themes(&mut s.theme);
 
-            p.title("Unpacking");
-            p.toggle("Keep loose files together in their own folder", &mut s.tidy);
-            p.toggle("Show the files when it's done", &mut s.reveal);
+            p.title(tr("Language"));
+            p.languages(&mut s.language);
 
-            p.toggle("Move the archive to the Recycle Bin when it's done", &mut s.bin);
-            p.about("Only if every file came out fine. Otherwise the archive stays.");
+            p.title(tr("Unpacking"));
+            p.toggle(tr("Keep loose files together in their own folder"), &mut s.tidy);
+            p.toggle(tr("Show the files when it's done"), &mut s.reveal);
 
-            p.title("New archives");
-            p.choice("Format", &FORMATS, &mut s.pack);
-            p.choice("Aim for", &LEVELS, &mut s.level);
-            p.about("New archives start with these. The right-click Compress actions use \"Aim for\" too.");
+            p.toggle(tr("Move the archive to the Recycle Bin when it's done"), &mut s.bin);
+            p.about(tr("Only if every file came out fine. Otherwise the archive stays."));
 
-            p.title("Updates");
+            p.title(tr("New archives"));
+            p.choice(tr("Format"), &FORMATS.map(tr), &mut s.pack);
+            p.choice(tr("Aim for"), &LEVELS.map(tr), &mut s.level);
+            p.about(tr("New archives start with these. The right-click Compress actions use \"Aim for\" too."));
+
+            p.title(tr("Updates"));
             update_rows(&mut p, updates);
-            p.toggle("Check twice a day", &mut s.updates);
-            p.about("While Shoko is open, it asks GitHub for the newest version. Your files are never part of that.");
+            p.toggle(tr("Check twice a day"), &mut s.updates);
+            p.about(tr(
+                "While Shoko is open, it asks GitHub for the newest version. Your files are never part of that.",
+            ));
 
-            p.title("Privacy");
-            p.toggle("Remember recent archives", &mut s.recent);
+            p.title(tr("Privacy"));
+            p.toggle(tr("Remember recent archives"), &mut s.recent);
 
             p.title("Windows");
-            if p.button("Open archives with Shoko", "Default apps", Kind::Plain, true) {
+            if p.button(tr("Open archives with Shoko"), tr("Default apps||Windows' settings page"), Kind::Plain, true) {
                 open(shoko_shell::DEFAULT_APPS);
             }
             let setup = setup();
-            if p.button("Right-click menu and shortcuts", "Change", Kind::Plain, setup.is_some())
+            if p.button(tr("Right-click menu and shortcuts"), tr("Change"), Kind::Plain, setup.is_some())
                 && let Some(setup) = setup
             {
                 let started = shoko_shell::quietly(|| std::process::Command::new(setup).arg("--change").spawn());
@@ -432,18 +468,18 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
                 }
             }
 
-            p.title("Problems");
-            if p.button("What went wrong lately", "Show", Kind::Plain, true) {
+            p.title(tr("Problems"));
+            if p.button(tr("What went wrong lately"), tr("Show"), Kind::Plain, true) {
                 leave = Some(Leave::Problems);
             }
-            p.about("Never names of your files or folders, or anything you typed. It stays on this PC.");
+            p.about(tr("Never names of your files or folders, or anything you typed. It stays on this PC."));
 
-            p.title("About");
-            if p.button("Shoko is free, made by invictus-1", "Official page", Kind::Plain, true) {
+            p.title(tr("About"));
+            if p.button(tr("Shoko is free, made by invictus-1"), tr("Official page"), Kind::Plain, true) {
                 open(updates::HOME);
             }
-            p.about("If you paid someone for it, the money didn't go to the people who made it.");
-            p.about("Free software under the GPLv3 with additional terms. It comes without any warranty.");
+            p.about(tr("If you paid someone for it, the money didn't go to the people who made it."));
+            p.about(tr("Free software under the GPLv3 with additional terms. It comes without any warranty."));
             p.row(32.0);
         });
     });
@@ -452,17 +488,20 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
 
 fn update_rows(p: &mut Page, updates: &mut Updates) {
     let mine = format!("Shoko {}", updates::VERSION);
+    let now = |what: &str| format!("{mine}  ·  {what}");
+    let check = tr("Check now");
     let (text, button, kind, enabled) = match &updates.state {
-        State::Idle => (mine, "Check now", Kind::Plain, true),
-        State::Checking(_) => (format!("{mine}  ·  checking"), "Check now", Kind::Plain, false),
-        State::Newest => (format!("{mine}  ·  you have the newest version"), "Check now", Kind::Plain, true),
-        State::Nothing => (format!("{mine}  ·  no releases on GitHub yet"), "Check now", Kind::Plain, true),
-        State::Failed(why) => (why.clone(), "Try again", Kind::Plain, true),
+        State::Idle => (mine.clone(), check, Kind::Plain, true),
+        State::Checking(_) => (now(tr("checking||for updates")), check, Kind::Plain, false),
+        State::Newest => (now(tr("you have the newest version")), check, Kind::Plain, true),
+        State::Nothing => (now(tr("no releases on GitHub yet")), check, Kind::Plain, true),
+        State::Failed(why) => (why.clone(), tr("Try again"), Kind::Plain, true),
         State::Found(r) => {
-            (format!("Shoko {} is out. You have {}.", r.version, updates::VERSION), "Update now", Kind::Primary, true)
+            let with: [(&str, &dyn std::fmt::Display); 2] = [("new", &r.version), ("old", &updates::VERSION)];
+            (fill("Shoko {new} is out. You have {old}.", &with), tr("Update now"), Kind::Primary, true)
         }
         State::Loading(_) | State::Ready(_) => {
-            ("Downloading, then Shoko restarts".into(), "Update now", Kind::Primary, false)
+            (tr("Downloading, then Shoko restarts").into(), tr("Update now"), Kind::Primary, false)
         }
     };
     if p.button(&text, button, kind, enabled) {
@@ -558,10 +597,14 @@ mod tests {
             checked: 5,
             skip: "1.2.3".into(),
             window: Some([-1200, 0, 1040, 680, 1, 1]),
+            language: Some(Lang::Ja),
         };
         assert_eq!(Settings::parse(&s.text()), s);
         let named = Settings { theme: Some(3), ..Default::default() };
         assert_eq!(Settings::parse(&named.text()), named);
-        assert_eq!(Settings::parse("theme=x\nlevel=9\nformat=-1\ntidy=maybe\nchecked=?\n=\n\0"), Settings::default());
+        assert_eq!(
+            Settings::parse("theme=x\nlevel=9\nlanguage=tlh\nformat=-1\ntidy=maybe\nchecked=?\n=\n\0"),
+            Settings::default()
+        );
     }
 }

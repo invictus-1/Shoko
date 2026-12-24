@@ -4,7 +4,7 @@
 //! The window: home screen, dialogs and the progress card.
 
 use crate::browse::{Act, Browser, Loading, TempDir, menu_item};
-use crate::jobs::{self, Job, Outcome, Pack, Stage, Task, count};
+use crate::jobs::{self, Job, Outcome, Pack, Stage, Task};
 use crate::late::{self, End, Question};
 use crate::preview::{Preview, Source, Wish};
 use crate::problem_page::ProblemPage;
@@ -18,6 +18,7 @@ use shoko_core::{
 };
 use shoko_look::*;
 use shoko_problems::{Detail, Problem, note};
+use shoko_words::{self as words, count, fill, key, sentences, tr};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -175,8 +176,8 @@ impl NameDialog {
         let clean = shoko_core::sanitize::sanitize(name).is_ok_and(|s| s.components() == [name]);
         match () {
             _ if name.is_empty() => Some(""),
-            _ if !clean => Some("Windows does not allow that name"),
-            _ if self.taken.contains(&name.to_lowercase()) => Some("That name is taken"),
+            _ if !clean => Some(tr("Windows does not allow that name")),
+            _ if self.taken.contains(&name.to_lowercase()) => Some(tr("That name is taken")),
             _ => None,
         }
     }
@@ -254,10 +255,11 @@ impl Dialog {
             return Dialog::password(locked_title(archive), question == Question::Again, Then::Tell);
         }
         let name = archive.file_name().unwrap_or_default().to_string_lossy();
-        let text = "It unpacks to far more than its size, and a few archives do that to fill up a disk. If you know \
-                    where it comes from, you can go on.";
-        let (title, text) = (format!("Unpack {name} anyway?"), text.into());
-        Dialog::Ask(Box::new(AskDialog { title, text, go: "Go on", task: None, other: None }))
+        let text =
+            tr("It unpacks to far more than its size, and a few archives do that to fill up a disk. If you know \
+                    where it comes from, you can go on.");
+        let (title, text) = (fill("Unpack {name} anyway?", &[("name", &name)]), text.into());
+        Dialog::Ask(Box::new(AskDialog { title, text, go: tr("Go on"), task: None, other: None }))
     }
     fn password(title: String, wrong: bool, then: Then) -> Dialog {
         Dialog::Password(PasswordDialog { title, wrong, text: String::new(), hidden: true, fresh: true, then })
@@ -285,29 +287,29 @@ impl CreateDialog {
     fn objection(&mut self, ctx: &egui::Context) -> Option<String> {
         let name = self.name.trim();
         if self.files.is_empty() {
-            return Some("Add some files first".into());
+            return Some(tr("Add some files first").into());
         }
         let clean = shoko_core::sanitize::sanitize(name).is_ok_and(|s| s.components() == [name]);
         if !clean {
             return Some(if name.is_empty() {
-                "Give it a name".into()
+                tr("Give it a name").into()
             } else {
-                "Windows does not allow that name".into()
+                tr("Windows does not allow that name").into()
             });
         }
         let output = self.output();
         let taken = self.taken.look(output, self.parts > 0, ctx);
-        taken.map(|p| format!("{} already exists", p.file_name().unwrap_or_default().to_string_lossy()))
+        taken.map(|p| fill("{name} already exists", &[("name", &p.file_name().unwrap_or_default().to_string_lossy())]))
     }
 
     /// What the dialog shows for its files.
     fn contents(&self) -> String {
         match &self.files[..] {
-            [] => "Nothing yet".into(),
+            [] => tr("Nothing yet").into(),
             [one] => one.file_name().unwrap_or(one.as_os_str()).to_string_lossy().into_owned(),
             [first, ..] => {
                 let first = first.file_name().unwrap_or_default().to_string_lossy();
-                format!("{first} and {} more", self.files.len() - 1)
+                count("{name} and {n} more", self.files.len() as u64 - 1, &[("name", &first)])
             }
         }
     }
@@ -397,7 +399,7 @@ impl App {
             Start::Job(job) => app.job = Some(*job),
         }
         if crashed && !small {
-            app.say("Shoko didn't close properly last time. Settings, Problems says more.");
+            app.say(tr("Shoko didn't close properly last time. Settings, Problems says more."));
         }
         if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc)
             && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
@@ -499,8 +501,10 @@ impl App {
             "zip", "7z", "rar", "iso", "tar", "gz", "xz", "bz2", "zst", "cab", "lzh", "lha", "cbz", "cbr", "cb7",
             "tgz", "txz", "tbz2", "tbz", "tzst", "001",
         ];
-        let picker =
-            rfd::FileDialog::new().set_parent(frame).add_filter("Archives", &types).add_filter("All files", &["*"]);
+        let picker = rfd::FileDialog::new()
+            .set_parent(frame)
+            .add_filter(tr("Archives"), &types)
+            .add_filter(tr("All files"), &["*"]);
         if let Some(path) = picker.pick_file() {
             self.load(path, NameEncoding::Auto, None, ui.ctx());
         }
@@ -530,14 +534,12 @@ impl App {
 
     /// Several archives at once: unpack them, or pack them together?
     fn ask_unpack(&mut self, archives: Vec<PathBuf>, files: Vec<PathBuf>) {
-        let title = format!("Unpack {} archives?", archives.len());
-        let mut text = "Each one gets its own folder, right beside it.".to_owned();
-        if self.settings.bin {
-            text += " Archives that came out fine then go to the Recycle Bin.";
-        }
+        let title = count("Unpack {n} archives?", archives.len() as u64, &[]);
+        let bin = if self.settings.bin { tr("Archives that came out fine then go to the Recycle Bin.") } else { "" };
+        let text = sentences(&[tr("Each one gets its own folder, right beside it."), bin]);
         let task = Task::ExtractHere { archives, options: self.settings.extract(), bin: self.settings.bin };
-        let other = Some(("Pack them together", Other::Pack(files)));
-        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Unpack", task: Some(task), other })));
+        let other = Some((tr("Pack them together"), Other::Pack(files)));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: tr("Unpack"), task: Some(task), other })));
     }
 
     fn ask_name(&mut self, rename: bool) {
@@ -553,7 +555,7 @@ impl App {
         let others = b.tree.nodes[place].children.iter().filter(|&&i| Some(i) != id);
         let taken = others.map(|&i| b.tree.nodes[i].name.to_lowercase()).collect();
         self.dialog = Some(Dialog::Name(NameDialog {
-            title: id.map_or("New folder".into(), |id| format!("Rename {}", b.tree.nodes[id].name)),
+            title: id.map_or(tr("New folder").into(), |id| fill("Rename {name}", &[("name", &b.tree.nodes[id].name)])),
             text: id.map_or(String::new(), |id| b.tree.nodes[id].name.clone()),
             old: id.map(|id| b.tree.path(id)),
             folder: b.tree.path(place),
@@ -574,7 +576,7 @@ impl App {
         }
         let (change, done) = match &d.old {
             None => {
-                let done = format!("Made the folder {name}");
+                let done = fill("Made the folder {name}", &[("name", &name)]);
                 (Change { new_folder: Some(name), folder: d.folder.clone(), ..Default::default() }, done)
             }
             Some(old) => {
@@ -582,7 +584,10 @@ impl App {
                 if new == *old {
                     return;
                 }
-                (Change { rename: Some((old.clone(), new)), ..Default::default() }, format!("Renamed to {name}"))
+                (
+                    Change { rename: Some((old.clone(), new)), ..Default::default() },
+                    fill("Renamed to {name}", &[("name", &name)]),
+                )
             }
         };
         self.start(edit_task(b, change, done));
@@ -601,7 +606,7 @@ impl App {
             Source::Archive(b.path.clone(), Box::new(options))
         };
         self.preview = Some(match b.twin(id) {
-            true => Preview::refused(id, node.name.clone(), node.size, TWICE),
+            true => Preview::refused(id, node.name.clone(), node.size, tr(TWICE)),
             false => Preview::start(id, node.name.clone(), node.size, source, ctx),
         });
     }
@@ -643,29 +648,29 @@ impl App {
         let taken: HashSet<String> =
             b.tree.nodes[b.folder].children.iter().map(|&i| b.tree.nodes[i].name.to_lowercase()).collect();
         let replaced = files.iter().filter(|f| taken.contains(&name(f).to_lowercase())).count() as u64;
-        let what = match &files[..] {
-            [one] => name(one),
-            _ => count(files.len() as u64, "item"),
+        let (folder, n) = (b.tree.path(b.folder), files.len() as u64);
+        let (what, done) = match (&files[..], folder.as_str()) {
+            ([one], "") => (fill("{name} will be added.", &[("name", &name(one))]), added(&name(one))),
+            ([one], f) => {
+                let with: [(&str, &dyn std::fmt::Display); 2] = [("name", &name(one)), ("folder", &f)];
+                (fill("{name} will be added to the folder {folder}.", &with), added(&name(one)))
+            }
+            (_, "") => (count("{n} items will be added.", n, &[]), count("Added {n} items", n, &[])),
+            (_, f) => (
+                count("{n} items will be added to the folder {folder}.", n, &[("folder", &f)]),
+                count("Added {n} items", n, &[]),
+            ),
         };
-        let folder = b.tree.path(b.folder);
-        let mut text = match folder.as_str() {
-            "" => format!("{what} will be added."),
-            f => format!("{what} will be added to the folder {f}."),
-        };
-        if replaced > 0 {
-            text += " Files with the same name will be replaced.";
-        }
-        if b.format != Format::Zip {
-            text += " Big archives of this type take a while, because everything is packed again.";
-        }
+        let same = if replaced > 0 { tr("Files with the same name will be replaced.") } else { "" };
+        let text = sentences(&[&what, same, slow(b.format)]);
         let other = match &files[..] {
-            [one] if Format::is_known(one) && one.is_file() => Some(("Open it instead", Other::Open(one.clone()))),
+            [one] if Format::is_known(one) && one.is_file() => Some((tr("Open it instead"), Other::Open(one.clone()))),
             _ => None,
         };
         let change = Change { add: files, folder, ..Default::default() };
-        let title = format!("Add to {}", b.title());
-        let task = edit_task(b, change, format!("Added {what}"));
-        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Add", task: Some(task), other })));
+        let title = fill("Add to {archive}", &[("archive", &b.title())]);
+        let task = edit_task(b, change, done);
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go: tr("Add"), task: Some(task), other })));
     }
 
     /// To the Recycle Bin. One file goes right away, since it can be put back. More than that could be a
@@ -675,20 +680,17 @@ impl App {
         let files = b.chosen();
         let folder = b.selected.iter().any(|&i| b.tree.nodes[i].is_dir);
         let task = Task::Bin { files: files.clone(), open: false };
-        let what = match &files[..] {
+        let (title, text) = match &files[..] {
             [] => return,
             [_] if !folder => return self.start(task),
-            [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            all => count(all.len() as u64, "item"),
+            [one] => (
+                fill("Delete {name}?", &[("name", &one.file_name().unwrap_or_default().to_string_lossy())]),
+                tr("The folder and everything in it goes to the Recycle Bin."),
+            ),
+            all => (count("Delete {n} items?", all.len() as u64, &[]), tr("They go to the Recycle Bin.")),
         };
-        let title = format!("Delete {what}?");
-        let text = match &files[..] {
-            [_] => "The folder and everything in it goes to the Recycle Bin.",
-            _ => "They go to the Recycle Bin.",
-        };
-        let text = text.to_owned();
-        self.dialog =
-            Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task: Some(task), other: None })));
+        let (text, go) = (text.to_owned(), tr("Delete"));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go, task: Some(task), other: None })));
     }
 
     fn ask_delete(&mut self) {
@@ -697,18 +699,20 @@ impl App {
             return self.throw_away();
         }
         let remove = b.take().names;
-        let what = match remove.iter().next() {
-            Some(one) if remove.len() == 1 => one.rsplit('/').next().unwrap_or(one).to_owned(),
-            _ => count(remove.len() as u64, "item"),
+        let (title, done) = match remove.iter().next() {
+            Some(one) if remove.len() == 1 => {
+                let one = one.rsplit('/').next().unwrap_or(one);
+                (fill("Delete {name}?", &[("name", &one)]), fill("Deleted {name}", &[("name", &one)]))
+            }
+            _ => {
+                let n = remove.len() as u64;
+                (count("Delete {n} items?", n, &[]), count("Deleted {n} items", n, &[]))
+            }
         };
-        let title = format!("Delete {what}?");
-        let mut text = format!("It will be gone from {} for good. There is no Recycle Bin for this.", b.title());
-        if b.format != Format::Zip {
-            text += " Big archives of this type take a while, because everything is packed again.";
-        }
-        let task = edit_task(b, Change { remove, ..Default::default() }, format!("Deleted {what}"));
-        self.dialog =
-            Some(Dialog::Ask(Box::new(AskDialog { title, text, go: "Delete", task: Some(task), other: None })));
+        let gone = key("It will be gone from {archive} for good. There is no Recycle Bin for this.");
+        let text = sentences(&[&fill(gone, &[("archive", &b.title())]), slow(b.format)]);
+        let (task, go) = (edit_task(b, Change { remove, ..Default::default() }, done), tr("Delete"));
+        self.dialog = Some(Dialog::Ask(Box::new(AskDialog { title, text, go, task: Some(task), other: None })));
     }
 
     fn info(&mut self) {
@@ -719,20 +723,20 @@ impl App {
             Some(id) if b.on_disk => {
                 let node = &b.tree.nodes[id];
                 if !node.is_dir {
-                    rows.push(("Size", exact(node.size)));
+                    rows.push((tr("Size"), exact(node.size)));
                 }
-                rows.push(("Changed", node.modified.clone()));
-                rows.push(("Folder", b.path.display().to_string()));
+                rows.push((tr("Changed||the date"), words::moment(&node.modified)));
+                rows.push((tr("Folder"), b.path.display().to_string()));
                 (node.name.clone(), (!node.is_dir).then(|| b.path.join(&node.name)))
             }
             Some(id) => {
                 let node = &b.tree.nodes[id];
                 if node.is_dir {
-                    rows.push(("Contains", count(node.files, "file")));
+                    rows.push((tr("Contains"), count("{n} files", node.files, &[])));
                 }
-                rows.push(("Size", exact(node.size)));
-                rows.push(("Changed", node.modified.clone()));
-                rows.push(("Folder", format!("{}/{}", b.title(), b.tree.path(node.parent))));
+                rows.push((tr("Size"), exact(node.size)));
+                rows.push((tr("Changed||the date"), words::moment(&node.modified)));
+                rows.push((tr("Folder"), format!("{}/{}", b.title(), b.tree.path(node.parent))));
                 (node.name.clone(), None)
             }
             None => {
@@ -740,18 +744,23 @@ impl App {
                 let parts = Format::all_parts(&b.path);
                 let packed = parts.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
                 let locked = b.tree.nodes.iter().any(|n| n.encrypted);
-                rows.push(("Type", format!("{}{}", b.format, if locked { ", with a password" } else { "" })));
-                rows.push(("Contains", count(root.files, "file")));
-                let ratio = match root.size {
-                    0 => String::new(),
-                    size => format!(", {:.0}% of the original", packed as f64 * 100.0 / size as f64),
+                let kind = b.format.to_string();
+                let kind = if locked { fill("{type}, with a password", &[("type", &kind)]) } else { kind };
+                rows.push((tr("Type"), kind));
+                rows.push((tr("Contains"), count("{n} files", root.files, &[])));
+                let small = match root.size {
+                    0 => exact(packed),
+                    size => {
+                        let part = words::decimal(packed as f64 * 100.0 / size as f64, 0);
+                        fill("{size}, {percent}% of the original", &[("size", &exact(packed)), ("percent", &part)])
+                    }
                 };
-                rows.push(("Unpacked", exact(root.size)));
-                rows.push(("Archive", format!("{}{ratio}", exact(packed))));
+                rows.push((tr("Unpacked||size without compression"), exact(root.size)));
+                rows.push((tr("Archive||size of the file"), small));
                 if parts.len() > 1 {
-                    rows.push(("Parts", parts.len().to_string()));
+                    rows.push((tr("Parts"), parts.len().to_string()));
                 }
-                rows.push(("Folder", b.home().display().to_string()));
+                rows.push((tr("Folder"), b.home().display().to_string()));
                 (b.title(), (parts.len() == 1).then(|| b.path.clone()))
             }
         };
@@ -764,18 +773,18 @@ impl App {
     fn unpacked(&mut self, into: &Path, unmarked: bool) {
         let files: Vec<PathBuf> = std::fs::read_dir(into).into_iter().flatten().flatten().map(|f| f.path()).collect();
         match files.is_empty() {
-            true => self.say("There was nothing to unpack."),
+            true => self.say(tr("There was nothing to unpack.")),
             false => self.copied(&files, unmarked),
         }
     }
 
     fn copied(&mut self, files: &[PathBuf], unmarked: bool) {
         match shoko_shell::copy(files) {
-            true if unmarked => self.say(late::UNMARKED),
-            true => self.say(format!("Copied {}. Paste in any folder.", count(files.len() as u64, "item"))),
+            true if unmarked => self.say(tr(late::UNMARKED)),
+            true => self.say(count("Copied {n} items. Paste in any folder.", files.len() as u64, &[])),
             false => {
                 note(Problem::Clipboard, Detail::None);
-                self.say("Windows did not accept the copy. Try again.");
+                self.say(tr("Windows did not accept the copy. Try again."));
             }
         }
     }
@@ -803,24 +812,24 @@ impl App {
         };
         if drag {
             if tops.is_empty() {
-                return self.say("There is nothing here that can be dragged out.");
+                return self.say(tr("There is nothing here that can be dragged out."));
             }
             // Windows takes names that differ only in capitals for the same file.
             let names: HashSet<String> = tops.iter().map(|t| t.0.to_lowercase()).collect();
             if twice || names.len() < tops.len() {
-                return self.say(late::SAME_NAME);
+                return self.say(tr(late::SAME_NAME));
             }
         }
         let into = peek_dir().join(format!("take-{}", stamp()));
         if let Err(e) = reserve_take(&into) {
             note(Problem::DragPrepare, &e);
-            return self.say(late::NO_ROOM);
+            return self.say(tr(late::NO_ROOM));
         }
         let task = Task::Take { archive, into: into.clone(), options };
         if !drag {
             return self.start(task);
         }
-        let Ok(_held) = shoko_core::hold_folders(&into, false) else { return self.say(late::NO_ROOM) };
+        let Ok(_held) = shoko_core::hold_folders(&into, false) else { return self.say(tr(late::NO_ROOM)) };
         // Windows needs something to drag, so these are empty until the mouse button comes up.
         let mut files = Vec::new();
         for (name, is_dir) in tops {
@@ -830,12 +839,12 @@ impl App {
                 Ok(()) => files.push(path),
                 Err(e) => {
                     note(Problem::DragPrepare, &e);
-                    return self.say(late::NO_ROOM);
+                    return self.say(tr(late::NO_ROOM));
                 }
             }
         }
         let Some(saved) = late::placeholders(&into, &files).filter(|s| s.len() == files.len()) else {
-            return self.say(late::NO_ROOM);
+            return self.say(tr(late::NO_ROOM));
         };
         let saved = Rc::new(saved);
         let before = saved.clone();
@@ -854,7 +863,7 @@ impl App {
         }
         let end = end.take();
         if matches!(end, Some(End::Unmarked(_))) {
-            self.say(late::UNMARKED);
+            self.say(tr(late::UNMARKED));
         }
         match end {
             // The open archive keeps the password, so it is asked for only once.
@@ -864,7 +873,7 @@ impl App {
                 }
             }
             Some(End::Failed(job)) => self.job = Some(*job),
-            Some(End::Refused(why)) => self.say(why),
+            Some(End::Refused(why)) => self.say(tr(why)),
             Some(End::Ready(None) | End::Unmarked(None) | End::Cancelled) | None => {}
         }
         ui.ctx().request_repaint();
@@ -913,7 +922,7 @@ impl App {
             }
             Act::Take { drag } => self.take(drag, ui),
             Act::Add => {
-                let files = rfd::FileDialog::new().set_parent(frame).set_title("Add to the archive").pick_files();
+                let files = rfd::FileDialog::new().set_parent(frame).set_title(tr("Add to the archive")).pick_files();
                 if let Some(files) = files {
                     self.ask_add(files);
                 }
@@ -968,12 +977,12 @@ impl App {
                 self.start(Task::Test { archives: vec![archive], options });
             }
             Act::Encoding(encoding) => self.load(archive, encoding, password, ui.ctx()),
-            Act::Blocked => self.say("Blocked: this file tries to unpack outside the folder you choose."),
-            Act::Open(id) if browser.twin(id) => self.say(TWICE),
+            Act::Blocked => self.say(tr("Blocked: this file tries to unpack outside the folder you choose.")),
+            Act::Open(id) if browser.twin(id) => self.say(tr(TWICE)),
             Act::Open(id) => {
                 let into = peek_dir().join(stamp());
                 if reserve_take(&into).is_err() {
-                    return self.say(late::NO_ROOM);
+                    return self.say(tr(late::NO_ROOM));
                 }
                 let (file, selection) = browser.peek(id, &into);
                 let (destination, selection) = (Destination::Direct, Some(selection));
@@ -1003,14 +1012,14 @@ impl App {
         }
         let mut menu = None;
         empty_space(ui, full).context_menu(|ui| {
-            menu_item(ui, "Open archive", "Ctrl+O", &mut menu, Menu::Open);
-            menu_item(ui, "New archive", "", &mut menu, Menu::New);
-            menu_item(ui, "Browse folders", "", &mut menu, Menu::Browse);
+            menu_item(ui, tr("Open archive"), "Ctrl+O", &mut menu, Menu::Open);
+            menu_item(ui, tr("New archive"), "", &mut menu, Menu::New);
+            menu_item(ui, tr("Browse folders"), "", &mut menu, Menu::Browse);
             ui.separator();
             if !self.recent.is_empty() {
-                menu_item(ui, "Clear recent", "", &mut menu, Menu::Clear);
+                menu_item(ui, tr("Clear recent"), "", &mut menu, Menu::Clear);
             }
-            menu_item(ui, "Settings", "Ctrl+,", &mut menu, Menu::Settings);
+            menu_item(ui, tr("Settings"), "Ctrl+,", &mut menu, Menu::Settings);
         });
         let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
         let recent = self.recent.len().min(5).min(((full.height() - 400.0) / 36.0).max(0.0) as usize);
@@ -1021,20 +1030,27 @@ impl App {
         let k = ui.ctx().animate_bool_with_time(egui::Id::unique("drop"), hovering, 0.18);
         let chest = Rect::from_center_size(pos2(x, top + 56.0), vec2(104.0, 104.0) * (1.0 + 0.08 * k));
         Chest { fill: clamp01(time * 2.2), open: [k, k * 0.5], alpha: 1.0 }.paint(ui.painter(), chest);
-        let title = if hovering { "Let go" } else { "Drop files here" };
+        let title = if hovering { tr("Let go||of the mouse button") } else { tr("Drop files here") };
         centered(ui.painter(), pos2(x, top + 146.0), title, bold(26.0), theme().ink, full.width() - 40.0);
-        let about = "Archives open. Anything else gets packed into one.";
+        let about = tr("Archives open. Anything else gets packed into one.");
         centered(ui.painter(), pos2(x, top + 180.0), about, font(14.5), theme().muted, full.width() - 40.0);
-        let button = |dx: f32| Rect::from_min_size(pos2(x + dx, top + 214.0), vec2(148.0, 42.0));
-        if button_at(ui, button(82.0), "Browse folders", Kind::Plain, true, 1.0) || menu == Some(Menu::Browse) {
+        // Side by side in the middle, each as wide as its words need.
+        let words = [tr("Open archive"), tr("New archive"), tr("Browse folders")];
+        let wide = words.map(|w| room(ui, w, 148.0));
+        let from = x - wide.iter().sum::<f32>() / 2.0 - 8.0;
+        let button = |i: usize| {
+            let left = from + wide[..i].iter().map(|w| w + 8.0).sum::<f32>();
+            Rect::from_min_size(pos2(left, top + 214.0), vec2(wide[i], 42.0))
+        };
+        if button_at(ui, button(2), words[2], Kind::Plain, true, 1.0) || menu == Some(Menu::Browse) {
             let downloads = std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads"));
             let start = downloads.filter(|d| d.is_dir()).unwrap_or_default();
             self.load(start, NameEncoding::Auto, None, ui.ctx());
         }
-        if button_at(ui, button(-230.0), "Open archive", Kind::Primary, true, 1.0) || menu == Some(Menu::Open) {
+        if button_at(ui, button(0), words[0], Kind::Primary, true, 1.0) || menu == Some(Menu::Open) {
             self.pick_archive(ui, frame);
         }
-        if button_at(ui, button(-74.0), "New archive", Kind::Plain, true, 1.0) || menu == Some(Menu::New) {
+        if button_at(ui, button(1), words[1], Kind::Plain, true, 1.0) || menu == Some(Menu::New) {
             self.dialog = Some(Dialog::create(&self.settings, vec![]));
         }
         if gear_at(ui, pos2(full.right() - 34.0, full.top() + 32.0)) || menu == Some(Menu::Settings) {
@@ -1050,9 +1066,10 @@ impl App {
         }
         let width = (full.width() - 48.0).min(520.0);
         let mut row = Rect::from_min_size(pos2(x - width / 2.0, top + 300.0), vec2(width, 36.0));
-        line(ui.painter(), pos2(row.left() + 12.0, row.center().y), "Recent", font(12.5), theme().muted, 200.0);
-        let clear = Rect::from_min_size(pos2(row.right() - 64.0, row.top() + 4.0), vec2(64.0, 28.0));
-        if button_at(ui, clear, "Clear", Kind::Quiet, true, 1.0) {
+        line(ui.painter(), pos2(row.left() + 12.0, row.center().y), tr("Recent"), font(12.5), theme().muted, 200.0);
+        let clear = Rect::from_min_max(pos2(row.right() - room(ui, tr("Clear"), 64.0), row.top() + 4.0), row.max)
+            .with_max_y(row.top() + 32.0);
+        if button_at(ui, clear, tr("Clear"), Kind::Quiet, true, 1.0) {
             self.recent.clear();
             write_recent(&[]);
             return;
@@ -1133,7 +1150,7 @@ impl App {
             if !outcome.locked.is_empty() {
                 let title = match &outcome.locked[..] {
                     [(one, _)] => locked_title(one),
-                    all => format!("{} archives are locked", all.len()),
+                    all => count("{n} archives are locked", all.len() as u64, &[]),
                 };
                 if let Some(b) = &mut self.browser {
                     b.password = None;
@@ -1527,25 +1544,29 @@ impl App {
     }
 
     fn keep(&mut self, settings: Settings, ctx: &egui::Context) {
-        let theme = self.settings.theme;
+        let before = (self.settings.theme, self.settings.language);
         if !self.settings.keep(settings) {
-            self.say("Your settings couldn't be saved.");
+            self.say(tr("Your settings couldn't be saved."));
         }
-        self.dress(theme, ctx);
+        self.dress(before, ctx);
     }
 
     fn settings_again(&mut self, ctx: &egui::Context) {
-        let theme = self.settings.theme;
+        let before = (self.settings.theme, self.settings.language);
         self.settings.refresh();
         if !self.settings.recent {
             self.recent.clear();
         }
-        self.dress(theme, ctx);
+        self.dress(before, ctx);
     }
 
-    /// Puts on the theme if it isn't the one from `before`.
-    fn dress(&self, before: Option<usize>, ctx: &egui::Context) {
-        if self.settings.theme != before {
+    /// Puts on the theme and the language if they aren't the ones from `before`.
+    fn dress(&self, before: (Option<usize>, Option<words::Lang>), ctx: &egui::Context) {
+        if self.settings.language != before.1 {
+            words::speak(self.settings.language);
+            fonts(ctx);
+        }
+        if self.settings.theme != before.0 {
             apply(ctx, self.settings.look(self.windows_dark));
             title_bar(ctx, &self.settings);
         }
@@ -1573,7 +1594,7 @@ impl App {
                 }
                 Err(e) => {
                     note(Problem::UpdateStart, &e);
-                    self.updates.state = State::Failed(format!("The update didn't start ({e})."));
+                    self.updates.state = State::Failed(fill("The update didn't start ({why}).", &[("why", &e)]));
                 }
             }
         }
@@ -1590,7 +1611,7 @@ impl App {
                 self.removing = None;
             }
             Some(Ok(None)) => {
-                self.say("Removed what was left of the unpacking");
+                self.say(tr("Removed what was left of the unpacking"));
                 self.removing = None;
             }
             Some(Err(mpsc::TryRecvError::Disconnected)) => self.removing = None,
@@ -1605,36 +1626,39 @@ impl App {
         area.anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -48.0)).show(ui.ctx(), |ui| {
             let frame = egui::Frame::new().fill(theme().raised).corner_radius(12.0).inner_margin(18.0);
             frame.stroke(egui::Stroke::new(1.0, theme().line)).show(ui, |ui| {
-                let text = |text: String, color| ui.painter().layout(text, font(13.0), color, 344.0);
+                let words = [tr("Show folder"), tr("Remove it"), tr("Leave it, don't tell me again")];
+                let (show, away) = (room(ui, words[0], 110.0), room(ui, words[1], 110.0));
+                let leave = room(ui, words[2], if left.removable { 200.0 } else { 226.0 });
+                let wide = 344f32.max(if left.removable { show + 8.0 + away } else { show + 8.0 + leave });
+                let text = |text: String, color| ui.painter().layout(text, font(13.0), color, wide);
                 let what = text(left.what(), theme().ink);
                 let still = match left.removable {
-                    true => "What it had unpacked so far is still here",
+                    true => key("What it had unpacked so far is still here: {folder}"),
                     _ if self.kept.as_ref() == Some(&left.folder) => {
-                        "The rest was changed or is in use, so it stays here"
+                        key("The rest was changed or is in use, so it stays here: {folder}")
                     }
-                    _ => "Some of its work is still here",
+                    _ => key("Some of its work is still here: {folder}"),
                 };
-                let place = format!("{still}: {}", left.folder.display());
-                let place = text(place, theme().muted);
+                let place = text(fill(still, &[("folder", &left.folder.display())]), theme().muted);
                 let (top, all) = (what.size().y + 8.0, what.size().y + place.size().y + 60.0);
                 // Three buttons need two rows.
                 let row = if left.removable { 42.0 } else { 0.0 };
-                let r = ui.allocate_exact_size(vec2(344.0, all + row), Sense::hover()).0;
+                let r = ui.allocate_exact_size(vec2(wide, all + row), Sense::hover()).0;
                 ui.painter().galley(r.min, what, theme().ink);
                 ui.painter().galley(r.min + vec2(0.0, top), place, theme().muted);
                 let button = |x: f32, up: f32, w: f32| {
                     Rect::from_min_size(pos2(r.left() + x, r.bottom() - 36.0 - up), vec2(w, 36.0))
                 };
-                if button_at(ui, button(0.0, row, 110.0), "Show folder", Kind::Plain, true, 1.0) {
+                if button_at(ui, button(0.0, row, show), words[0], Kind::Plain, true, 1.0) {
                     jobs::reveal(&left.folder);
                     seen = true;
                 }
-                if left.removable && button_at(ui, button(118.0, row, 110.0), "Remove it", Kind::Plain, true, 1.0) {
+                if left.removable && button_at(ui, button(show + 8.0, row, away), words[1], Kind::Plain, true, 1.0) {
                     (seen, remove) = (true, true);
                 }
                 // Its text begins where the others do.
-                let (at, w) = if left.removable { (-12.0, 200.0) } else { (118.0, 226.0) };
-                if button_at(ui, button(at, 0.0, w), "Leave it, don't tell me again", Kind::Quiet, true, 1.0) {
+                let at = if left.removable { -12.0 } else { show + 8.0 };
+                if button_at(ui, button(at, 0.0, leave), words[2], Kind::Quiet, true, 1.0) {
                     left.forget();
                     seen = true;
                 }
@@ -1668,38 +1692,49 @@ impl App {
             return;
         }
         let (title, about) = match &self.updates.state {
-            State::Found(r) => (format!("Shoko {} is out", r.version), format!("You have {}.", updates::VERSION)),
-            State::Loading(_) | State::Ready(_) => ("Updating Shoko".into(), "Shoko restarts when it's ready.".into()),
-            State::Failed(why) => ("The update didn't work".into(), why.clone()),
+            State::Found(r) => (
+                fill("Shoko {version} is out", &[("version", &r.version)]),
+                fill("You have {version}.", &[("version", &updates::VERSION)]),
+            ),
+            State::Loading(_) | State::Ready(_) => {
+                (tr("Updating Shoko").into(), tr("Shoko restarts when it's ready.").into())
+            }
+            State::Failed(why) => (tr("The update didn't work").into(), why.clone()),
             _ => return,
         };
         let area = egui::Area::new(egui::Id::unique("update")).order(egui::Order::Foreground);
         area.anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -48.0)).show(ui.ctx(), |ui| {
             let frame = egui::Frame::new().fill(theme().raised).corner_radius(12.0).inner_margin(18.0);
             frame.stroke(egui::Stroke::new(1.0, theme().line)).show(ui, |ui| {
-                let r = ui.allocate_exact_size(vec2(344.0, 92.0), Sense::hover()).0;
+                let words = [tr("Update now"), tr("What's new"), tr("Later"), tr("Skip||this version")];
+                let mut wide = [110.0, 102.0, 62.0, 58.0];
+                words.iter().zip(&mut wide).for_each(|(w, least)| *least = room(ui, w, *least));
+                let found = matches!(self.updates.state, State::Found(_));
+                let all = if found { wide.iter().sum::<f32>() + 12.0 } else { 0.0 };
+                let r = ui.allocate_exact_size(vec2(all.max(344.0), 92.0), Sense::hover()).0;
                 line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(16.0), theme().ink, r.width());
-                line(ui.painter(), pos2(r.left(), r.top() + 34.0), &about, font(13.0), theme().muted, r.width());
+                say(ui.painter(), pos2(r.left(), r.top() + 34.0), &about, font(13.0), theme().muted, r.width());
                 let button = |x: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.bottom() - 36.0), vec2(w, 36.0));
                 match &self.updates.state {
                     State::Found(release) => {
                         let (page, version) = (release.page(), release.version.clone());
-                        if button_at(ui, button(0.0, 110.0), "Update now", Kind::Primary, true, 1.0) {
+                        if button_at(ui, button(0.0, wide[0]), words[0], Kind::Primary, true, 1.0) {
                             self.updates.download(ui.ctx());
                         }
-                        if button_at(ui, button(114.0, 102.0), "What's new", Kind::Quiet, true, 1.0) {
+                        if button_at(ui, button(wide[0] + 4.0, wide[1]), words[1], Kind::Quiet, true, 1.0) {
                             settings::open(&page);
                         }
-                        if button_at(ui, button(220.0, 62.0), "Later", Kind::Quiet, true, 1.0) {
+                        if button_at(ui, button(wide[0] + wide[1] + 8.0, wide[2]), words[2], Kind::Quiet, true, 1.0) {
                             self.updates.card = false;
                         }
-                        if button_at(ui, button(286.0, 58.0), "Skip", Kind::Quiet, true, 1.0) {
+                        if button_at(ui, button(r.width() - wide[3], wide[3]), words[3], Kind::Quiet, true, 1.0) {
                             self.updates.card = false;
                             self.keep(Settings { skip: version, ..self.settings.clone() }, ui.ctx());
                         }
                     }
                     State::Failed(_) => {
-                        if button_at(ui, button(0.0, 80.0), "Close", Kind::Plain, true, 1.0) {
+                        if button_at(ui, button(0.0, room(ui, tr("Close"), 80.0)), tr("Close"), Kind::Plain, true, 1.0)
+                        {
                             self.updates.card = false;
                         }
                     }
@@ -1719,12 +1754,12 @@ impl App {
         let chest = Rect::from_center_size(full.center() - vec2(0.0, 60.0), vec2(84.0, 84.0));
         Chest { open: searching(time), ..Default::default() }.paint(ui.painter(), chest);
         let name = loading.path.file_name().unwrap_or_default().to_string_lossy();
-        let text = format!("Reading {name}");
+        let text = fill("Reading {name}", &[("name", &name)]);
         centered(ui.painter(), full.center() + vec2(0.0, 20.0), &text, bold(17.0), theme().ink, full.width() - 60.0);
-        let about = "This type has no file list, so Shoko has to read all of it.";
+        let about = tr("This type has no file list, so Shoko has to read all of it.");
         centered(ui.painter(), full.center() + vec2(0.0, 48.0), about, font(13.5), theme().muted, full.width() - 60.0);
-        let rect = Rect::from_center_size(full.center() + vec2(0.0, 96.0), vec2(110.0, 38.0));
-        if button_at(ui, rect, "Cancel", Kind::Plain, true, 1.0) {
+        let rect = Rect::from_center_size(full.center() + vec2(0.0, 96.0), vec2(room(ui, tr("Cancel"), 110.0), 38.0));
+        if button_at(ui, rect, tr("Cancel"), Kind::Plain, true, 1.0) {
             self.loading = None;
         }
     }
@@ -1742,7 +1777,8 @@ impl App {
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop hint")));
         p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(170));
         p.rect_stroke(r.shrink(12.0), 14.0, egui::Stroke::new(2.0, theme().accent_ink), egui::StrokeKind::Inside);
-        centered(&p, r.center(), &format!("Drop to add to {}", b.title()), bold(22.0), theme().ink, r.width() - 80.0);
+        let text = fill("Drop to add to {archive}", &[("archive", &b.title())]);
+        centered(&p, r.center(), &text, bold(22.0), theme().ink, r.width() - 80.0);
     }
 
     fn message_ui(&mut self, ui: &mut Ui) {
@@ -1796,7 +1832,7 @@ fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
     let x = chest.right() + 18.0;
     let width = r.right() - x;
     line(ui.painter(), pos2(x, r.top() + 18.0), &job.title(), bold(16.0), theme().ink, width);
-    line(ui.painter(), pos2(x, r.top() + 44.0), &job.status(), font(13.0), theme().muted, width);
+    say(ui.painter(), pos2(x, r.top() + 44.0), &job.status(), font(13.0), theme().muted, width);
     let bar = Rect::from_min_size(pos2(r.left(), r.top() + 82.0), vec2(r.width(), 8.0));
     progress(ui.painter(), bar, done.unwrap_or(0.0), 1.0);
     if done.is_none() {
@@ -1809,34 +1845,34 @@ fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
         let area = Rect::from_min_max(pos2(r.left(), r.top() + 126.0), pos2(r.right(), r.bottom() - 54.0));
         batch_list(ui, area, job);
     }
-    let button = |i: f32| Rect::from_min_size(pos2(r.right() - 110.0 * i + 8.0, r.bottom() - 38.0), vec2(102.0, 38.0));
+    // As wide as the longest of them, so nothing moves when one becomes another.
+    let wide = [tr("Pause"), tr("Resume"), tr("Cancel")].iter().fold(102.0, |w: f32, t| w.max(room(ui, t, 102.0)));
+    let button =
+        |i: f32| Rect::from_min_size(pos2(r.right() - (wide + 8.0) * i + 8.0, r.bottom() - 38.0), vec2(wide, 38.0));
     let paused = job.control.is_paused();
-    if button_at(ui, button(2.0), if paused { "Resume" } else { "Pause" }, Kind::Plain, true, 1.0) {
+    if button_at(ui, button(2.0), if paused { tr("Resume") } else { tr("Pause") }, Kind::Plain, true, 1.0) {
         job.control.set_paused(!paused);
     }
-    if button_at(ui, button(1.0), "Cancel", Kind::Plain, true, 1.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
+    if button_at(ui, button(1.0), tr("Cancel"), Kind::Plain, true, 1.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
         job.control.cancel();
     }
 }
 
 const CLASH: [(&str, Conflict); 3] =
-    [("Replace", Conflict::Overwrite), ("Skip", Conflict::Skip), ("Keep both", Conflict::Rename)];
+    [(key("Replace"), Conflict::Overwrite), (key("Skip"), Conflict::Skip), (key("Keep both"), Conflict::Rename)];
 const CLASH_ROW: f32 = 52.0;
 
 /// One row for each file that is already there, and one on top that sets them all.
 fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure: bool) -> Option<bool> {
-    const CHOICE: f32 = 264.0;
-    let labels = CLASH.map(|c| c.0);
-    let title = match clashes.len() {
-        1 => "1 file is already there".into(),
-        n => format!("{} are already there", count(n as u64, "file")),
-    };
+    let labels = CLASH.map(|c| tr(c.0));
+    let wide = choice_room(ui, &labels, 264.0);
+    let title = count("{n} files are already there", clashes.len() as u64, &[]);
     line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
-    let text = "Keep both gives the new one a number. Skip keeps yours.";
-    line(ui.painter(), pos2(r.left(), r.top() + 36.0), text, font(13.5), theme().muted, r.width());
+    let text = tr("Keep both gives the new one a number. Skip keeps yours.");
+    say(ui.painter(), pos2(r.left(), r.top() + 36.0), text, font(13.5), theme().muted, r.width());
     let row = Rect::from_min_size(pos2(r.left(), r.top() + 58.0), vec2(r.width(), 36.0));
-    let right = |row: Rect| Rect::from_min_max(pos2(row.right() - 12.0 - CHOICE, row.top()), row.max - vec2(12.0, 0.0));
-    line(ui.painter(), row.left_center() + vec2(12.0, 0.0), "All of them", bold(14.0), theme().ink, 200.0);
+    let right = |row: Rect| Rect::from_min_max(pos2(row.right() - 12.0 - wide, row.top()), row.max - vec2(12.0, 0.0));
+    line(ui.painter(), row.left_center() + vec2(12.0, 0.0), tr("All of them"), bold(14.0), theme().ink, 200.0);
     // Nothing is marked while they differ.
     let same = picks.iter().all(|p| *p == picks[0]);
     let mut all = if same { picks[0] } else { usize::MAX };
@@ -1852,18 +1888,20 @@ fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, CLASH_ROW, clashes.len(), |ui, range| {
             for i in range {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), CLASH_ROW), Sense::hover());
-                let (clash, width) = (&clashes[i], row.width() - CHOICE - 40.0);
+                let (clash, width) = (&clashes[i], row.width() - wide - 40.0);
                 let at = row.left_center() + vec2(12.0, 0.0);
                 line(ui.painter(), at - vec2(0.0, 10.0), &clash.name, font(14.0), theme().ink, width);
-                let say = |e: &EntryInfo| format!("{}, {}", jobs::size(e.size), e.modified_text());
-                let about = format!("Yours {}  ·  New {}", say(&clash.old), say(&clash.new));
-                line(ui.painter(), at + vec2(0.0, 11.0), &about, font(12.0), theme().muted, width);
+                let about = |e: &EntryInfo| format!("{}, {}", jobs::size(e.size), words::moment(&e.modified_text()));
+                let with: [(&str, &dyn std::fmt::Display); 2] =
+                    [("old", &about(&clash.old)), ("new", &about(&clash.new))];
+                let about = fill("Yours {old}  ·  New {new}", &with);
+                say(ui.painter(), at + vec2(0.0, 11.0), &about, font(12.0), theme().muted, width);
                 let choice = right(row).shrink2(vec2(0.0, 9.0));
                 ui.push_id(i, |ui| choice_at(ui, choice, &labels, &mut picks[i]));
             }
         });
     });
-    answers(ui, r, "Continue", sure)
+    answers(ui, r, tr("Continue"), sure)
 }
 
 /// Every archive of a big job and how it went. Follows the one being worked on.
@@ -1885,9 +1923,9 @@ fn batch_list(ui: &mut Ui, area: Rect, job: &Job) {
                 let (text, color) = match stages[i] {
                     Stage::Waiting => (String::new(), theme().faint),
                     Stage::Working => (format!("{:.0}%", job.part().unwrap_or(0.0) * 100.0), theme().ink),
-                    Stage::Good => ("done".into(), theme().muted),
-                    Stage::Bad => ("problem".into(), theme().accent_ink),
-                    Stage::Locked => ("locked".into(), theme().accent_ink),
+                    Stage::Good => (tr("done||one archive of several").into(), theme().muted),
+                    Stage::Bad => (tr("problem||one archive of several").into(), theme().accent_ink),
+                    Stage::Locked => (tr("locked").into(), theme().accent_ink),
                 };
                 let ink = if stages[i] == Stage::Working { theme().ink } else { theme().muted };
                 line(ui.painter(), r.left_center(), &job.batch.names[i], font(13.0), ink, r.width() - 80.0);
@@ -1922,12 +1960,12 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
     line(ui.painter(), pos2(x, r.top() + 18.0), &outcome.title, bold(16.0), theme().ink, r.right() - x);
     let detail = match (good, outcome.detail.is_empty()) {
         (true, _) => outcome.detail.clone(),
-        (false, true) => "Here is why:".into(),
+        (false, true) => tr("Here is why:").into(),
         (false, false) => {
-            format!("{}  ·  {}", count(outcome.problems.len() as u64, "problem"), outcome.detail)
+            format!("{}  ·  {}", count("{n} problems", outcome.problems.len() as u64, &[]), outcome.detail)
         }
     };
-    line(ui.painter(), pos2(x, r.top() + 44.0), &detail, font(13.0), theme().muted, r.right() - x);
+    say(ui.painter(), pos2(x, r.top() + 44.0), &detail, font(13.0), theme().muted, r.right() - x);
     if !lines.is_empty() {
         let area = Rect::from_min_max(pos2(r.left(), r.top() + 76.0), pos2(r.right(), r.bottom() - 54.0));
         ui.painter().rect_filled(area, 9.0, theme().bg);
@@ -1937,24 +1975,26 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
                     ui.add(egui::Label::new(egui::RichText::new(text.as_str()).size(13.0)).wrap());
                 }
                 if lines.len() > 500 {
-                    ui.label(format!("and {} more", lines.len() - 500));
+                    ui.label(count("and {n} more", lines.len() as u64 - 500, &[]));
                 }
             });
         });
     }
-    let right = Rect::from_min_size(pos2(r.right() - 102.0, r.bottom() - 38.0), vec2(102.0, 38.0));
-    let mut close = button_at(ui, right, "Done", Kind::Primary, true, 1.0);
+    let done = room(ui, tr("Done"), 102.0);
+    let right = Rect::from_min_size(pos2(r.right() - done, r.bottom() - 38.0), vec2(done, 38.0));
+    let beside = |wide: f32| Rect::from_min_size(pos2(right.left() - 8.0 - wide, right.top()), vec2(wide, 38.0));
+    let mut close = button_at(ui, right, tr("Done"), Kind::Primary, true, 1.0);
     close |= ui.input(|i| i.key_pressed(Key::Escape)) || enter(ui);
     if let Some(result) = &outcome.result {
-        let left = Rect::from_min_size(pos2(right.left() - 150.0, right.top()), vec2(142.0, 38.0));
-        if button_at(ui, left, "Show in folder", Kind::Plain, true, 1.0) {
+        let left = beside(room(ui, tr("Show in folder"), 142.0));
+        if button_at(ui, left, tr("Show in folder"), Kind::Plain, true, 1.0) {
             jobs::reveal(result);
             close = true;
         }
     }
     if outcome.swollen {
-        let left = Rect::from_min_size(pos2(right.left() - 150.0, right.top()), vec2(142.0, 38.0));
-        if button_at(ui, left, "Go on anyway", Kind::Plain, true, 1.0) {
+        let left = beside(room(ui, tr("Go on anyway"), 142.0));
+        if button_at(ui, left, tr("Go on anyway"), Kind::Plain, true, 1.0) {
             return Some(Finish::Again);
         }
     }
@@ -1971,11 +2011,12 @@ pub fn edit_menu(field: &egui::Response, hidden: bool) {
     field.context_menu(|ui| {
         ui.set_min_width(110.0);
         for (name, command) in [
-            ("Cut", ViewportCommand::RequestCut),
-            ("Copy", ViewportCommand::RequestCopy),
-            ("Paste", ViewportCommand::RequestPaste),
+            (tr("Cut"), ViewportCommand::RequestCut),
+            (tr("Copy"), ViewportCommand::RequestCopy),
+            (tr("Paste"), ViewportCommand::RequestPaste),
         ] {
-            if ui.add_enabled(!hidden || name == "Paste", egui::Button::new(name)).clicked() {
+            let on = !hidden || command == ViewportCommand::RequestPaste;
+            if ui.add_enabled(on, egui::Button::new(name)).clicked() {
                 field.request_focus();
                 ui.ctx().send_viewport_cmd(command);
                 ui.close();
@@ -1994,33 +2035,41 @@ fn field(ui: &mut Ui, rect: Rect, label: &str, text: &mut String) -> egui::Respo
 
 fn password_field(ui: &mut Ui, rect: Rect, text: &mut String, hidden: &mut bool, hint: &str) -> egui::Response {
     let edit = egui::TextEdit::singleline(text).password(*hidden).hint_text(hint).font(font(14.0));
-    let edit = edit.align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(10, 6)).id_salt("Password");
-    let r = ui.put(rect.with_max_x(rect.right() - 84.0), edit);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Password"));
+    let edit = edit.align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(10, 6)).id_salt("password");
+    let wide = room(ui, tr("Show||the password"), 76.0).max(room(ui, tr("Hide||the password"), 76.0));
+    let r = ui.put(rect.with_max_x(rect.right() - wide - 8.0), edit);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tr("Password")));
     edit_menu(&r, *hidden);
-    let show = rect.with_min_x(rect.right() - 76.0);
-    if button_at(ui, show, if *hidden { "Show" } else { "Hide" }, Kind::Plain, true, 1.0) {
+    let show = rect.with_min_x(rect.right() - wide);
+    if button_at(
+        ui,
+        show,
+        if *hidden { tr("Show||the password") } else { tr("Hide||the password") },
+        Kind::Plain,
+        true,
+        1.0,
+    ) {
         *hidden = !*hidden;
     }
     r
 }
 
-const TWICE: &str = "The archive has this file twice. Extract it to see both.";
+const TWICE: &str = key("The archive has this file twice. Extract it to see both.");
 
 fn locked_title(path: &Path) -> String {
-    format!("{} is locked", path.file_name().unwrap_or_default().to_string_lossy())
+    fill("{name} is locked", &[("name", &path.file_name().unwrap_or_default().to_string_lossy())])
 }
 
 fn password_ui(ui: &mut Ui, r: Rect, d: &mut PasswordDialog) -> Option<Answer> {
     line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let (text, color) = match d.wrong {
-        true => ("That password didn't work, or the archive is damaged.", theme().accent_ink),
-        false => ("Type the password to continue.", theme().muted),
+        true => (tr("That password didn't work, or the archive is damaged."), theme().accent_ink),
+        false => (tr("Type the password to continue."), theme().muted),
     };
-    line(ui.painter(), pos2(r.left(), r.top() + 42.0), text, font(14.0), color, r.width());
+    say(ui.painter(), pos2(r.left(), r.top() + 42.0), text, font(14.0), color, r.width());
     let rect = Rect::from_min_size(pos2(r.left(), r.top() + 72.0), vec2(r.width(), 36.0));
-    let field = password_field(ui, rect, &mut d.text, &mut d.hidden, "Password");
-    let go = answers(ui, r, "Unlock", !d.text.is_empty());
+    let field = password_field(ui, rect, &mut d.text, &mut d.hidden, tr("Password"));
+    let go = answers(ui, r, tr("Unlock"), !d.text.is_empty());
     d.fresh &= !field.has_focus();
     if d.fresh || ui.memory(|m| m.focused().is_none()) {
         field.request_focus();
@@ -2028,8 +2077,9 @@ fn password_ui(ui: &mut Ui, r: Rect, d: &mut PasswordDialog) -> Option<Answer> {
     Some(if go? { Answer::Unlock(Password::new(&d.text)) } else { Answer::Cancel })
 }
 
-fn label(ui: &Ui, r: Rect, y: f32, text: &str) {
-    line(ui.painter(), pos2(r.left(), y), text, font(13.5), theme().muted, 120.0);
+/// `x` is where the field beside it begins.
+fn label(ui: &Ui, r: Rect, x: f32, y: f32, text: &str) {
+    say(ui.painter(), pos2(r.left(), y), text, font(13.5), theme().muted, x - r.left() - 8.0);
 }
 
 fn pick_folder(frame: &eframe::Frame, now: &mut String) {
@@ -2039,15 +2089,33 @@ fn pick_folder(frame: &eframe::Frame, now: &mut String) {
     }
 }
 
+/// The places for Cancel and the main button.
+fn answer_places(ui: &Ui, r: Rect, go: &str) -> [Rect; 2] {
+    let (go, no) = (room(ui, go, 120.0), room(ui, tr("Cancel"), 96.0));
+    let right = Rect::from_min_size(pos2(r.right() - go, r.bottom() - 40.0), vec2(go, 40.0));
+    [Rect::from_min_size(pos2(right.left() - 8.0 - no, right.top()), vec2(no, 40.0)), right]
+}
+
 /// Cancel and the main button along the bottom. Escape and Enter work too.
 fn answers(ui: &mut Ui, r: Rect, go: &str, enabled: bool) -> Option<bool> {
-    let right = Rect::from_min_size(pos2(r.right() - 120.0, r.bottom() - 40.0), vec2(120.0, 40.0));
-    let left = Rect::from_min_size(pos2(right.left() - 104.0, right.top()), vec2(96.0, 40.0));
-    if button_at(ui, left, "Cancel", Kind::Quiet, true, 1.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
+    let [left, right] = answer_places(ui, r, go);
+    if button_at(ui, left, tr("Cancel"), Kind::Quiet, true, 1.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
         return Some(false);
     }
     let pressed = button_at(ui, right, go, Kind::Primary, enabled, 1.0) || (enabled && enter(ui));
     pressed.then_some(true)
+}
+
+fn added(name: &str) -> String {
+    fill("Added {name}", &[("name", &name)])
+}
+
+/// What to say before a change to an archive of this kind.
+fn slow(format: Format) -> &'static str {
+    match format {
+        Format::Zip => "",
+        _ => tr("Big archives of this type take a while, because everything is packed again."),
+    }
 }
 
 fn edit_task(b: &Browser, change: Change, done: String) -> Task {
@@ -2059,7 +2127,7 @@ fn edit_task(b: &Browser, change: Change, done: String) -> Task {
 fn exact(bytes: u64) -> String {
     match bytes {
         0..1000 => jobs::size(bytes),
-        _ => format!("{} ({})", jobs::size(bytes), count(bytes, "byte")),
+        _ => format!("{} ({})", jobs::size(bytes), count("{n} bytes", bytes, &[])),
     }
 }
 
@@ -2068,7 +2136,7 @@ fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
     let text = ui.painter().layout(d.text.clone(), font(14.0), theme().muted, r.width());
     ui.painter().galley(pos2(r.left(), r.top() + 36.0), text, theme().muted);
     if let Some((label, other)) = &d.other {
-        let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(164.0, 40.0));
+        let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(room(ui, label, 164.0), 40.0));
         if button_at(ui, rect, label, Kind::Plain, true, 1.0) {
             return Some(Answer::Other(other.clone()));
         }
@@ -2083,7 +2151,7 @@ fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
 fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {
     line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let field =
-        field(ui, Rect::from_min_size(pos2(r.left(), r.top() + 44.0), vec2(r.width(), 36.0)), "Name", &mut d.text);
+        field(ui, Rect::from_min_size(pos2(r.left(), r.top() + 44.0), vec2(r.width(), 36.0)), tr("Name"), &mut d.text);
     if d.fresh && field.has_focus() {
         d.fresh = false;
         // Like in Explorer, typing replaces the name but keeps the ending.
@@ -2095,9 +2163,9 @@ fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {
     }
     let objection = d.objection();
     if let Some(text) = objection {
-        line(ui.painter(), pos2(r.left(), r.top() + 96.0), text, font(13.0), theme().accent_ink, r.width());
+        say(ui.painter(), pos2(r.left(), r.top() + 96.0), text, font(13.0), theme().accent_ink, r.width());
     }
-    let go = answers(ui, r, if d.old.is_some() { "Rename" } else { "Create" }, objection.is_none());
+    let go = answers(ui, r, if d.old.is_some() { tr("Rename") } else { tr("Create") }, objection.is_none());
     if d.fresh || ui.memory(|m| m.focused().is_none()) {
         field.request_focus();
     }
@@ -2106,10 +2174,13 @@ fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {
 
 fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
     line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
-    let (x, w) = (r.left() + 92.0, r.width() - 92.0);
+    let mut names: Vec<&str> = d.rows.iter().map(|r| r.0).collect();
+    names.push(if d.sums.is_some() { tr("Compare") } else { "" });
+    let side = column(ui, &names, 92.0);
+    let (x, w) = (r.left() + side, r.width() - side);
     let mut y = r.top() + 48.0;
     for (name, value) in &d.rows {
-        label(ui, r, y, name);
+        label(ui, r, x, y, name);
         line(ui.painter(), pos2(x, y), value, font(14.0), theme().ink, w);
         y += 26.0;
     }
@@ -2123,62 +2194,67 @@ fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
             Some(Err(e)) => (jobs::explain(e), String::new()),
             None => {
                 let (done, all) = (sums.control.bytes_done.load(Relaxed), sums.control.bytes_total.load(Relaxed));
-                (format!("Working it out, {}%", (done * 100).checked_div(all).unwrap_or(0)), String::new())
+                let part = (done * 100).checked_div(all).unwrap_or(0);
+                (fill("Working it out, {percent}%", &[("percent", &part)]), String::new())
             }
         };
         let ready = matches!(sums.done, Some(Ok(_)));
-        label(ui, r, y, "SHA-256");
+        label(ui, r, x, y, "SHA-256");
         line(ui.painter(), pos2(x, y), &sha, font(if ready { 11.5 } else { 14.0 }), theme().ink, w);
-        label(ui, r, y + 26.0, "CRC-32");
+        label(ui, r, x, y + 26.0, "CRC-32");
         line(ui.painter(), pos2(x, y + 26.0), &crc, font(13.0), theme().ink, w);
         y += 46.0;
-        label(ui, r, y + 18.0, "Compare");
-        field(ui, Rect::from_min_size(pos2(x, y), vec2(w - 150.0, 36.0)), "Compare", &mut d.compare);
+        label(ui, r, x, y + 18.0, tr("Compare"));
+        field(ui, Rect::from_min_size(pos2(x, y), vec2(w - 150.0, 36.0)), tr("Compare"), &mut d.compare);
         let typed: String = d.compare.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
         let (text, color) = match typed.as_str() {
-            "" => ("Paste a checksum", theme().faint),
+            "" => (tr("Paste a checksum"), theme().faint),
             _ if !ready => ("", theme().faint),
-            t if t == sha || t == crc => ("It matches", theme().ink),
-            t if t.len() == 64 || t.len() == 8 => ("Does not match", theme().accent_ink),
-            _ => ("Not a full checksum", theme().accent_ink),
+            t if t == sha || t == crc => (tr("It matches"), theme().ink),
+            t if t.len() == 64 || t.len() == 8 => (tr("Does not match"), theme().accent_ink),
+            _ => (tr("Not a full checksum"), theme().accent_ink),
         };
-        line(ui.painter(), pos2(x + w - 138.0, y + 18.0), text, font(13.5), color, 138.0);
-        let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(136.0, 40.0));
-        if button_at(ui, rect, "Copy SHA-256", Kind::Plain, ready, 1.0) {
+        say(ui.painter(), pos2(x + w - 138.0, y + 18.0), text, font(13.5), color, 138.0);
+        let rect =
+            Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(room(ui, tr("Copy SHA-256"), 136.0), 40.0));
+        if button_at(ui, rect, tr("Copy SHA-256"), Kind::Plain, ready, 1.0) {
             ui.ctx().copy_text(sha);
         }
     }
-    let rect = Rect::from_min_size(pos2(r.right() - 120.0, r.bottom() - 40.0), vec2(120.0, 40.0));
-    let close = button_at(ui, rect, "Close", Kind::Primary, true, 1.0);
+    let wide = room(ui, tr("Close"), 120.0);
+    let rect = Rect::from_min_size(pos2(r.right() - wide, r.bottom() - 40.0), vec2(wide, 40.0));
+    let close = button_at(ui, rect, tr("Close"), Kind::Primary, true, 1.0);
     (close || enter(ui) || ui.input(|i| i.key_pressed(Key::Escape))).then_some(Answer::Cancel)
 }
 
 fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame) -> Option<Answer> {
     let name = d.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let title = match &d.selection {
-        Some(s) => format!("Extract {}", count(s.names.len() as u64, "selected item")),
-        None => format!("Extract {name}"),
+        Some(s) => count("Extract {n} selected items", s.names.len() as u64, &[]),
+        None => fill("Extract {name}", &[("name", &name)]),
     };
     line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
-    let (x, w) = (r.left() + 92.0, r.width() - 92.0);
-    let y = r.top() + 42.0;
-    label(ui, r, y + 18.0, "Into");
-    field(ui, Rect::from_min_size(pos2(x, y), vec2(w - 92.0, 36.0)), "Into folder", &mut d.into);
-    if button_at(ui, Rect::from_min_size(pos2(x + w - 84.0, y), vec2(84.0, 36.0)), "Browse", Kind::Plain, true, 1.0) {
+    let side = column(ui, &[tr("Into||which folder"), tr("If it exists")], 92.0);
+    let (x, w) = (r.left() + side, r.width() - side);
+    let (y, browse) = (r.top() + 42.0, room(ui, tr("Browse"), 84.0));
+    label(ui, r, x, y + 18.0, tr("Into||which folder"));
+    field(ui, Rect::from_min_size(pos2(x, y), vec2(w - browse - 8.0, 36.0)), tr("Into folder"), &mut d.into);
+    let beside = Rect::from_min_size(pos2(x + w - browse, y), vec2(browse, 36.0));
+    if button_at(ui, beside, tr("Browse"), Kind::Plain, true, 1.0) {
         pick_folder(frame, &mut d.into);
     }
-    label(ui, r, y + 66.0, "If it exists");
+    label(ui, r, x, y + 66.0, tr("If it exists"));
     let rect = Rect::from_min_size(pos2(x, y + 48.0), vec2(w, 36.0));
-    choice_at(ui, rect, &["Keep both", "Skip", "Replace", "Let me choose"], &mut d.conflict);
+    choice_at(ui, rect, &[tr("Keep both"), tr("Skip"), tr("Replace"), tr("Let me choose")], &mut d.conflict);
     let row = Rect::from_min_size(pos2(r.left(), y + 100.0), vec2(r.width(), 32.0));
-    toggle_at(ui, row, "Keep loose files together in their own folder", &mut d.smart, 1.0);
+    toggle_at(ui, row, tr("Keep loose files together in their own folder"), &mut d.smart, 1.0);
     if let Some(bin) = &mut d.bin {
         let row = row.translate(vec2(0.0, 36.0));
-        toggle_at(ui, row, "Then move the archive to the Recycle Bin", bin, 1.0);
+        toggle_at(ui, row, tr("Then move the archive to the Recycle Bin"), bin, 1.0);
     }
     let into = PathBuf::from(d.into.trim());
     let valid = into.is_absolute();
-    if !answers(ui, r, "Extract", valid)? {
+    if !answers(ui, r, tr("Extract"), valid)? {
         return Some(Answer::Cancel);
     }
     let options = ExtractOptions {
@@ -2193,70 +2269,75 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
 }
 
 fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), "New archive", bold(18.0), theme().ink, r.width());
-    let (x, w) = (r.left() + 92.0, r.width() - 92.0);
+    line(ui.painter(), pos2(r.left(), r.top() + 10.0), tr("New archive"), bold(18.0), theme().ink, r.width());
+    let names = [tr("Contents"), tr("Name"), tr("Save in"), tr("Format"), tr("Aim for"), tr("Parts"), tr("Password")];
+    let side = column(ui, &names, 92.0);
+    let (x, w) = (r.left() + side, r.width() - side);
     let mut y = r.top() + 38.0;
     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, 36.0));
 
-    label(ui, r, y + 18.0, "Contents");
+    label(ui, r, x, y + 18.0, tr("Contents"));
     let contents = d.contents();
     let names = format!("{contents}{}{}", d.name, d.folder);
     if d.lettered != names {
         letters(ui.ctx(), std::iter::once(names.as_str()));
         d.lettered = names;
     }
-    line(ui.painter(), pos2(x + 2.0, y + 18.0), &contents, font(14.0), theme().ink, w - 216.0);
-    if button_at(ui, at(x + w - 204.0, y, 92.0), "Add files", Kind::Plain, true, 1.0) {
+    let (files, folder) = (room(ui, tr("Add files"), 92.0), room(ui, tr("Add folder"), 104.0));
+    line(ui.painter(), pos2(x + 2.0, y + 18.0), &contents, font(14.0), theme().ink, w - files - folder - 20.0);
+    if button_at(ui, at(x + w - folder - 8.0 - files, y, files), tr("Add files"), Kind::Plain, true, 1.0) {
         d.add(rfd::FileDialog::new().set_parent(frame).pick_files().unwrap_or_default());
     }
-    if button_at(ui, at(x + w - 104.0, y, 104.0), "Add folder", Kind::Plain, true, 1.0) {
+    if button_at(ui, at(x + w - folder, y, folder), tr("Add folder"), Kind::Plain, true, 1.0) {
         d.add(rfd::FileDialog::new().set_parent(frame).pick_folder().into_iter().collect());
     }
     y += 46.0;
-    label(ui, r, y + 18.0, "Name");
-    field(ui, at(x, y, w - 76.0), "Name", &mut d.name);
+    label(ui, r, x, y + 18.0, tr("Name"));
+    field(ui, at(x, y, w - 76.0), tr("Name"), &mut d.name);
     let ext = format!(".{}", Pack::ALL[d.pack].extension());
     ui.painter().text(pos2(x + w - 66.0, y + 18.0), Align2::LEFT_CENTER, ext, font(14.0), theme().muted);
     y += 46.0;
-    label(ui, r, y + 18.0, "Save in");
-    field(ui, at(x, y, w - 92.0), "Save in folder", &mut d.folder);
-    if button_at(ui, at(x + w - 84.0, y, 84.0), "Browse", Kind::Plain, true, 1.0) {
+    label(ui, r, x, y + 18.0, tr("Save in"));
+    let browse = room(ui, tr("Browse"), 84.0);
+    field(ui, at(x, y, w - browse - 8.0), tr("Save in folder"), &mut d.folder);
+    if button_at(ui, at(x + w - browse, y, browse), tr("Browse"), Kind::Plain, true, 1.0) {
         pick_folder(frame, &mut d.folder);
     }
     y += 46.0;
-    label(ui, r, y + 18.0, "Format");
-    choice_at(ui, at(x, y, w), &settings::FORMATS, &mut d.pack);
+    label(ui, r, x, y + 18.0, tr("Format"));
+    choice_at(ui, at(x, y, w), &settings::FORMATS.map(tr), &mut d.pack);
     y += 46.0;
-    label(ui, r, y + 18.0, "Aim for");
-    choice_at(ui, at(x, y, w), &settings::LEVELS, &mut d.level);
+    label(ui, r, x, y + 18.0, tr("Aim for"));
+    choice_at(ui, at(x, y, w), &settings::LEVELS.map(tr), &mut d.level);
     y += 46.0;
-    label(ui, r, y + 18.0, "Parts");
-    choice_at(ui, at(x, y, w), &settings::PARTS, &mut d.parts);
+    label(ui, r, x, y + 18.0, tr("Parts"));
+    choice_at(ui, at(x, y, w), &settings::PARTS.map(tr), &mut d.parts);
     y += 46.0;
-    label(ui, r, y + 18.0, "Password");
+    label(ui, r, x, y + 18.0, tr("Password"));
     let pack = Pack::ALL[d.pack];
     let typed = !d.password.is_empty();
     if pack == Pack::Fast {
         let color = if typed { theme().accent_ink } else { theme().faint };
-        line(ui.painter(), pos2(x + 2.0, y + 18.0), "Only Zip and 7z can have a password", font(14.0), color, w);
+        say(ui.painter(), pos2(x + 2.0, y + 18.0), tr("Only Zip and 7z can have a password"), font(14.0), color, w);
     } else {
-        password_field(ui, at(x, y, w), &mut d.password, &mut d.hidden, "None");
+        password_field(ui, at(x, y, w), &mut d.password, &mut d.hidden, tr("None||no password"));
         let about = match pack {
             _ if !typed => "",
-            Pack::Zip => "No way back in without it. File names stay visible.",
-            _ => "No way back in without it. File names are hidden too.",
+            Pack::Zip => tr("No way back in without it. File names stay visible."),
+            _ => tr("No way back in without it. File names are hidden too."),
         };
-        line(ui.painter(), pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
+        say(ui.painter(), pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
     }
 
     let objection = match Path::new(d.folder.trim()).is_absolute() {
-        false if !d.files.is_empty() => Some("Choose a folder to save in".into()),
+        false if !d.files.is_empty() => Some(tr("Choose a folder to save in").into()),
         _ => d.objection(ui.ctx()),
     };
     if let Some(text) = &objection {
-        line(ui.painter(), pos2(r.left(), r.bottom() - 20.0), text, font(13.0), theme().accent_ink, r.width() - 236.0);
+        let width = answer_places(ui, r, tr("Create"))[0].left() - r.left() - 12.0;
+        say(ui.painter(), pos2(r.left(), r.bottom() - 20.0), text, font(13.0), theme().accent_ink, width);
     }
-    if !answers(ui, r, "Create", objection.is_none())? {
+    if !answers(ui, r, tr("Create"), objection.is_none())? {
         return Some(Answer::Cancel);
     }
     let options = CreateOptions {

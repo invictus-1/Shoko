@@ -92,12 +92,12 @@ Settings, Problems shows what went wrong lately. It is in `%LOCALAPPDATA%\Shoko\
 
 ## How it is checked
 
-- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with four written exceptions for Windows calls that Rust
+- Our own code contains no `unsafe` (`forbid(unsafe_code)`), with five written exceptions for Windows calls that Rust
   cannot check. `crates/setup/src/win.rs` makes shortcuts and registry entries for the installer and never touches
   archives. `crates/shell/src/lib.rs` hands files that already exist on disk to Explorer and other programs or
   the Recycle Bin, opens Windows' settings and the release page, asks how much memory is free and whether it runs as administrator, hears when Windows signs
   out, and hides a password typed in the command line. `crates/problems` asks for the local time, Windows' version and
-  since when the PC runs.
+  since when the PC runs. `crates/words` asks which language Windows uses.
   `crates/menu` is the optional Windows 11 menu. It runs in its own process, reads the names of the chosen files and
   starts Shoko with them. It is not in the setup, see `build-support/menu.ps1`.
 - The only C code is libzstd. RAR files are read by a Rust library inside Shoko, not in a separate process: it has

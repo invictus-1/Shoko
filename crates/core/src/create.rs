@@ -13,6 +13,7 @@ use crate::{Control, Error, Result, pipeline};
 use flate2::{Compress, Compression, FlushCompress, Status};
 use rawzip::extra_fields::ExtraFieldId;
 use rawzip::{CompressionMethod, DataDescriptorOutput, Header, ZipArchiveWriter, time::UtcDateTime};
+use shoko_words::{fill, tr};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -112,7 +113,8 @@ fn tell_apart(tops: &mut [Top], folder: &str, taken: &HashSet<String>, notes: &m
         let full = |name: String| if folder.is_empty() { name } else { format!("{folder}/{name}") };
         let free = |n: &String| !taken.contains(&n.to_lowercase()) && all.insert(n.to_lowercase());
         *name = (2..).map(|n| full(number(n))).find(free).unwrap_or_default();
-        notes.push(format!("there is more than one {}, so one was saved as {}", printable(&plain), printable(name)));
+        let with: [(&str, &dyn std::fmt::Display); 2] = [("name", &printable(&plain)), ("saved", &printable(name))];
+        notes.push(fill("there is more than one {name}, so one was saved as {saved}", &with));
     }
 }
 
@@ -128,7 +130,8 @@ fn scan(
     for input in inputs {
         let full = fs::canonicalize(input).map_err(|e| Error::io(input, e))?;
         let name = full.file_name().and_then(|n| n.to_str()).map(str::to_owned);
-        let name = name.ok_or_else(|| Error::Unsupported(format!("{} cannot be archived", input.display())))?;
+        let name =
+            name.ok_or_else(|| Error::Unsupported(fill("{file} cannot be archived", &[("file", &input.display())])))?;
         let name = if folder.is_empty() { name } else { format!("{folder}/{name}") };
         let meta = fs::metadata(&full).map_err(|e| Error::io(input, e))?;
         stack.push((full, name, meta));
@@ -150,12 +153,18 @@ fn scan(
                 let child = child.map_err(|e| Error::io(&path, e))?;
                 let file_name = child.file_name();
                 let Some(text) = file_name.to_str() else {
-                    problems.push(format!("{name}/{}: the name is not valid text, skipped", file_name.display()));
+                    problems.push(format!(
+                        "{name}/{}: {}",
+                        file_name.display(),
+                        tr("the name is not valid text, skipped")
+                    ));
                     continue;
                 };
                 let child_name = format!("{name}/{text}");
                 match child.metadata() {
-                    Ok(m) if m.file_type().is_symlink() => problems.push(format!("{child_name}: link, skipped")),
+                    Ok(m) if m.file_type().is_symlink() => {
+                        problems.push(format!("{child_name}: {}", tr("link, skipped")))
+                    }
                     Ok(m) => stack.push((child.path(), child_name, m)),
                     Err(e) => problems.push(format!("{child_name}: {e}")),
                 }
@@ -188,7 +197,10 @@ fn join_base(
         }
     });
     if let Some(name) = clash {
-        return Err(Error::Unsupported(format!("replacing a folder with a file, or the other way round ({name})")));
+        return Err(Error::Unsupported(fill(
+            "replacing a folder with a file, or the other way round ({name})",
+            &[("name", &name)],
+        )));
     }
     let contents = fs::read_dir(base).and_then(|d| d.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>());
     let mut all = scan(&contents.map_err(|e| Error::io(base, e))?, "", control, problems, |_| {})?;
@@ -291,7 +303,7 @@ fn read_small(source: &Source, buf: &mut Vec<u8>) -> std::io::Result<()> {
         File::open(&source.path)?.take(most + 1).read_to_end(buf)?;
         if buf.len() as u64 > most {
             buf.clear();
-            return Err(io::Error::other("it grew too much while it was being packed"));
+            return Err(io::Error::other(tr("it grew too much while it was being packed")));
         }
     }
     Ok(())
@@ -353,7 +365,7 @@ impl Write for Sink<'_> {
         let (i, offset) = (self.at / self.part, self.at % self.part);
         while self.files.len() as u64 <= i {
             if self.files.len() >= parts::MOST as usize {
-                return Err(io::Error::other("too many parts, choose a bigger size"));
+                return Err(io::Error::other(tr("too many parts, choose a bigger size")));
             }
             self.add_part().map_err(io::Error::other)?;
         }
@@ -410,7 +422,7 @@ fn write_output(
         sources = join_base(base, sources, control, &mut problems)?;
         // These come from the old archive, and may be nowhere else.
         if let Some(why) = problems.get(own) {
-            return Err(Error::Unsupported(format!("leaving out a file that cannot be read ({why})")));
+            return Err(Error::Unsupported(fill("leaving out a file that cannot be read ({why})", &[("why", why)])));
         }
         for s in sources.iter_mut().filter(|s| s.is_dir) {
             s.mtime = dates.get(&s.name).copied().unwrap_or(s.mtime);
@@ -423,7 +435,7 @@ fn write_output(
         _ => Path::new("."),
     };
     let name = output.file_name().and_then(|n| n.to_str());
-    let name = name.ok_or_else(|| Error::Unsupported("invalid output name".into()))?;
+    let name = name.ok_or_else(|| Error::Unsupported(tr("invalid output name").into()))?;
     // A leftover part of another archive would be taken for one of this.
     if output.exists() || (options.split.is_some() && parts::taken(dir, name)) {
         return Err(Error::io(output, io::ErrorKind::AlreadyExists.into()));
@@ -440,7 +452,7 @@ fn write_output(
     let problems = problems.into_inner().unwrap_or_else(PoisonError::into_inner);
     // Leaving out a file that replaced an older one would lose both.
     if let (Some(_), Some(why)) = (&options.base, problems.get(skipped)) {
-        return Err(Error::Unsupported(format!("leaving out a file that cannot be read ({why})")));
+        return Err(Error::Unsupported(fill("leaving out a file that cannot be read ({why})", &[("why", why)])));
     }
     let bytes_out = sink.len;
     let (output, parts) = sink.finish()?;
@@ -566,7 +578,7 @@ pub fn create_zip(
                     }
                 };
                 while let Some(mut piece) = pull()? {
-                    let source = piece.start.take().ok_or_else(|| Error::corrupt("pieces out of order"))?;
+                    let source = piece.start.take().ok_or_else(|| Error::corrupt(tr("pieces out of order")))?;
                     let time = UtcDateTime::from_unix(source.mtime as i64);
                     if source.is_dir {
                         let name = format!("{}/", source.name);
@@ -728,8 +740,9 @@ impl FastWorker {
                 control.bytes_done.fetch_add(buf.len() as u64, Relaxed);
             }
         }
-        let size = u32::try_from(plain.len()).map_err(|_| Error::Unsupported("a file grew while being read".into()))?;
-        let zstd = self.zstd.as_mut().ok_or_else(|| Error::corrupt("could not start the compressor"))?;
+        let size =
+            u32::try_from(plain.len()).map_err(|_| Error::Unsupported(tr("a file grew while being read").into()))?;
+        let zstd = self.zstd.as_mut().ok_or_else(|| Error::corrupt(tr("could not start the compressor")))?;
         let frame = if size == 0 { Vec::new() } else { zstd.compress(plain).map_err(Error::corrupt)? };
         Ok(FastPiece { frame, plain: size, items })
     }
@@ -743,7 +756,7 @@ pub fn create_fast(
 ) -> Result<CreateReport> {
     // Never quietly write something unprotected.
     if options.password.is_some() {
-        return Err(Error::Unsupported("passwords on .tar.zst, use 7z or zip".into()));
+        return Err(Error::Unsupported(tr("passwords on .tar.zst, use 7z or zip").into()));
     }
     let level = options.zstd_level.clamp(1, 19);
     write_output(output, inputs, options, control, |sources, writer, problems| {

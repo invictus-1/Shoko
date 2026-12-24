@@ -10,6 +10,7 @@ use crate::{Control, Error, Result};
 use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions, LzmaWriter};
 use sevenz_rust2::{Archive, ArchiveWriter, Error as LibError, Password};
+use shoko_words::fill;
 use std::io::{Cursor, Seek, Write};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -118,7 +119,7 @@ impl Block {
 }
 
 fn failed(e: std::io::Error) -> Error {
-    Error::Unsupported(format!("program data could not be packed ({e})"))
+    Error::Unsupported(fill("program data could not be packed ({why})", &[("why", &e)]))
 }
 
 /// 7z's variable-length numbers, always in the simplest long form when above 127.

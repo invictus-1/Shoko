@@ -26,6 +26,7 @@ rawzip = "0.5.3"
 sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "ppmd", "zstd"] }
 sha1 = "0.11"
 sha2 = "0.11"
+shoko-words = { path = "../words" }
 tar = { version = "0.4.46", default-features = false }
 zstd = { version = "0.14.5", default-features = false }
 

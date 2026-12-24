@@ -12,6 +12,7 @@
 mod items;
 
 use items::{ARCHIVE_MENU, EXTENSIONS, FILE_MENU};
+use shoko_words::tr;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{
@@ -137,8 +138,8 @@ impl IExplorerCommand_Impl for Command_Impl {
     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
         let title = match self.0 {
             Verb::Shoko => "Shoko",
-            Verb::Item(label, ..) => label,
-            Verb::Saihai => "What's locking this?",
+            Verb::Item(label, ..) => tr(label),
+            Verb::Saihai => tr("What's locking this?"),
         };
         // SAFETY: copies the text; Explorer frees the copy.
         unsafe { SHStrDupW(&HSTRING::from(title)) }
@@ -252,6 +253,7 @@ pub unsafe extern "system" fn DllGetClassObject(class: *const GUID, id: *const G
     if class.is_null() || id.is_null() || out.is_null() {
         return E_POINTER;
     }
+    shoko_words::speak(None);
     // SAFETY: checked just now.
     unsafe {
         out.write(std::ptr::null_mut());

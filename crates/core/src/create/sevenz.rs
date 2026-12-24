@@ -9,6 +9,7 @@ use crate::{Control, Error, Result, pipeline};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options, PpmdOptions};
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
 use sevenz_rust2::{PreparedBlock, SourceReader, prepare_block};
+use shoko_words::tr;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
@@ -203,7 +204,7 @@ pub fn create_7z(
         let tries = std::thread::scope(|scope| {
             let others = [8, 24].map(|order| scope.spawn(move || ppmd(order)));
             let mut tries = vec![pack(methods, true)];
-            tries.extend(others.map(|t| t.join().unwrap_or_else(|_| Err(Error::corrupt("PPMd failed")))));
+            tries.extend(others.map(|t| t.join().unwrap_or_else(|_| Err(Error::corrupt(tr("PPMd failed"))))));
             tries
         });
         let tries = tries.into_iter().collect::<Result<Vec<_>>>()?;
@@ -272,7 +273,7 @@ pub fn create_7z(
             let from = Counted::new(std::io::BufReader::with_capacity(1 << 20, file), &source.name, control);
             let written = archive.push_archive_entry(entry_7z(&source, true), Some(from)).map_err(failed)?.size;
             if written != size {
-                note(problems, &source, std::io::Error::other("changed while it was being packed"));
+                note(problems, &source, std::io::Error::other(tr("changed while it was being packed")));
             }
             files += 1;
             control.files_done.store(files, Relaxed);

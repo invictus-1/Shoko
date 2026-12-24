@@ -6,6 +6,7 @@
 
 use crate::items::{ARCHIVE_MENU, EXTENSIONS, FILE_MENU};
 use crate::win::{self, Folder, Value};
+use shoko_words::{fill, key, tr};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -140,11 +141,13 @@ fn missing(path: &Path) -> bool {
 #[derive(Default)]
 pub struct Progress {
     pub done: f32,
-    /// Each step with where it begins.
+    /// Each step with where it begins. Not translated yet.
     pub steps: Vec<(f32, &'static str)>,
     pub result: Option<Result<(), String>>,
     /// The folder of an older copy that is still open and had to stay.
     pub stays: Option<PathBuf>,
+    /// It failed because of the folder, so another one may help.
+    pub elsewhere: bool,
 }
 pub type Shared = Arc<Mutex<Progress>>;
 
@@ -158,27 +161,34 @@ fn step(job: &Shared, at: f32, what: &'static str) {
 pub fn payload() -> Result<Vec<u8>, String> {
     static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zst"));
     if PACKED.is_empty() {
-        return Err("This setup was built without Shoko inside.".into());
+        return Err(tr("This setup was built without Shoko inside.").into());
     }
-    zstd::decode_all(PACKED).map_err(|_| "This setup is damaged. Download it again.".into())
+    zstd::decode_all(PACKED).map_err(|_| tr("This setup is damaged. Download it again.").into())
 }
 
 pub fn install(places: &Places, options: Options, job: &Shared) -> Result<(), String> {
-    step(job, 0.02, "Unpacking");
+    step(job, 0.02, key("Unpacking||step"));
     put(places, options, job, &payload()?)
 }
 
 fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<(), String> {
-    step(job, 0.3, "Copying files");
+    step(job, 0.3, key("Copying files"));
     let (dir, exe) = (&places.dir, places.exe());
+    let elsewhere = |why: String| {
+        if let Ok(mut job) = job.lock() {
+            job.elsewhere = true;
+        }
+        why
+    };
     if !dir.is_absolute() {
-        return Err("Choose a folder in Options.".into());
+        return Err(elsewhere(tr("Choose a folder in Options.").into()));
     }
     let cant = |e: io::Error| match e.kind() {
         io::ErrorKind::PermissionDenied => {
-            format!("Setup can't write to {}. Choose another folder in Options.", dir.display())
+            let text = key("Setup can't write to {folder}. Choose another folder in Options.");
+            elsewhere(fill(text, &[("folder", &dir.display())]))
         }
-        _ => format!("Setup couldn't write to {} ({e}).", dir.display()),
+        _ => fill("Setup couldn't write to {folder} ({why}).", &[("folder", &dir.display()), ("why", &e)]),
     };
     check_location(dir)?;
     fs::create_dir_all(dir).map_err(cant)?;
@@ -186,14 +196,16 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
     let occupied = [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|n| dir.join(n).exists());
     if occupied {
         if !installation(dir) || !installed(places).is_some_and(|here| same(&here.dir, dir)) {
-            return Err("There are other files with the same names here. Choose an empty folder in Options.".into());
+            let text = tr("There are other files with the same names here. Choose an empty folder in Options.");
+            return Err(elsewhere(text.into()));
         }
         // Our own folder, checked: what an earlier update set aside or a crash left half-written can go.
         sweep_stages(dir);
     }
     let first = !occupied;
     let new = write_stage(dir, EXE, bytes).map_err(cant)?;
-    put_in_place(&new, &exe).map_err(|e| e.map_or_else(|| "Shoko is busy. Close it, then try again.".into(), cant))?;
+    put_in_place(&new, &exe)
+        .map_err(|e| e.map_or_else(|| tr("Shoko is busy. Close it, then try again.").into(), cant))?;
     if let Some(old) = installed(places).filter(|o| !same(&o.dir, dir)) {
         // The old place may be a link too, so the same care as when uninstalling.
         if remove_files(&old.dir).is_err()
@@ -216,19 +228,19 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
         sweep(dir, |file| [EXE, UNINSTALLER].iter().any(|name| is_stage_of(file, name)));
     }
 
-    step(job, 0.6, "Adding shortcuts");
+    step(job, 0.6, key("Adding shortcuts"));
     for (on, folder) in [(options.start_menu, &places.start_menu), (options.desktop, &places.desktop)] {
         let link = folder.join(LINK);
         if on {
             let _ = fs::create_dir_all(folder);
-            win::make_shortcut(&link, &exe, "Open and make archives")
-                .map_err(|e| format!("A shortcut couldn't be made ({e})."))?;
+            win::make_shortcut(&link, &exe, tr("Open and make archives"))
+                .map_err(|e| fill("A shortcut couldn't be made ({why}).", &[("why", &e)]))?;
         } else {
             remove_shortcut(&link, &exe);
         }
     }
 
-    step(job, 0.75, "Setting up the right-click menu");
+    step(job, 0.75, key("Setting up the right-click menu"));
     unregister(places);
     if options.menu {
         add_menus(places)?;
@@ -237,7 +249,7 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
         add_open_with(places)?;
     }
 
-    step(job, 0.9, "Registering with Windows");
+    step(job, 0.9, key("Registering with Windows"));
     let key = places.uninstall_key();
     let files = fs::read_dir(dir).into_iter().flatten().flatten();
     let size: u64 = files.filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
@@ -259,7 +271,7 @@ fn put(places: &Places, options: Options, job: &Shared, bytes: &[u8]) -> Result<
     if places.root.is_empty() {
         win::refresh_explorer();
     }
-    step(job, 1.0, "Done");
+    step(job, 1.0, shoko_words::key("Done||finished"));
     Ok(())
 }
 
@@ -564,7 +576,7 @@ fn add_menus(places: &Places) -> Result<(), String> {
         }
         for (i, (label, verb)) in items.iter().enumerate() {
             let item = format!(r"{key}\shell\{i}");
-            win::reg_set(&item, "MUIVerb", Value::Text(label))?;
+            win::reg_set(&item, "MUIVerb", Value::Text(tr(label)))?;
             win::reg_set(&item, "MultiSelectModel", Value::Text("Player"))?;
             let verb = if verb.is_empty() { String::new() } else { format!("{verb} ") };
             win::reg_set(&format!(r"{item}\command"), "", Value::Text(&format!("\"{exe}\" {verb}\"%1\"")))?;
@@ -577,12 +589,12 @@ fn add_menus(places: &Places) -> Result<(), String> {
 fn add_open_with(places: &Places) -> Result<(), String> {
     let exe = places.exe().display().to_string();
     let class = places.class(PROGID);
-    win::reg_set(&class, "", Value::Text("Archive"))?;
+    win::reg_set(&class, "", Value::Text(tr("Archive||the type of file")))?;
     win::reg_set(&format!(r"{class}\DefaultIcon"), "", Value::Text(&format!("{exe},0")))?;
     win::reg_set(&format!(r"{class}\shell\open\command"), "", Value::Text(&format!("\"{exe}\" \"%1\"")))?;
     let about = places.key(r"Software\Shoko\Capabilities");
     win::reg_set(&about, "ApplicationName", Value::Text("Shoko"))?;
-    win::reg_set(&about, "ApplicationDescription", Value::Text("Open and make archives"))?;
+    win::reg_set(&about, "ApplicationDescription", Value::Text(tr("Open and make archives")))?;
     for e in EXTENSIONS {
         win::reg_set(&places.class(&format!(r"{e}\OpenWithProgids")), PROGID, Value::Text(""))?;
         win::reg_set(&format!(r"{about}\FileAssociations"), e, Value::Text(PROGID))?;
@@ -611,28 +623,28 @@ pub fn uninstall(places: &Places, job: &Shared) -> Result<(), String> {
         || !removal_root(&local.join("Problems"))
         || !removal_root(&local.join("spool"))
     {
-        return Err("The program or data folder is linked or unreadable. Nothing was removed.".into());
+        return Err(tr("The program or data folder is linked or unreadable. Nothing was removed.").into());
     }
-    step(job, 0.05, "Removing files");
+    step(job, 0.05, key("Removing files"));
     let exe = places.exe();
     if !installed(places).is_some_and(|item| same(&item.dir, &places.dir)) {
-        return Err("Shoko couldn't confirm its registered location. Nothing was removed.".into());
+        return Err(tr("Shoko couldn't confirm its registered location. Nothing was removed.").into());
     }
     remove_files(&places.dir)?;
-    step(job, 0.4, "Removing shortcuts");
+    step(job, 0.4, key("Removing shortcuts"));
     remove_shortcut(&places.start_menu.join(LINK), &exe);
     remove_shortcut(&places.desktop.join(LINK), &exe);
-    step(job, 0.6, "Removing the right-click menu");
+    step(job, 0.6, key("Removing the right-click menu"));
     unregister(places);
     win::reg_delete(&places.uninstall_key());
     if places.root.is_empty() {
         win::refresh_explorer();
     }
-    step(job, 0.85, "Tidying up");
+    step(job, 0.85, key("Tidying up"));
     forget(&places.roaming.join("Shoko"), &places.local.join("Shoko"));
     forget_copies(&places.copies);
     forget_work(&places.work);
-    step(job, 1.0, "Done");
+    step(job, 1.0, shoko_words::key("Done||finished"));
     Ok(())
 }
 
@@ -766,7 +778,7 @@ fn check_location(dir: &Path) -> Result<(), String> {
     if !checked_path(dir, true)
         || [EXE, UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)).any(|name| !checked_path(&dir.join(name), false))
     {
-        return Err("Shoko couldn't check its folder or found a link. Check the location and try again.".into());
+        return Err(tr("Shoko couldn't check its folder or found a link. Check the location and try again.").into());
     }
     Ok(())
 }
@@ -790,11 +802,11 @@ fn only_plain_paths_will_do() {
 fn remove_files(dir: &Path) -> Result<(), String> {
     check_location(dir)?;
     if !installation(dir) {
-        return Err("Shoko couldn't verify its files here. Nothing was removed.".into());
+        return Err(tr("Shoko couldn't verify its files here. Nothing was removed.").into());
     }
     let exe = dir.join(EXE);
     if exe.exists() {
-        fs::remove_file(exe).map_err(|_| "Shoko is still open. Close it, then try again.".to_owned())?;
+        fs::remove_file(exe).map_err(|_| tr("Shoko is still open. Close it, then try again.").to_owned())?;
     }
     for name in [UNINSTALLER].into_iter().chain(NOTICES.map(|n| n.0)) {
         let _ = fs::remove_file(dir.join(name));

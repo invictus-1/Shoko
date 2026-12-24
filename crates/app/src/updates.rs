@@ -6,6 +6,7 @@
 //! carries the suite's signature for exactly that version.
 
 use shoko_problems::{Detail, Problem, note};
+use shoko_words::{fill, tr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -201,16 +202,16 @@ fn curl(url: &str, seconds: u32) -> Command {
 fn latest() -> Result<Option<Release>, (&'static str, Detail)> {
     let mut command = curl(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 20);
     let out = command.args(["--max-filesize", "4000000", "-w", "\n%{http_code}"]).output();
-    let out = out.ok().filter(|o| o.status.success()).ok_or(("Shoko couldn't reach GitHub.", Detail::None))?;
+    let out = out.ok().filter(|o| o.status.success()).ok_or((tr("Shoko couldn't reach GitHub."), Detail::None))?;
     let text = String::from_utf8_lossy(&out.stdout);
     match text.rsplit_once('\n') {
         Some((body, "200")) => {
-            parse(body, REPO).map(Some).ok_or(("The newest release has no setup yet.", Detail::None))
+            parse(body, REPO).map(Some).ok_or((tr("The newest release has no setup yet."), Detail::None))
         }
         Some((_, "404")) => Ok(None),
-        Some((_, "403" | "429")) => Err(("GitHub is busy. Try again in an hour.", Detail::None)),
-        Some((_, code)) => Err(("GitHub didn't answer properly.", code.parse().map_or(Detail::None, Detail::Http))),
-        None => Err(("GitHub didn't answer properly.", Detail::None)),
+        Some((_, "403" | "429")) => Err((tr("GitHub is busy. Try again in an hour."), Detail::None)),
+        Some((_, code)) => Err((tr("GitHub didn't answer properly."), code.parse().map_or(Detail::None, Detail::Http))),
+        None => Err((tr("GitHub didn't answer properly."), Detail::None)),
     }
 }
 
@@ -244,7 +245,7 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
     use std::os::windows::fs::OpenOptionsExt;
     let save_error = |e: std::io::Error| {
         note(Problem::UpdateSave, &e);
-        format!("The update couldn't be saved ({e}).")
+        fill("The update couldn't be saved ({why}).", &[("why", &e)])
     };
     let folder = crate::jobs::parent(file);
     let parents = shoko_core::hold_folders(crate::jobs::parent(folder), true).map_err(save_error)?;
@@ -259,7 +260,7 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
     drop(command);
     if !downloaded {
         note(Problem::UpdateDownload, Detail::None);
-        return Err("The download stopped. Try again.".into());
+        return Err(tr("The download stopped. Try again.").into());
     }
     // Open the entry itself. Refuse links and sharing for write or delete.
     let held =
@@ -267,7 +268,7 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
     let meta = held.metadata().map_err(save_error)?;
     if !meta.is_file() || !exact_size(release, meta.len()) {
         note(Problem::UpdateDamaged, Detail::None);
-        return Err("The downloaded file did not match the update.".into());
+        return Err(tr("The downloaded file did not match the update.").into());
     }
     let sums = shoko_core::checksums(file, &Default::default()).map_err(|e| {
         crate::jobs::trouble(Problem::UpdateSave, &e);
@@ -275,15 +276,15 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
     })?;
     if sums.sha256 != release.sha256 {
         note(Problem::UpdateDamaged, Detail::None);
-        return Err("The download was damaged. Shoko won't run it.".into());
+        return Err(tr("The download was damaged. Shoko won't run it.").into());
     }
     let mut command = curl(&format!("{}.sig", release.url(REPO)), 30);
     let out = command.args(["--fail", "--max-filesize", "4000"]).output();
     let sig = out.ok().filter(|o| o.status.success()).ok_or_else(|| {
         note(Problem::UpdateUnsafe, Detail::None);
-        "The update's signature couldn't be fetched. Try again."
+        tr("The update's signature couldn't be fetched. Try again.")
     })?;
-    let setup = std::fs::read(file).map_err(|e| format!("The update couldn't be read ({e})."))?;
+    let setup = std::fs::read(file).map_err(|e| fill("The update couldn't be read ({why}).", &[("why", &e)]))?;
     match genuine(&setup, &sig.stdout, &release.version) {
         true => {
             if let Ok(relative) = file.strip_prefix(folder) {
@@ -294,7 +295,7 @@ fn fetch(release: &Release, file: &Path) -> Result<Verified, String> {
         }
         false => {
             note(Problem::UpdateUnsafe, Detail::None);
-            Err("Shoko couldn't verify the maker's signature. The update won't run.".into())
+            Err(tr("Shoko couldn't verify the maker's signature. The update won't run.").into())
         }
     }
 }

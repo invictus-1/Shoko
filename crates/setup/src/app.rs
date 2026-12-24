@@ -8,6 +8,7 @@ use crate::win;
 use egui::epaint::TextShape;
 use egui::{Color32, Key, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, ViewportCommand, pos2, vec2};
 use shoko_look::*;
+use shoko_words::{fill, key, tr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -56,6 +57,8 @@ pub struct Setup {
     cornered: bool,
     /// The folder of an older copy that had to stay.
     stays: Option<PathBuf>,
+    /// It failed because of the folder, so another try starts where that is chosen.
+    elsewhere: bool,
     test: Option<Test>,
 }
 
@@ -84,6 +87,7 @@ impl Setup {
             tucked: 0.0,
             cornered: false,
             stays: None,
+            elsewhere: false,
             test: test.map(|dir| Test {
                 dir,
                 step: 0,
@@ -134,12 +138,14 @@ impl Setup {
     fn tick(&mut self, now: f32, dt: f32) {
         let goal = if self.screen == Screen::Options { 1.0 } else { 0.0 };
         self.tucked = if self.motion { self.tucked + (goal - self.tucked) * (1.0 - (-dt * 11.0).exp()) } else { goal };
-        let Some((done, result)) = self.job.as_ref().and_then(|j| j.lock().ok().map(|j| (j.done, j.result.clone())))
+        let Some((done, result, elsewhere)) =
+            self.job.as_ref().and_then(|j| j.lock().ok().map(|j| (j.done, j.result.clone(), j.elsewhere)))
         else {
             return;
         };
         if let Some(Err(text)) = result {
             self.job = None;
+            self.elsewhere = elsewhere;
             return self.go(Screen::Failed(text));
         }
         if self.motion {
@@ -157,7 +163,7 @@ impl Setup {
 
     fn step(&self) -> &'static str {
         let Some(job) = self.job.as_ref().and_then(|j| j.lock().ok()) else { return "" };
-        job.steps.iter().rev().find(|s| s.0 <= self.shown + 0.02).or(job.steps.first()).map_or("", |s| s.1)
+        job.steps.iter().rev().find(|s| s.0 <= self.shown + 0.02).or(job.steps.first()).map_or("", |s| tr(s.1))
     }
 
     // ------------------------------------------------------------ the scene
@@ -213,13 +219,16 @@ impl Setup {
     }
 
     fn title_bar(&mut self, ui: &mut Ui, full: Rect) {
-        let text = if self.uninstall { "Uninstall Shoko".to_owned() } else { format!("Shoko Setup  ·  {VERSION}") };
+        let text = match self.uninstall {
+            true => tr("Uninstall Shoko").to_owned(),
+            false => format!("{}  ·  {VERSION}", tr("Shoko Setup")),
+        };
         line(ui.painter(), pos2(full.left() + 18.0, 20.0), &text, font(12.5), theme().muted, 300.0);
         let busy = self.screen == Screen::Working;
-        for (i, label) in ["Close", "Minimize"].into_iter().enumerate() {
+        for (i, label) in [tr("Close"), tr("Minimize")].into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(full.right() - 46.0 * (i as f32 + 1.0), full.top()), vec2(46.0, 36.0));
             let on = i == 1 || !busy;
-            let hit = ui.interact(r, ui.scope_id().with(label), Sense::click());
+            let hit = ui.interact(r, ui.scope_id().with(("bar", i)), Sense::click());
             hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, label));
             let hover = ui.ctx().animate_bool_with_time(hit.id, on && (hit.hovered() || hit.has_focus()), 0.1);
             let p = ui.painter();
@@ -257,29 +266,36 @@ impl Setup {
     fn welcome(&mut self, ui: &mut Ui, full: Rect, age: f32) {
         let buttons = (age - 0.3) / 0.45;
         if self.uninstall {
-            let about = "Your archives and files are not touched.";
-            self.words(ui.painter(), full, age, "Remove Shoko?", about);
-            if button_at(ui, pair(full, 0), "Keep Shoko", Kind::Plain, true, buttons) {
+            let about = tr("Your archives and files are not touched.");
+            self.words(ui.painter(), full, age, tr("Remove Shoko?"), about);
+            let [keep, remove] = pair(ui, full, [tr("Keep Shoko"), tr("Remove||the whole app")]);
+            if button_at(ui, keep, tr("Keep Shoko"), Kind::Plain, true, buttons) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
-            if button_at(ui, pair(full, 1), "Remove", Kind::Primary, true, buttons - 0.15) {
+            if button_at(ui, remove, tr("Remove||the whole app"), Kind::Primary, true, buttons - 0.15) {
                 self.start();
             }
             return;
         }
         let (about, action) = match &self.existing {
             Some(e) if e.version == VERSION => {
-                (format!("Shoko {VERSION} is already here. Setup can put in a fresh copy."), "Reinstall")
+                let text = key("Shoko {version} is already here. Setup can put in a fresh copy.");
+                (fill(text, &[("version", &VERSION)]), tr("Reinstall"))
             }
-            Some(e) => (format!("Replaces Shoko {} with {VERSION}. Your choices stay the same.", e.version), "Update"),
-            None => ("Open, unpack and make archives. For your account only, no admin needed.".into(), "Install"),
+            Some(e) => {
+                let text = key("Replaces Shoko {old} with {new}. Your choices stay the same.");
+                (fill(text, &[("old", &e.version), ("new", &VERSION)]), tr("Update||button"))
+            }
+            None => (
+                tr("Open, unpack and make archives. For your account only, no admin needed.").into(),
+                tr("Install||button"),
+            ),
         };
         self.words(ui.painter(), full, age, "Shoko 書庫", &about);
-        if button_at(ui, pair(full, 0), "Options", Kind::Plain, true, buttons) {
+        let [options, go] = pair(ui, full, [tr("Options"), action]);
+        if button_at(ui, options, tr("Options"), Kind::Plain, true, buttons) {
             self.go(Screen::Options);
-        } else if button_at(ui, pair(full, 1), action, Kind::Primary, true, buttons - 0.15)
-            || (buttons > 1.0 && enter(ui))
-        {
+        } else if button_at(ui, go, action, Kind::Primary, true, buttons - 0.15) || (buttons > 1.0 && enter(ui)) {
             self.start();
         }
     }
@@ -287,24 +303,32 @@ impl Setup {
     fn options(&mut self, ui: &mut Ui, full: Rect, age: f32) {
         let k = |i: f32| ease_out((age - 0.05 * i) / 0.4);
         let x = full.center().x;
-        centered(ui.painter(), pos2(x, 130.0), "Options", bold(24.0), alpha(theme().ink, k(0.0)), 600.0);
+        centered(ui.painter(), pos2(x, 130.0), tr("Options"), bold(24.0), alpha(theme().ink, k(0.0)), 600.0);
         let row = |y: f32, h: f32| Rect::from_center_size(pos2(x, y), vec2(500.0, h));
         let folder = row(186.0, 48.0);
+        let wide = room(ui, tr("Change"), 84.0);
         let p = ui.painter();
         p.rect_filled(folder, 10.0, alpha(theme().bg, k(1.0)));
         p.rect_stroke(folder, 10.0, Stroke::new(1.0, alpha(theme().line, k(1.0))), StrokeKind::Inside);
-        line(p, folder.left_top() + vec2(14.0, 14.0), "Install in", font(12.0), alpha(theme().faint, k(1.0)), 200.0);
+        line(
+            p,
+            folder.left_top() + vec2(14.0, 14.0),
+            tr("Install in||a folder"),
+            font(12.0),
+            alpha(theme().faint, k(1.0)),
+            200.0,
+        );
         // Pictures of the self-test show an ordinary folder.
         let dir = if self.test.is_some() {
             r"C:\Users\you\AppData\Local\Programs\Shoko".into()
         } else {
             self.places.dir.display().to_string()
         };
-        line(p, folder.left_top() + vec2(14.0, 33.0), &dir, font(13.5), alpha(theme().ink, k(1.0)), 380.0);
-        let change = Rect::from_center_size(folder.right_center() - vec2(50.0, 0.0), vec2(84.0, 34.0));
+        line(p, folder.left_top() + vec2(14.0, 33.0), &dir, font(13.5), alpha(theme().ink, k(1.0)), 464.0 - wide);
+        let change = Rect::from_center_size(folder.right_center() - vec2(8.0 + wide / 2.0, 0.0), vec2(wide, 34.0));
         // The copy in Shoko's own folder cannot move itself.
-        if self.mode != Mode::Change && button_at(ui, change, "Change", Kind::Plain, true, k(1.0)) {
-            let picker = rfd::FileDialog::new().set_title("Install Shoko in");
+        if self.mode != Mode::Change && button_at(ui, change, tr("Change"), Kind::Plain, true, k(1.0)) {
+            let picker = rfd::FileDialog::new().set_title(tr("Install Shoko in"));
             if let Some(dir) = picker.pick_folder() {
                 // Always a folder of its own.
                 let own = dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("shoko"));
@@ -313,34 +337,35 @@ impl Setup {
         }
         let o = &mut self.options;
         let toggles = [
-            ("Right-click menu", &mut o.menu),
-            ("Offer Shoko under \"Open with\"", &mut o.open_with),
-            ("Start menu shortcut", &mut o.start_menu),
-            ("Desktop shortcut", &mut o.desktop),
+            (tr("Right-click menu"), &mut o.menu),
+            (tr("Offer Shoko under \"Open with\""), &mut o.open_with),
+            (tr("Start menu shortcut"), &mut o.start_menu),
+            (tr("Desktop shortcut"), &mut o.desktop),
         ];
         for (i, (label, on)) in toggles.into_iter().enumerate() {
             toggle_at(ui, row(240.0 + 36.0 * i as f32, 34.0), label, on, k(2.0 + i as f32));
         }
         let (back, action) = match (self.mode, &self.existing) {
-            (Mode::Change, _) => ("Cancel", "Save"),
-            (_, Some(_)) => ("Back", "Update"),
-            _ => ("Back", "Install"),
+            (Mode::Change, _) => (tr("Cancel"), tr("Save")),
+            (_, Some(_)) => (tr("Back"), tr("Update||button")),
+            _ => (tr("Back"), tr("Install||button")),
         };
-        if button_at(ui, pair(full, 0), back, Kind::Plain, true, k(4.0)) {
+        let [left, right] = pair(ui, full, [back, action]);
+        if button_at(ui, left, back, Kind::Plain, true, k(4.0)) {
             match self.mode {
                 Mode::Change => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 _ => self.go(Screen::Welcome),
             }
-        } else if button_at(ui, pair(full, 1), action, Kind::Primary, true, k(5.0)) {
+        } else if button_at(ui, right, action, Kind::Primary, true, k(5.0)) {
             self.start();
         }
     }
 
     fn working(&self, ui: &mut Ui, full: Rect, age: f32) {
         let title = match (self.uninstall, &self.existing) {
-            (true, _) => "Removing Shoko",
-            (_, Some(_)) => "Updating Shoko",
-            _ => "Installing Shoko",
+            (true, _) => tr("Removing Shoko"),
+            (_, Some(_)) => tr("Updating Shoko"),
+            _ => tr("Installing Shoko"),
         };
         self.words(ui.painter(), full, age + 0.2, title, self.step());
         let bar = Rect::from_center_size(pos2(full.center().x, 366.0), vec2(360.0, 8.0));
@@ -351,18 +376,19 @@ impl Setup {
         let buttons = (age - 0.6) / 0.45;
         if self.uninstall {
             let about = match self.places.copies.exists() {
-                true => r"Open or unverified copies may remain in %TEMP%\Shoko.",
-                false => "Everything it added has been removed.",
+                true => fill("Open or unverified copies may remain in {folder}.", &[("folder", &r"%TEMP%\Shoko")]),
+                false => tr("Everything it added has been removed.").into(),
             };
-            self.words(ui.painter(), full, age, "Shoko is gone", about);
-            let rect = Rect::from_center_size(pos2(full.center().x, 406.0), vec2(150.0, 44.0));
-            if button_at(ui, rect, "Close", Kind::Primary, true, buttons) || (buttons > 1.0 && enter(ui)) {
+            self.words(ui.painter(), full, age, tr("Shoko is gone"), &about);
+            let rect = Rect::from_center_size(pos2(full.center().x, 406.0), vec2(room(ui, tr("Close"), 150.0), 44.0));
+            if button_at(ui, rect, tr("Close"), Kind::Primary, true, buttons) || (buttons > 1.0 && enter(ui)) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
             return;
         }
         if self.mode == Mode::Update {
-            self.words(ui.painter(), full, age - 0.2, "Shoko is up to date", &format!("This is Shoko {VERSION}."));
+            let about = fill("This is Shoko {version}.", &[("version", &VERSION)]);
+            self.words(ui.painter(), full, age - 0.2, tr("Shoko is up to date"), &about);
             if age > 1.6 {
                 self.mode = Mode::Ask;
                 self.open_shoko(ui);
@@ -370,31 +396,25 @@ impl Setup {
             return;
         }
         let about = match (self.options.menu, self.options.open_with) {
-            (true, _) => "Right-click a file and choose \"Show more options\" to find it.",
-            _ => "Open it and drop some files on the window.",
+            (true, _) => tr("Right-click a file and choose \"Show more options\" to find it."),
+            _ => tr("Open it and drop some files on the window."),
         };
-        self.words(ui.painter(), full, age - 0.2, "Shoko is ready", about);
+        self.words(ui.painter(), full, age - 0.2, tr("Shoko is ready"), about);
         if let Some(old) = &self.stays {
-            let text =
-                format!("The old one was still open, so it stays in {}. You can delete that folder.", old.display());
+            let text = key("The old one was still open, so it stays in {folder}. You can delete that folder.");
+            let text = fill(text, &[("folder", &old.display())]);
             let color = alpha(theme().muted, ease_out((age - 0.4) / 0.5));
             centered(ui.painter(), pos2(full.center().x, 356.0), &text, font(13.0), color, 640.0);
         }
-        let button = |i: f32, w: f32| Rect::from_center_size(pos2(full.center().x + i, 406.0), vec2(w, 44.0));
-        if button_at(ui, button(-190.0, 120.0), "Close", Kind::Plain, true, buttons) {
+        let [close, default, start] =
+            row(ui, full, 10.0, [(tr("Close"), 120.0), (tr("Make it the default"), 208.0), (tr("Open Shoko"), 148.0)]);
+        if button_at(ui, close, tr("Close"), Kind::Plain, true, buttons) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
-        if button_at(
-            ui,
-            button(-14.0, 208.0),
-            "Make it the default",
-            Kind::Plain,
-            self.options.open_with,
-            buttons - 0.1,
-        ) {
+        if button_at(ui, default, tr("Make it the default"), Kind::Plain, self.options.open_with, buttons - 0.1) {
             shoko_shell::open(shoko_shell::DEFAULT_APPS);
         }
-        let open = button_at(ui, button(176.0, 148.0), "Open Shoko", Kind::Primary, true, buttons - 0.2);
+        let open = button_at(ui, start, tr("Open Shoko"), Kind::Primary, true, buttons - 0.2);
         if open || (buttons > 1.2 && enter(ui) && self.test.is_none()) {
             self.open_shoko(ui);
         }
@@ -404,24 +424,39 @@ impl Setup {
         let mut shoko = std::process::Command::new(self.places.exe());
         match shoko_shell::quietly(|| shoko.current_dir(&self.places.dir).spawn()) {
             Ok(_) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-            Err(e) => self.go(Screen::Failed(format!("{EXE} didn't start ({e})."))),
+            Err(e) => {
+                self.elsewhere = false;
+                self.go(Screen::Failed(fill("{file} didn't start ({why}).", &[("file", &EXE), ("why", &e)])));
+            }
         }
     }
 
     fn failed(&mut self, ui: &mut Ui, full: Rect, age: f32, why: &str) {
-        self.words(ui.painter(), full, age, "That didn't work", why);
-        if button_at(ui, pair(full, 0), "Close", Kind::Plain, true, (age - 0.3) / 0.4) {
+        self.words(ui.painter(), full, age, tr("That didn't work"), why);
+        let [close, again] = pair(ui, full, [tr("Close"), tr("Try again")]);
+        if button_at(ui, close, tr("Close"), Kind::Plain, true, (age - 0.3) / 0.4) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
-        if button_at(ui, pair(full, 1), "Try again", Kind::Primary, true, (age - 0.4) / 0.4) {
-            self.go(if why.contains("Options") { Screen::Options } else { Screen::Welcome });
+        if button_at(ui, again, tr("Try again"), Kind::Primary, true, (age - 0.4) / 0.4) {
+            self.go(if self.elsewhere { Screen::Options } else { Screen::Welcome });
         }
     }
 }
 
-/// Where the left (0) or right (1) of two buttons goes.
-fn pair(full: Rect, i: usize) -> Rect {
-    Rect::from_center_size(pos2(full.center().x - 80.0 + 160.0 * i as f32, 406.0), vec2(148.0, 44.0))
+/// Where the left and the right of two buttons go.
+fn pair(ui: &Ui, full: Rect, labels: [&str; 2]) -> [Rect; 2] {
+    row(ui, full, 12.0, labels.map(|l| (l, 148.0)))
+}
+
+/// Buttons side by side in the middle, each with its label and least width.
+fn row<const N: usize>(ui: &Ui, full: Rect, gap: f32, buttons: [(&str, f32); N]) -> [Rect; N] {
+    let wide = buttons.map(|(label, least)| room(ui, label, least));
+    let mut x = full.center().x - (wide.iter().sum::<f32>() + gap * (N as f32 - 1.0)) / 2.0;
+    wide.map(|w| {
+        let rect = Rect::from_min_size(pos2(x, 384.0), vec2(w, 44.0));
+        x += w + gap;
+        rect
+    })
 }
 
 /// One sheet of paper on its way into a drawer. `k` goes from 0 (far away) to 1 (inside).

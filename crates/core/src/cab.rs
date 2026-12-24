@@ -11,6 +11,7 @@ use crate::parts::Parts;
 use crate::{Error, Limits, Result, stream};
 use flate2::{Decompress, FlushDecompress};
 use lzxd::{Lzxd, WindowSize};
+use shoko_words::tr;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -58,7 +59,7 @@ fn text(from: &mut impl BufRead) -> Result<Vec<u8>> {
     from.take(1024).read_until(0, &mut text).map_err(Error::corrupt)?;
     match text.pop() {
         Some(0) => Ok(text),
-        _ => Err(Error::corrupt("a name does not end")),
+        _ => Err(Error::corrupt(tr("a name does not end"))),
     }
 }
 
@@ -93,7 +94,7 @@ impl Cab {
             let folder = match folder {
                 0xFFFD..=0xFFFF => None,
                 n if n < folders.len() => Some(n),
-                _ => return Err(Error::corrupt("a file is in a folder that does not exist")),
+                _ => return Err(Error::corrupt(tr("a file is in a folder that does not exist"))),
             };
             let info = EntryInfo {
                 name: String::new(),
@@ -127,7 +128,7 @@ impl Cab {
         for e in self.entries.iter().filter(|e| out.wants(&e.info.name)) {
             match e.folder {
                 Some(folder) => wanted.push((folder, e)),
-                None => out.problem(&e.info.name, "it is spread over several CAB files, which Shoko can't join"),
+                None => out.problem(&e.info.name, tr("it is spread over several CAB files, which Shoko can't join")),
             }
         }
         wanted.sort_by_key(|(folder, e)| (*folder, e.offset));
@@ -145,7 +146,7 @@ impl Cab {
                 for (_, e) in group {
                     let Some(path) = out.accept(&e.info.name, false) else { continue };
                     if e.offset < at {
-                        out.problem(&e.info.name, "damaged archive: files overlap");
+                        out.problem(&e.info.name, Error::corrupt(tr("files overlap")));
                         continue;
                     }
                     while at < e.offset {
@@ -200,13 +201,13 @@ impl Blocks {
         let method = match (folder.method & 15, window) {
             (0, _) => Method::Stored,
             (1, _) => Method::Zip(Box::new(Decompress::new(false))),
-            (2, _) => return Err(Error::Unsupported("Quantum, a kind of CAB compression from the 1990s".into())),
+            (2, _) => return Err(Error::Unsupported(tr("Quantum, a kind of CAB compression from the 1990s").into())),
             (3, 15..=21) => {
                 use WindowSize::{KB32, KB64, KB128, KB256, KB512, MB1, MB2};
                 let size = [KB32, KB64, KB128, KB256, KB512, MB1, MB2][usize::from(window) - 15];
                 Method::Lzx(Box::new(Lzxd::new(size)))
             }
-            _ => return Err(Error::corrupt("unknown CAB compression")),
+            _ => return Err(Error::corrupt(tr("unknown CAB compression"))),
         };
         let mut file = BufReader::with_capacity(BUFFER, Parts::open(path)?);
         file.seek(SeekFrom::Start(folder.start)).map_err(Error::corrupt)?;
@@ -218,21 +219,21 @@ impl Blocks {
         self.file.read_exact(&mut head).map_err(Error::corrupt)?;
         let (packed, size) = (usize::from(u16_at(&head, 4)), usize::from(u16_at(&head, 6)));
         if size == 0 {
-            return Err(Error::Unsupported("a CAB file that continues in another one".into()));
+            return Err(Error::Unsupported(tr("a CAB file that continues in another one").into()));
         }
         if size > BLOCK {
-            return Err(Error::corrupt("a block is too big"));
+            return Err(Error::corrupt(tr("a block is too big")));
         }
         let mut data = vec![0; packed];
         self.file.read_exact(&mut data).map_err(Error::corrupt)?;
         let expected = u32_at(&head, 0);
         if expected != 0 && expected != checksum(&head[4..], checksum(&data, 0)) {
-            return Err(Error::corrupt("checksum does not match"));
+            return Err(Error::corrupt(tr("checksum does not match")));
         }
         self.now = match &mut self.method {
             Method::Stored => data,
             Method::Zip(z) => {
-                let data = data.strip_prefix(b"CK").ok_or_else(|| Error::corrupt("a block has no start"))?;
+                let data = data.strip_prefix(b"CK").ok_or_else(|| Error::corrupt(tr("a block has no start")))?;
                 z.reset(false);
                 if !self.now.is_empty() {
                     z.set_dictionary(&self.now).map_err(Error::corrupt)?;
@@ -244,14 +245,14 @@ impl Blocks {
             Method::Lzx(z) => z.decompress_next(&data, size).map_err(Error::corrupt)?.to_vec(),
         };
         self.at = 0;
-        if self.now.len() == size { Ok(()) } else { Err(Error::corrupt("a block has the wrong size")) }
+        if self.now.len() == size { Ok(()) } else { Err(Error::corrupt(tr("a block has the wrong size"))) }
     }
 }
 
 impl Read for Blocks {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.broken {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "lost, the data before it is damaged"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, tr("lost, the data before it is damaged")));
         }
         if self.at == self.now.len() && self.left > 0 {
             self.left -= 1;

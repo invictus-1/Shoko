@@ -175,7 +175,7 @@ pub fn reg_set(key: &str, name: &str, value: Value) -> Result<(), String> {
     if result == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(format!("Windows refused a registry change (error {}).", result.0))
+        Err(shoko_words::fill("Windows refused a registry change (error {code}).", &[("code", &result.0)]))
     }
 }
 

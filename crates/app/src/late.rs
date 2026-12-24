@@ -10,6 +10,7 @@
 use crate::jobs::{Job, Task};
 use shoko_core::Password;
 use shoko_problems::{Problem, note};
+use shoko_words::key;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -80,13 +81,14 @@ pub enum End {
     Cancelled,
     /// Something went wrong, and the job knows what.
     Failed(Box<Job>),
-    /// It can't be dropped, and this is why.
+    /// It can't be dropped, and this is why. Not translated yet.
     Refused(&'static str),
 }
 
-pub const SAME_NAME: &str = "The archive has more than one of that name, so use Extract instead of dragging.";
-pub const UNMARKED: &str = "These files lost Windows' \"from the internet\" marker, so it won't warn you about them.";
-pub const NO_ROOM: &str = "Windows' folder for temporary files can't be used right now. Try Extract instead.";
+pub const SAME_NAME: &str = key("The archive has more than one of that name, so use Extract instead of dragging.");
+pub const UNMARKED: &str =
+    key("These files lost Windows' \"from the internet\" marker, so it won't warn you about them.");
+pub const NO_ROOM: &str = key("Windows' folder for temporary files can't be used right now. Try Extract instead.");
 
 /// Unpacks into `into`, and asks as often as it takes. The program that takes the drop was told about
 /// `files`, so it is exactly those that have to be there at the end.
@@ -140,7 +142,7 @@ pub fn fill(
             Ok(None) => return End::Cancelled,
             Err(e) => {
                 note(Problem::AskWindow, &e);
-                return End::Refused("Shoko couldn't open the window with its question. Try Extract instead.");
+                return End::Refused(key("Shoko couldn't open the window with its question. Try Extract instead."));
             }
         };
         task = match question {

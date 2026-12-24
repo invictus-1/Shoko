@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
+use shoko_words::{count, fill, tr};
 use std::{fmt, io, path::Path};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -54,14 +55,16 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Cancelled => write!(f, "cancelled"),
-            Error::Unsupported(m) => write!(f, "not supported: {m}"),
-            Error::Corrupt(m) => write!(f, "damaged archive: {m}"),
-            Error::Password { wrong: false } => write!(f, "needs a password"),
-            Error::Password { wrong: true } => write!(f, "wrong password, or the archive is damaged"),
-            Error::Missing(m) => write!(f, "{m} is missing"),
-            Error::Limit(m) => write!(f, "stopped by safety limit: {m}"),
-            Error::Bomb(n) => write!(f, "this unpacks to over {n} times its size, which could be a zip bomb"),
+            Error::Cancelled => f.write_str(tr("cancelled")),
+            Error::Unsupported(m) => f.write_str(&fill("not supported: {what}", &[("what", m)])),
+            Error::Corrupt(m) => f.write_str(&fill("damaged archive: {what}", &[("what", m)])),
+            Error::Password { wrong: false } => f.write_str(tr("needs a password")),
+            Error::Password { wrong: true } => f.write_str(tr("wrong password, or the archive is damaged")),
+            Error::Missing(m) => f.write_str(&fill("{name} is missing", &[("name", m)])),
+            Error::Limit(m) => f.write_str(&fill("stopped by safety limit: {what}", &[("what", m)])),
+            Error::Bomb(n) => {
+                f.write_str(&count("this unpacks to over {n} times its size, which could be a zip bomb", *n, &[]))
+            }
             Error::Io { context, source } => write!(f, "{context}: {source}"),
         }
     }

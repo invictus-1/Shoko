@@ -103,6 +103,7 @@ fn normal_rectangle_survives_a_missing_monitor() {
     assert!(!valid_place([0, 0, 800, 600, 0, 2]));
 }
 
+use shoko_words::tr;
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
@@ -244,16 +245,16 @@ fn only_a_raised_start_is_refused() {
 }
 
 fn normal_start(once: bool) {
-    let text = w!(
-        "Close this window and open Shoko normally, without Run as administrator. This also applies to setup and removal."
-    );
-    // SAFETY: plain calls with fixed texts. Windows takes the mutex back when the program ends.
+    let text = HSTRING::from(tr(
+        "Close this window and open Shoko normally, without Run as administrator. This also applies to setup and removal.",
+    ));
+    // SAFETY: plain calls, and the text lives longer than they do. Windows takes the mutex back when the program ends.
     unsafe {
         let _shown = CreateMutexW(None, false, w!("Local\\Shoko normal start"));
         if once && GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
-        MessageBoxW(None, text, w!("Shoko"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        MessageBoxW(None, &text, w!("Shoko"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 

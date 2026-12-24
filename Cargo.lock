@@ -2351,6 +2351,7 @@ dependencies = [
  "shoko-look",
  "shoko-problems",
  "shoko-shell",
+ "shoko-words",
 ]
 
 [[package]]
@@ -2383,6 +2384,7 @@ dependencies = [
  "sevenz-rust2",
  "sha1",
  "sha2",
+ "shoko-words",
  "tar",
  "zstd",
 ]
@@ -2392,12 +2394,14 @@ name = "shoko-look"
 version = "0.11.4"
 dependencies = [
  "egui",
+ "shoko-words",
 ]
 
 [[package]]
 name = "shoko-menu"
 version = "0.11.4"
 dependencies = [
+ "shoko-words",
  "windows",
  "windows-core 0.101.0",
 ]
@@ -2419,6 +2423,7 @@ dependencies = [
  "rfd",
  "shoko-look",
  "shoko-shell",
+ "shoko-words",
  "windows",
  "zstd",
 ]
@@ -2427,9 +2432,14 @@ dependencies = [
 name = "shoko-shell"
 version = "0.11.4"
 dependencies = [
+ "shoko-words",
  "windows",
  "windows-core 0.101.0",
 ]
+
+[[package]]
+name = "shoko-words"
+version = "0.11.4"
 
 [[package]]
 name = "simd-adler32"

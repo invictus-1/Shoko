@@ -17,6 +17,7 @@ mod install;
 mod items;
 mod win;
 
+use shoko_words::{fill, tr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -99,6 +100,7 @@ use std::process::Command;
 fn main() -> eframe::Result {
     // Setup runs from the downloads folder, where anything may lie beside it.
     win::only_windows_libraries();
+    shoko_words::speak(None);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
     let how = if has("--quiet") { shoko_shell::Refusal::Silent } else { shoko_shell::Refusal::Message };
@@ -106,6 +108,10 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     let test = std::env::var_os("SHOKO_SETUP_SELFTEST").map(PathBuf::from);
+    // Its pictures show every language.
+    if let Some(tag) = std::env::var("SHOKO_LANG").ok().filter(|_| test.is_some()) {
+        shoko_words::speak(shoko_words::Lang::from_tag(&tag));
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let installed_copy = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(install::UNINSTALLER));
     let mode = match (has("--update"), has("--change")) {
@@ -144,7 +150,7 @@ fn main() -> eframe::Result {
         }
         rfd::MessageDialog::new()
             .set_title("Shoko")
-            .set_description("Shoko could not prepare a safe temporary copy. Uninstall stopped.")
+            .set_description(tr("Shoko could not prepare a safe temporary copy. Uninstall stopped."))
             .show();
         return Ok(());
     }
@@ -159,7 +165,7 @@ fn main() -> eframe::Result {
     }
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title(if uninstall { "Uninstall Shoko" } else { "Shoko Setup" })
+        .with_title(if uninstall { tr("Uninstall Shoko") } else { tr("Shoko Setup") })
         .with_inner_size([760.0, 480.0])
         .with_resizable(false)
         .with_maximize_button(false)
@@ -185,9 +191,14 @@ fn main() -> eframe::Result {
 /// Some PCs have no OpenGL 2 for the window. Windows' own message boxes always work.
 fn without_window(uninstall: bool, places: &install::Places, e: &eframe::Error) {
     use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
-    let (what, done) = if uninstall { ("Uninstall", "uninstalled") } else { ("Install", "installed") };
-    let text = format!("This PC's graphics driver can't show the setup window ({e}).\n\n{what} Shoko without it?");
-    let ask = MessageDialog::new().set_title("Shoko Setup").set_description(text).set_buttons(MessageButtons::YesNo);
+    let why = fill("This PC's graphics driver can't show the setup window ({why}).", &[("why", e)]);
+    let (question, done) = match uninstall {
+        true => (tr("Uninstall Shoko without it?"), tr("Shoko is uninstalled.")),
+        false => (tr("Install Shoko without it?"), tr("Shoko is installed.")),
+    };
+    let text = format!("{why}\n\n{question}");
+    let ask =
+        MessageDialog::new().set_title(tr("Shoko Setup")).set_description(text).set_buttons(MessageButtons::YesNo);
     if ask.show() != MessageDialogResult::Yes {
         return;
     }
@@ -195,8 +206,8 @@ fn without_window(uninstall: bool, places: &install::Places, e: &eframe::Error) 
         true => install::uninstall(places, &Default::default()),
         false => install::install(places, install::Options::current(places), &Default::default()),
     };
-    let text = result.map_or_else(|e| e, |()| format!("Shoko is {done}."));
-    MessageDialog::new().set_title("Shoko Setup").set_description(text).show();
+    let text = result.map_or_else(|e| e, |()| done.to_owned());
+    MessageDialog::new().set_title(tr("Shoko Setup")).set_description(text).show();
 }
 
 /// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'

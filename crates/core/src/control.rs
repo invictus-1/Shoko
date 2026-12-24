@@ -2,6 +2,7 @@
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
 use crate::{Conflict, EntryInfo, Error, Result};
+use shoko_words::{self as words, tr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -120,17 +121,17 @@ impl Limits {
     }
     /// `bytes` is what the file list takes so far. Names can repeat their folders' names endlessly.
     pub(crate) fn check_list(&self, bytes: u64) -> Result<()> {
-        if bytes > MAX_LIST { Err(Error::Limit("the file list is too big".into())) } else { Ok(()) }
+        if bytes > MAX_LIST { Err(Error::Limit(tr("the file list is too big").into())) } else { Ok(()) }
     }
     pub(crate) fn check_entries(&self, count: u64) -> Result<()> {
         if count > self.max_entries {
-            return Err(Error::Limit(format!("more than {} entries", self.max_entries)));
+            return Err(Error::Limit(words::count("more than {n} entries", self.max_entries, &[])));
         }
         Ok(())
     }
     pub(crate) fn check_bytes(&self, produced: u64) -> Result<()> {
         if produced > self.max_total_bytes {
-            return Err(Error::Limit(format!("unpacks to more than {} bytes", self.max_total_bytes)));
+            return Err(Error::Limit(words::count("unpacks to more than {n} bytes", self.max_total_bytes, &[])));
         }
         Ok(())
     }

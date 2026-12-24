@@ -13,6 +13,7 @@ use crate::{
     Clash, Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, rar::Rar, sevenz::SevenZ, zip::Zip,
 };
 use crate::{platform, tarball};
+use shoko_words::{fill, tr};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -182,7 +183,10 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
 /// Says where the files are that could not get to their place.
 fn still_in(work: &Path, e: Error) -> Error {
     let work = std::path::absolute(work).unwrap_or_else(|_| work.to_owned());
-    let stay = |why: String| format!("the unpacked files are still in {}, because of this: {why}", work.display());
+    let stay = |why: String| {
+        let with: [(&str, &dyn std::fmt::Display); 2] = [("folder", &work.display()), ("why", &why)];
+        fill("the unpacked files are still in {folder}, because of this: {why}", &with)
+    };
     match e {
         _ if !work.exists() => e,
         Error::Io { context, source } => Error::Io { context: stay(context), source },
@@ -269,7 +273,7 @@ pub(crate) fn make_dir(parent: &Path, name: &str) -> Result<PathBuf> {
             Err(e) => return Err(Error::io(&path, e)),
         }
     }
-    Err(Error::Unsupported(format!("too many folders named {name}")))
+    Err(Error::Unsupported(fill("too many folders named {name}", &[("name", &name)])))
 }
 
 /// The archive's own files, as Windows would compare them. Unpacking never replaces those.
@@ -411,7 +415,7 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
         if let Ok(there) = fs::symlink_metadata(&target) {
             let (folder, file, alias) = (item.is_dir(), there.is_file(), is_alias(&target));
             if folder && platform::is_link(&there) {
-                report.problems.push(format!("{name}: blocked, the path goes through a link"));
+                report.problems.push(format!("{name}: {}", tr("blocked, the path goes through a link")));
                 report.files = report.files.saturating_sub(files_in(&item));
                 continue;
             }
@@ -427,7 +431,7 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
             };
             if conflict == Conflict::Skip {
                 report.skipped = true;
-                report.notes.push(format!("{name} already exists, skipped"));
+                report.notes.push(fill("{name} already exists, skipped", &[("name", &name)]));
                 report.files = report.files.saturating_sub(files_in(&item));
                 continue;
             }
@@ -440,9 +444,12 @@ fn merge(from: &Path, to: &Path, rule: &Rule, chosen: &HashMap<PathBuf, Conflict
                 // Nor a name that another file from the archive still needs.
                 let free = |p: &String| [to, from].iter().all(|d| fs::symlink_metadata(d.join(p)).is_err());
                 let free = (2..100_000).map(|n| numbered(base, n)).find(free).map(|p| to.join(p));
-                target = free.ok_or_else(|| Error::Unsupported(format!("too many files named {name}")))?;
+                target =
+                    free.ok_or_else(|| Error::Unsupported(fill("too many files named {name}", &[("name", &name)])))?;
                 let saved = target.file_name().unwrap_or_default().to_string_lossy();
-                report.notes.push(format!("{name} already exists, saved as {saved}"));
+                report
+                    .notes
+                    .push(fill("{name} already exists, saved as {saved}", &[("name", &name), ("saved", &saved)]));
             } else {
                 replace = true;
             }

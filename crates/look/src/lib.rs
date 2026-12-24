@@ -12,6 +12,7 @@ use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Painter, Pos2, Rect, Response, Sense,
     Stroke, StrokeKind, Ui, pos2, vec2,
 };
+use shoko_words::{Lang, key, lang, tr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -71,28 +72,28 @@ const fn theme_of(name: &'static str, about: &'static str, dark: bool, motif: Mo
 /// The first dark and the first light one are used when following Windows.
 #[rustfmt::skip]
 pub static THEMES: [Theme; 6] = [
-    theme_of("Kura", "Warm dark", true, Motif::Tiles, [
+    theme_of("Kura", key("Warm dark"), true, Motif::Tiles, [
         0x131110, 0x1B1816, 0x272320, 0x312C28, 0x38322D, 0xF5EEE5, 0xB5A99C, 0x93877A,
         0xC43D1F, 0xFF8F6B, 0x472319, 0xF3E2CB, 0x3A1B12,
     ]),
-    theme_of("Washi", "Paper light", false, Motif::Paper, [
+    theme_of("Washi", key("Paper light"), false, Motif::Paper, [
         0xF6F0E6, 0xFFFBF4, 0xEDE4D6, 0xE2D7C6, 0xD0C2AE, 0x2A211B, 0x5F5145, 0x716355,
         0xB93618, 0xA32F13, 0xF3CFC0, 0xF8E9D5, 0x3A1B12,
     ]),
     // White buttons, because grey ones look switched off.
-    Theme { on_accent: Color32::from_gray(16), chest: Color32::from_gray(94), ..theme_of("Sumi", "Pure black", true, Motif::Ink, [
+    Theme { on_accent: Color32::from_gray(16), chest: Color32::from_gray(94), ..theme_of("Sumi", key("Pure black"), true, Motif::Ink, [
         0x000000, 0x101010, 0x1C1C1C, 0x292929, 0x363636, 0xF2F2F2, 0xABABAB, 0x8C8C8C,
         0xE6E6E6, 0xD8D8D8, 0x333333, 0xEDEDED, 0x1C1C1C,
     ]) },
-    theme_of("Ai", "Indigo dark", true, Motif::Stitch, [
+    theme_of("Ai", key("Indigo dark"), true, Motif::Stitch, [
         0x0E1220, 0x151A2B, 0x1F263B, 0x2A324B, 0x343E5A, 0xECF0FA, 0xA5B0CB, 0x8390AF,
         0x3D5BD0, 0x8FAAFF, 0x22305F, 0xE3E8F6, 0x131C44,
     ]),
-    theme_of("Matcha", "Green dark", true, Motif::Bamboo, [
+    theme_of("Matcha", key("Green dark"), true, Motif::Bamboo, [
         0x101410, 0x171D17, 0x212921, 0x2C362C, 0x374337, 0xEDF3E8, 0xA9B6A3, 0x88967F,
         0x47752F, 0xA3D483, 0x26401C, 0xEEEFD6, 0x1B2E12,
     ]),
-    theme_of("Sakura", "Pink light", false, Motif::Blossom, [
+    theme_of("Sakura", key("Pink light"), false, Motif::Blossom, [
         0xFBF1F3, 0xFFFAFB, 0xF5E3E7, 0xECD3D9, 0xDCBDC5, 0x33202A, 0x684F5B, 0x79606C,
         0xB83A66, 0xA52E58, 0xF6CBD8, 0xFFE9EE, 0x4A1428,
     ]),
@@ -136,29 +137,44 @@ pub fn install(ctx: &egui::Context, theme: usize) {
     apply(ctx, theme);
 }
 
-/// Uses the fonts that come with Windows, so nothing is bundled or downloaded.
-fn fonts(ctx: &egui::Context) {
+/// Uses the fonts that come with Windows, so nothing is bundled or downloaded. Again when the language changes: the
+/// same Chinese character is drawn differently in Chinese, Japanese and Korean, so the font of Shoko's own comes first.
+pub fn fonts(ctx: &egui::Context) {
     let windows = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
     let mut fonts = FontDefinitions::empty();
-    let mut load = |name: &str, files: &[&str]| {
-        let found = files.iter().find_map(|f| std::fs::read(windows.join("Fonts").join(f)).ok());
-        if let Some(bytes) = found {
-            fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+    let mut load = |name: &str, files: &[(&str, u32)]| {
+        let read = |f: &(&str, u32)| Some((std::fs::read(windows.join("Fonts").join(f.0)).ok()?, f.1));
+        if let Some((bytes, index)) = files.iter().find_map(read) {
+            let data = FontData { index, ..FontData::from_owned(bytes) };
+            fonts.font_data.insert(name.into(), Arc::new(data));
             return Some(name.to_owned());
         }
         None
     };
-    let sans = load("sans", &["segoeui.ttf", "arial.ttf"]);
-    let semi = load("semi", &["seguisb.ttf", "segoeuib.ttf", "arialbd.ttf"]);
+    let sans = load("sans", &[("segoeui.ttf", 0), ("arial.ttf", 0)]);
+    let semi = load("semi", &[("seguisb.ttf", 0), ("segoeuib.ttf", 0), ("arialbd.ttf", 0)]);
+    // Shoko's own language, and its bold cut for titles and buttons.
+    let (own, own_bold) = match lang() {
+        Lang::Zh => (load("own", &[("msyh.ttc", 1), ("simsun.ttc", 0)]), load("own bold", &[("msyhbd.ttc", 1)])),
+        Lang::Ja => (load("own", &[("YuGothM.ttc", 1), ("msgothic.ttc", 0)]), load("own bold", &[("YuGothB.ttc", 2)])),
+        Lang::Ko => (load("own", &[("malgun.ttf", 0)]), load("own bold", &[("malgunbd.ttf", 0)])),
+        _ => (None, None),
+    };
     // Japanese first (it is also the closest match for shared characters), then Korean, then symbols.
-    let rest = [
-        load("japanese", &["YuGothM.ttc", "YuGothR.ttc", "msgothic.ttc", "msyh.ttc"]),
-        load("korean", &["malgun.ttf"]),
-        load("symbols", &["seguisym.ttf"]),
+    let mut rest = vec![
+        load("japanese", &[("YuGothM.ttc", 0), ("YuGothR.ttc", 0), ("msgothic.ttc", 0), ("msyh.ttc", 0)]),
+        load("korean", &[("malgun.ttf", 0)]),
+        load("symbols", &[("seguisym.ttf", 0)]),
     ];
-    let family =
-        |first: &Option<String>| -> Vec<String> { first.iter().chain(rest.iter().flatten()).cloned().collect() };
-    let (body, strong) = (family(&sans), family(&semi.clone().or(sans.clone())));
+    // What names needed before the language changed.
+    let had = HAVE.load(Relaxed);
+    for (_, (name, files)) in MORE.iter().enumerate().filter(|(i, _)| had >> i & 1 == 1) {
+        rest.push(load(name, &files.map(|f| (f, 0))));
+    }
+    let family = |first: [&Option<String>; 3]| -> Vec<String> {
+        first.into_iter().chain(rest.iter()).flatten().cloned().collect()
+    };
+    let (body, strong) = (family([&sans, &own, &None]), family([&semi.clone().or(sans.clone()), &own_bold, &own]));
     if body.is_empty() {
         return;
     }
@@ -168,9 +184,16 @@ fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Fonts for rarer letters, each read when a name first needs it.
+const MORE: [(&str, [&str; 2]); 3] = [
+    ("indian", ["Nirmala.ttc", "Nirmala.ttf"]),
+    ("thai", ["LeelawUI.ttf", "leelawad.ttf"]),
+    ("chinese", ["msyh.ttc", "simsun.ttc"]),
+];
+static HAVE: AtomicUsize = AtomicUsize::new(0);
+
 /// Loads Windows' font for letters the usual ones lack, the first time such a name shows up.
 pub fn letters<'a>(ctx: &egui::Context, text: impl Iterator<Item = &'a str>) {
-    static HAVE: AtomicUsize = AtomicUsize::new(0);
     // Everything below comes with Segoe UI.
     let odd: std::collections::HashSet<char> = text.flat_map(str::chars).filter(|&c| c >= '\u{900}').collect();
     let mut need = 0;
@@ -184,12 +207,7 @@ pub fn letters<'a>(ctx: &egui::Context, text: impl Iterator<Item = &'a str>) {
     }
     let new = need & !HAVE.fetch_or(need, Relaxed);
     let dir = std::env::var_os("WINDIR").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from).join("Fonts");
-    let files = [
-        ("indian", ["Nirmala.ttc", "Nirmala.ttf"]),
-        ("thai", ["LeelawUI.ttf", "leelawad.ttf"]),
-        ("chinese", ["msyh.ttc", "simsun.ttc"]),
-    ];
-    for (_, (name, files)) in files.into_iter().enumerate().filter(|(i, _)| new >> i & 1 == 1) {
+    for (_, (name, files)) in MORE.into_iter().enumerate().filter(|(i, _)| new >> i & 1 == 1) {
         let Some(bytes) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) else { continue };
         let priority = egui::epaint::text::FontPriority::Lowest;
         let family = |family| egui::epaint::text::InsertFontFamily { family, priority };
@@ -252,6 +270,46 @@ pub fn line(p: &Painter, at: Pos2, text: &str, font: FontId, color: Color32, wid
     let size = galley.size();
     p.galley(pos2(at.x, at.y - size.y / 2.0), galley, color);
     size.x
+}
+
+/// Laid out in one line and drawn a little smaller, down to three quarters, if it would be wider than `width`. For
+/// Shoko's own words: some languages need more room than there is.
+fn fitted(p: &Painter, text: &str, font: &FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let galley = p.layout_no_wrap(text.to_owned(), font.clone(), color);
+    let k = width / galley.size().x.max(1.0);
+    if k >= 1.0 || lang() == Lang::En {
+        return galley;
+    }
+    let size = (font.size * k * 4.0).floor() / 4.0;
+    p.layout_no_wrap(text.to_owned(), FontId::new(size.max(font.size * 0.75), font.family.clone()), color)
+}
+
+/// Like `line`, for Shoko's own words, which get smaller before anything is cut off. Returns the width.
+pub fn say(p: &Painter, at: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let galley = fitted(p, text, &font, color, width);
+    if galley.size().x > width {
+        return line(p, at, text, FontId::new(font.size * 0.75, font.family), color, width);
+    }
+    let size = galley.size();
+    p.galley(pos2(at.x, at.y - size.y / 2.0), galley, color);
+    size.x
+}
+
+/// How wide a button with these words is: `least`, as in English, or more where the words need it.
+pub fn room(ui: &Ui, label: &str, least: f32) -> f32 {
+    if lang() == Lang::En {
+        return least;
+    }
+    least.max((ui.painter().layout_no_wrap(label.to_owned(), bold(14.0), theme().ink).size().x + 28.0).ceil())
+}
+
+/// How far to the right of their names the fields of a page begin.
+pub fn column(ui: &Ui, names: &[&str], least: f32) -> f32 {
+    if lang() == Lang::En {
+        return least;
+    }
+    let wide = |n: &&str| ui.painter().layout_no_wrap((*n).to_owned(), font(14.0), theme().ink).size().x + 16.0;
+    names.iter().map(wide).fold(least, f32::max).min(least + 60.0).ceil()
 }
 
 /// Centred text that wraps. Returns its height.
@@ -443,7 +501,7 @@ pub fn button_at(ui: &mut Ui, rect: Rect, label: &str, kind: Kind, enabled: bool
             StrokeKind::Inside,
         );
     }
-    let galley = p.layout_no_wrap(label.to_owned(), bold(14.0), alpha(ink, a));
+    let galley = fitted(p, label, &bold(14.0), alpha(ink, a), shape.width() - 10.0);
     p.galley(shape.center() - galley.size() / 2.0, galley, ink);
     focus_ring(ui, &r, shape, 9.0);
     if enabled && r.hovered() {
@@ -466,7 +524,7 @@ pub fn toggle_at(ui: &mut Ui, row: Rect, label: &str, on: &mut bool, appear: f32
     let k = ui.ctx().animate_bool_with_time(r.id, *on, 0.14);
     let hover = ui.ctx().animate_bool_with_time(r.id.with("hover"), r.hovered(), 0.1);
     let p = ui.painter();
-    line(
+    say(
         p,
         pos2(row.left(), row.center().y),
         label,
@@ -487,12 +545,35 @@ pub fn toggle_at(ui: &mut Ui, row: Rect, label: &str, on: &mut bool, appear: f32
     }
 }
 
+/// All as wide as each other, or where one doesn't fit then, each as wide as its words need.
+fn cells(ui: &Ui, labels: &[&str], width: f32) -> Vec<f32> {
+    let even = width / labels.len() as f32;
+    let needs: Vec<f32> = labels.iter().map(|l| choice_needs(ui, l)).collect();
+    if lang() == Lang::En || needs.iter().all(|n| *n <= even) {
+        return vec![even; labels.len()];
+    }
+    let all: f32 = needs.iter().sum();
+    let spare = (width - all) / labels.len() as f32;
+    needs.iter().map(|n| if spare >= 0.0 { n + spare } else { n * width / all }).collect()
+}
+
+fn choice_needs(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_owned(), font(13.5), theme().ink).size().x + 20.0
+}
+
+/// How wide a choice has to be for all of its words: `least`, as in English, or more.
+pub fn choice_room(ui: &Ui, labels: &[&str], least: f32) -> f32 {
+    if lang() == Lang::En { least } else { labels.iter().map(|l| choice_needs(ui, l)).sum::<f32>().max(least).ceil() }
+}
+
 /// Side-by-side choices filling `rect`.
 pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
     ui.painter().rect_filled(rect, 9.0, theme().bg);
-    let width = rect.width() / labels.len() as f32;
-    for (i, label) in labels.iter().enumerate() {
-        let cell = Rect::from_min_size(rect.min + vec2(width * i as f32, 0.0), vec2(width, rect.height())).shrink(3.0);
+    let widths = cells(ui, labels, rect.width());
+    let mut x = 0.0;
+    for (i, (label, width)) in labels.iter().zip(widths).enumerate() {
+        let cell = Rect::from_min_size(rect.min + vec2(x, 0.0), vec2(width, rect.height())).shrink(3.0);
+        x += width;
         let r = ui.interact(cell, ui.scope_id().with(("choice", labels, i)), Sense::click());
         if r.clicked() {
             *chosen = i;
@@ -505,7 +586,7 @@ pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
             7.0,
             if r.hovered() { mix(theme().raised, theme().accent_soft, k) } else { alpha(theme().accent_soft, k) },
         );
-        let galley = p.layout_no_wrap((*label).to_owned(), font(13.5), mix(theme().muted, theme().ink, k));
+        let galley = fitted(p, label, &font(13.5), mix(theme().muted, theme().ink, k), cell.width() - 6.0);
         p.galley(cell.center() - galley.size() / 2.0, galley, theme().ink);
         focus_ring(ui, &r, cell, 7.0);
     }
@@ -523,8 +604,8 @@ pub fn progress(p: &Painter, rect: Rect, done: f32, a: f32) {
 /// A quiet button with a gear on it.
 pub fn gear_at(ui: &mut Ui, center: Pos2) -> bool {
     let rect = Rect::from_center_size(center, vec2(36.0, 36.0));
-    let r = ui.interact(rect, ui.scope_id().with("settings"), Sense::click()).on_hover_text("Settings");
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Settings"));
+    let r = ui.interact(rect, ui.scope_id().with("settings"), Sense::click()).on_hover_text(tr("Settings"));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Settings")));
     let k = ui.ctx().animate_bool_with_time(r.id, r.hovered() || r.has_focus(), 0.15);
     let (p, color) = (ui.painter(), mix(theme().muted, theme().ink, k));
     p.rect_filled(rect, 9.0, alpha(theme().raised, k));

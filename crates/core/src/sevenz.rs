@@ -12,6 +12,7 @@ use crate::secret::Password;
 use crate::{Error, Limits, Result, pipeline};
 use lzma_rust2::Lzma2Reader;
 use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as LibError, Password as LibPassword};
+use shoko_words::{self as words, tr};
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ const DATA_START: u64 = 32;
 const SMALL: u64 = 256 << 10;
 /// LZMA2 blocks with less to unpack than this are not worth splitting.
 const SPLIT_FROM: u64 = 64 * MB;
-const LOST: &str = "lost, the data before it is damaged";
+const LOST: &str = words::key("lost, the data before it is damaged");
 /// The largest dictionary we open. 7-Zip itself rarely goes past 1 GB.
 const MAX_DICTIONARY: u64 = 2048 * MB;
 
@@ -146,9 +147,9 @@ impl SevenZ {
             let refuse = |why: &str| Err(Error::Unsupported(why.into()));
             let result = match &path {
                 None => Ok(()),
-                Some(_) if f.is_anti_item => refuse("only marks a deleted file"),
+                Some(_) if f.is_anti_item => refuse(tr("only marks a deleted file")),
                 Some(p) if f.is_directory => out.make_dir(p),
-                Some(_) if is_link(f) => refuse("links inside archives are not created"),
+                Some(_) if is_link(f) => refuse(tr("links inside archives are not created")),
                 Some(_) => Ok(()),
             };
             if result.is_err() || f.is_directory {
@@ -241,7 +242,7 @@ impl SevenZ {
                 continue;
             }
             let index = self.archive.stream_map.file_block_index[i];
-            let index = index.ok_or_else(|| Error::corrupt("a file has no data"))?;
+            let index = index.ok_or_else(|| Error::corrupt(tr("a file has no data")))?;
             if current != Some(index) {
                 (current, at) = (Some(index), 0);
                 before.clear();
@@ -272,7 +273,7 @@ impl SevenZ {
         std::thread::scope(|scope| {
             let side = scope.spawn(|| self.unpack_whole(&whole, job));
             let main = self.unpack_split(&split, job);
-            side.join().unwrap_or_else(|_| Err(Error::corrupt("the decoder failed"))).and(main)
+            side.join().unwrap_or_else(|_| Err(Error::corrupt(tr("the decoder failed")))).and(main)
         })
     }
 
@@ -313,13 +314,13 @@ impl SevenZ {
                     Ok(done < block.files.len() || self.is_last(file, block.index))
                 });
                 if mismatch {
-                    block.files[done..].iter().for_each(|&i| job.fail(i, LOST));
+                    block.files[done..].iter().for_each(|&i| job.fail(i, tr(LOST)));
                     return Ok(());
                 }
                 let error = match (stopped, result) {
                     (Some(e), _) => e,
                     (None, Err(e)) => library_error(e),
-                    (None, Ok(_)) if done < block.files.len() => Error::corrupt("data is missing"),
+                    (None, Ok(_)) if done < block.files.len() => Error::corrupt(tr("data is missing")),
                     (None, Ok(_)) => return Ok(()),
                 };
                 job.broken(block, done, error)
@@ -479,10 +480,10 @@ impl Job<'_> {
         let mut crc = crc32fast::Hasher::new();
         let matches = |crc: crc32fast::Hasher| !f.has_crc || u64::from(crc.finalize()) == f.crc;
         let mismatch = || {
-            self.out.problem(&f.name, Error::Corrupt("checksum does not match".into()));
+            self.out.problem(&f.name, Error::Corrupt(tr("checksum does not match").into()));
             Ok(false)
         };
-        let ended = || Error::corrupt("the data ends too early");
+        let ended = || Error::corrupt(tr("the data ends too early"));
         let path = self.paths[index].as_ref();
         if path.is_some() && f.size <= SMALL {
             let mut data = vec![0; f.size as usize];
@@ -537,7 +538,7 @@ impl Job<'_> {
         let first = done.min(block.files.len() - 1);
         let rest = match &error {
             Error::Unsupported(_) => error.to_string(),
-            _ => LOST.into(),
+            _ => tr(LOST).into(),
         };
         self.out.problem(&self.files[block.files[first]].name, error);
         block.files[first + 1..].iter().for_each(|&i| self.fail(i, &rest));
@@ -679,14 +680,16 @@ fn modified(f: &ArchiveEntry) -> Option<SystemTime> {
 pub(crate) fn library_error(e: LibError) -> Error {
     match e {
         LibError::PasswordRequired => Error::Password { wrong: false },
-        LibError::UnsupportedCompressionMethod(m) => Error::Unsupported(format!("7z compression method {m}")),
+        LibError::UnsupportedCompressionMethod(m) => {
+            Error::Unsupported(words::fill("7z compression method {method}", &[("method", &m)]))
+        }
         LibError::MaxMemLimited { actaul_kb, .. } => {
-            Error::Limit(format!("needs {} MB of memory to open", actaul_kb / 1024))
+            Error::Limit(words::count("needs {n} MB of memory to open", (actaul_kb / 1024) as u64, &[]))
         }
         LibError::Unsupported(m) => Error::Unsupported(m.into()),
-        LibError::ExternalUnsupported => Error::Unsupported("this kind of 7z file list".into()),
-        LibError::ChecksumVerificationFailed => Error::Corrupt("checksum does not match".into()),
-        LibError::NextHeaderCrcMismatch => Error::Corrupt("the file list is damaged".into()),
+        LibError::ExternalUnsupported => Error::Unsupported(tr("this kind of 7z file list").into()),
+        LibError::ChecksumVerificationFailed => Error::Corrupt(tr("checksum does not match").into()),
+        LibError::NextHeaderCrcMismatch => Error::Corrupt(tr("the file list is damaged").into()),
         LibError::Io(e, _) | LibError::MaybeBadPassword(e) => Error::corrupt(e),
         e => Error::corrupt(e),
     }

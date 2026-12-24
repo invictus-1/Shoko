@@ -13,9 +13,15 @@ name = "shoko-menu-host"
 path = "src/main.rs"
 test = false
 
+[dependencies]
+shoko-words = { path = "../words" }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.101.0"
+
+[dev-dependencies]
+shoko-words = { path = "../words", features = ["test"] }
 
 # Explorer talks to this DLL through raw pointers, so all of it is an exception; see SECURITY.md.
 [lints.rust]

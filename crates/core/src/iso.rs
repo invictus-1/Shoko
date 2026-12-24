@@ -9,6 +9,7 @@ use crate::names::{self, NameEncoding};
 use crate::output::Output;
 use crate::parts::Parts;
 use crate::{Control, Error, Limits, Result, stream, udf};
+use shoko_words::tr;
 use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::Path;
@@ -104,7 +105,7 @@ impl Iso {
             for e in &self.entries {
                 let Some(path) = out.accept(&e.info.name, e.info.is_dir) else { continue };
                 let result = if e.link {
-                    Err(Error::Unsupported("links inside archives are not created".into()))
+                    Err(Error::Unsupported(tr("links inside archives are not created").into()))
                 } else if e.info.is_dir {
                     out.make_dir(&path)
                 } else {
@@ -153,7 +154,7 @@ struct Folder {
 }
 
 fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits, control: &Control) -> Result<Vec<Entry>> {
-    let damaged = || Error::corrupt("the disc image has no readable file list");
+    let damaged = || Error::corrupt(tr("the disc image has no readable file list"));
     let (mut root, mut names) = (None, Names::Plain);
     for n in 16..80 {
         let Some(d) = read(image, n * SECTOR, SECTOR) else { break };
@@ -180,7 +181,7 @@ fn read_all(image: &Parts, encoding: NameEncoding, limits: &Limits, control: &Co
     let mut used = 0u64;
     while let Some(folder) = folders.pop() {
         if folder.len > MAX_FOLDER || folder.depth > MAX_DEPTH {
-            return Err(Error::corrupt("a folder is too big or too deep"));
+            return Err(Error::corrupt(tr("a folder is too big or too deep")));
         }
         used += folder.len;
         limits.check_list(used)?;

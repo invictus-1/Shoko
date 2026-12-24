@@ -140,7 +140,9 @@ fn gather_in(dir: &Path, files: Vec<PathBuf>, took: Duration, missing: &mut Vec<
         let text = match patiently(stale, &|| fs::read_to_string(&path)) {
             Ok(text) => text,
             Err(e) => {
-                missing.extend((!stale && !gone(&e)).then(|| "a file whose name could not be read".to_owned()));
+                missing.extend(
+                    (!stale && !gone(&e)).then(|| shoko_words::tr("a file whose name could not be read").to_owned()),
+                );
                 continue;
             }
         };

@@ -3,6 +3,7 @@
 
 use crate::parts;
 use crate::{Error, Result};
+use shoko_words::fill;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -170,8 +171,9 @@ impl Format {
     /// The extension picks the reader and the signature must agree. Contents alone never
     /// choose a reader, so a file cannot smuggle itself into an unexpected parser.
     pub fn detect(path: &Path) -> Result<Format> {
-        let (format, _) = Format::from_name(path)
-            .ok_or_else(|| Error::Unsupported(format!("{} is not a known archive type", path.display())))?;
+        let (format, _) = Format::from_name(path).ok_or_else(|| {
+            Error::Unsupported(fill("{file} is not a known archive type", &[("file", &path.display())]))
+        })?;
         let mut file = File::open(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Error::missing(path),
             _ => Error::io(path, e),
@@ -207,7 +209,10 @@ impl Format {
         if ok {
             Ok(format)
         } else {
-            Err(Error::Unsupported(format!("the contents of {} do not match its extension", path.display())))
+            Err(Error::Unsupported(fill(
+                "the contents of {file} do not match its extension",
+                &[("file", &path.display())],
+            )))
         }
     }
 

@@ -6,6 +6,7 @@
 use crate::iso::{Data, Entry, Extent, MAX_DEPTH, MAX_FOLDER, SECTOR, moment, read, utf16};
 use crate::parts::Parts;
 use crate::{Control, Error, Limits, Result};
+use shoko_words::tr;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::Read;
@@ -78,7 +79,7 @@ impl Place {
 /// `None` if there is no UDF file system here, or not one we can read.
 pub(crate) fn read_all(image: &Parts, limits: &Limits, control: &Control) -> Result<Option<Vec<Entry>>> {
     let Some((disc, root)) = open(image) else { return Ok(None) };
-    let damaged = || Error::corrupt("the disc's file list is damaged");
+    let damaged = || Error::corrupt(tr("the disc's file list is damaged"));
     let mut seen = HashSet::from([root]);
     let Some(root) = disc.file(root).filter(|f| f.kind == FOLDER) else { return Ok(None) };
     let mut entries = Vec::new();
@@ -86,7 +87,7 @@ pub(crate) fn read_all(image: &Parts, limits: &Limits, control: &Control) -> Res
     let mut folders = vec![(String::new(), root, 0)];
     while let Some((path, folder, depth)) = folders.pop() {
         if depth > MAX_DEPTH || folder.size > MAX_FOLDER {
-            return Err(Error::corrupt("a folder is too big or too deep"));
+            return Err(Error::corrupt(tr("a folder is too big or too deep")));
         }
         used += folder.size;
         limits.check_list(used)?;
@@ -118,7 +119,7 @@ pub(crate) fn read_all(image: &Parts, limits: &Limits, control: &Control) -> Res
                 None => return Err(damaged()),
             };
             let mut file = disc.file(place).ok_or_else(|| match disc.more.get() > MAX_MORE {
-                true => Error::Limit("the file list goes on forever".into()),
+                true => Error::Limit(tr("the file list goes on forever").into()),
                 false => damaged(),
             })?;
             let (is_dir, path) = (file.kind == FOLDER, format!("{path}{name}"));

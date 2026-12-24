@@ -5,6 +5,7 @@
 
 use shoko_core::*;
 use shoko_problems::{Detail, Problem, note};
+use shoko_words::{count, decimal, fill, key, sentences, tr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -145,7 +146,38 @@ impl Task {
     }
 }
 
-const FAILED: &str = "That didn't work";
+/// What was done with archives, and which words count it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Verb {
+    #[default]
+    None,
+    Unpacked,
+    Converted,
+    Opened,
+    Checked,
+}
+
+impl Verb {
+    fn files(self, n: u64) -> String {
+        match self {
+            Verb::None => count("{n} files", n, &[]),
+            Verb::Unpacked => count("Unpacked {n} files", n, &[]),
+            Verb::Converted => count("Converted {n} files", n, &[]),
+            Verb::Opened => count("Opened {n} files", n, &[]),
+            Verb::Checked => count("Checked {n} files", n, &[]),
+        }
+    }
+
+    fn archives(self, n: u64) -> String {
+        match self {
+            Verb::None => count("{n} archives", n, &[]),
+            Verb::Unpacked => count("Unpacked {n} archives", n, &[]),
+            Verb::Converted => count("Converted {n} archives", n, &[]),
+            Verb::Opened => count("Opened {n} archives", n, &[]),
+            Verb::Checked => count("Checked {n} archives", n, &[]),
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Outcome {
@@ -156,6 +188,8 @@ pub struct Outcome {
     pub notes: Vec<String>,
     pub result: Option<PathBuf>,
     pub cancelled: bool,
+    /// The only archive failed, and nothing more is known than why.
+    failed: bool,
     /// Cancelled after some of the archives.
     stopped: bool,
     /// Archives that need a password, or a different one, and how to say so.
@@ -165,7 +199,7 @@ pub struct Outcome {
     pub swollen: bool,
     /// Windows' marker for files from the internet got lost.
     pub unmarked: bool,
-    verb: &'static str,
+    verb: Verb,
     /// More than one means they get counted instead of the files.
     archives: u64,
     worked: u64,
@@ -178,30 +212,33 @@ pub struct Outcome {
 impl Outcome {
     fn sum_up(&mut self) {
         self.title = match self.verb {
-            _ if self.stopped && self.worked == 0 => "Cancelled".into(),
-            _ if self.stopped => format!("Cancelled after {}", count(self.worked, "archive")),
-            "Checked" if self.problems.is_empty() => "No problems found".into(),
-            verb if self.archives > 1 => format!("{verb} {}", count(self.worked, "archive")),
-            verb => format!("{verb} {}", count(self.files, "file")),
+            _ if self.stopped && self.worked == 0 => tr("Cancelled").into(),
+            _ if self.stopped => count("Cancelled after {n} archives", self.worked, &[]),
+            Verb::Checked if self.problems.is_empty() => tr("No problems found").into(),
+            verb if self.archives > 1 => verb.archives(self.worked),
+            verb => verb.files(self.files),
         };
-        self.detail = format!("{} in {}", size(self.bytes), duration(self.seconds));
-        if self.archives > 1 && self.verb != "Checked" {
-            self.detail = format!("{}  ·  {}", count(self.files, "file"), self.detail);
+        let time = duration(self.seconds);
+        self.detail = fill("{size} in {time}", &[("size", &size(self.bytes)), ("time", &time)]);
+        if self.archives > 1 && self.verb != Verb::Checked {
+            self.detail = format!("{}  ·  {}", Verb::None.files(self.files), self.detail);
         }
-        match self.binned {
-            0 => {}
-            1 => self.detail += "  ·  archive in the Recycle Bin",
-            _ => self.detail += "  ·  archives in the Recycle Bin",
+        let bin = match self.binned {
+            0 => "",
+            1 => tr("archive in the Recycle Bin"),
+            _ => tr("archives in the Recycle Bin"),
+        };
+        if !bin.is_empty() {
+            self.detail = format!("{}  ·  {bin}", self.detail);
         }
-        if self.verb == "Checked" && self.problems.is_empty() {
-            let healthy = if self.files == 1 { "is healthy" } else { "are healthy" };
-            self.detail = format!("{} {healthy}  ·  {}", count(self.files, "file"), self.detail);
+        if self.verb == Verb::Checked && self.problems.is_empty() {
+            self.detail = format!("{}  ·  {}", count("{n} files are healthy", self.files, &[]), self.detail);
         }
     }
 
     fn binned(&mut self, n: usize) -> Outcome {
         self.binned = n as u64;
-        if !self.verb.is_empty() {
+        if self.verb != Verb::None {
             self.sum_up();
         }
         std::mem::take(self)
@@ -221,7 +258,7 @@ impl Outcome {
             earlier.stopped = true;
             return earlier.give_up();
         }
-        if let ([(path, _)], [problem], FAILED) = (&earlier.locked[..], &mut self.problems[..], self.title.as_str()) {
+        if let ([(path, _)], [problem], true) = (&earlier.locked[..], &mut self.problems[..], self.failed) {
             *problem = named(path, problem);
         }
         earlier.problems.append(&mut self.problems);
@@ -345,8 +382,8 @@ impl Job {
             shoko_core::set_free_memory(shoko_shell::free_memory());
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(t, &b, &c)));
             let outcome = run.unwrap_or_else(|_| Outcome {
-                title: "Something went wrong".into(),
-                problems: vec!["Shoko hit an internal error.".into()],
+                title: tr("Something went wrong").into(),
+                problems: vec![tr("Shoko hit an internal error.").into()],
                 ..Default::default()
             });
             *d.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
@@ -384,26 +421,26 @@ impl Job {
     }
 
     pub fn title(&self) -> String {
-        let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let several = |a: &[PathBuf]| a.len() as u64;
         match &self.task {
             Task::ExtractHere { archives, .. } if archives.len() > 1 => {
-                format!("Unpacking {} archives", archives.len())
+                count("Unpacking {n} archives", several(archives), &[])
             }
-            Task::ExtractHere { archives, .. } => format!("Unpacking {}", name(&archives[0])),
-            Task::Extract { archive, .. } => format!("Unpacking {}", name(archive)),
-            Task::Peek { file, .. } => format!("Opening {}", name(file)),
-            Task::Create { output, .. } => format!("Creating {}", name(output)),
-            Task::Test { archives, .. } if archives.len() > 1 => format!("Checking {} archives", archives.len()),
-            Task::Test { archives, .. } => format!("Checking {}", name(&archives[0])),
-            Task::Take { archive, .. } => format!("Unpacking from {}", name(archive)),
+            Task::ExtractHere { archives, .. } => fill("Unpacking {name}", &[("name", &named_only(&archives[0]))]),
+            Task::Extract { archive, .. } => fill("Unpacking {name}", &[("name", &named_only(archive))]),
+            Task::Peek { file, .. } => fill("Opening {name}", &[("name", &named_only(file))]),
+            Task::Create { output, .. } => fill("Creating {name}", &[("name", &named_only(output))]),
+            Task::Test { archives, .. } if archives.len() > 1 => count("Checking {n} archives", several(archives), &[]),
+            Task::Test { archives, .. } => fill("Checking {name}", &[("name", &named_only(&archives[0]))]),
+            Task::Take { archive, .. } => fill("Unpacking from {name}", &[("name", &named_only(archive))]),
             Task::Convert { archives, .. } if archives.len() > 1 => {
-                format!("Converting {} archives to 7z", archives.len())
+                count("Converting {n} archives to 7z", several(archives), &[])
             }
-            Task::Convert { archives, .. } => format!("Converting {} to 7z", name(&archives[0])),
-            Task::Edit { archive, .. } => format!("Changing {}", name(archive)),
+            Task::Convert { archives, .. } => fill("Converting {name} to 7z", &[("name", &named_only(&archives[0]))]),
+            Task::Edit { archive, .. } => fill("Changing {name}", &[("name", &named_only(archive))]),
             Task::Bin { files, .. } => match &files[..] {
-                [one] => format!("Deleting {}", name(one)),
-                all => format!("Deleting {} items", all.len()),
+                [one] => fill("Deleting {name}", &[("name", &named_only(one))]),
+                all => count("Deleting {n} items", several(all), &[]),
             },
         }
     }
@@ -424,7 +461,7 @@ impl Job {
         let (done, total) = (self.control.bytes_done.load(Relaxed), self.control.bytes_total.load(Relaxed));
         if self.control.is_paused() {
             self.sample = (Instant::now(), done);
-            return "Paused".into();
+            return tr("Paused").into();
         }
         let elapsed = self.sample.0.elapsed().as_secs_f64();
         // The next archive starts from zero again.
@@ -436,14 +473,16 @@ impl Job {
         }
         let mut text = size(done);
         if self.batch.is_list() {
-            text = format!("{} of {}", self.batch.now.load(Relaxed) + 1, self.batch.names.len());
+            let (now, all) = (self.batch.now.load(Relaxed) + 1, self.batch.names.len());
+            text = fill("{done} of {total}", &[("done", &now), ("total", &all)]);
         } else if total > 0 {
-            text = format!("{text} of {}", size(total));
+            text = fill("{done} of {total}", &[("done", &text), ("total", &size(total))]);
         }
         if self.speed > 1.0 {
-            text += &format!("  ·  {}/s", size(self.speed as u64));
+            text += &format!("  ·  {}", fill("{size}/s", &[("size", &size(self.speed as u64))]));
             if total > done && !self.batch.is_list() && self.started.elapsed().as_secs() >= 1 {
-                text += &format!("  ·  {} left", duration((total - done) as f64 / self.speed));
+                let left = duration((total - done) as f64 / self.speed);
+                text += &format!("  ·  {}", fill("{time} left", &[("time", &left)]));
             }
         }
         text
@@ -460,7 +499,7 @@ fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> 
     let binned = shoko_shell::recycle(&Format::all_parts(&Format::first_part(archive)));
     if !binned {
         note(Problem::Bin, Detail::None);
-        report.notes.push(named(archive, "it stays where it is, the Recycle Bin did not take it"));
+        report.notes.push(named(archive, tr("it stays where it is, the Recycle Bin did not take it")));
     }
     binned
 }
@@ -469,9 +508,9 @@ fn finish_off(archive: &Path, options: &ExtractOptions, report: &mut Report) -> 
 pub fn name_on_disk(folder: &Path, old: Option<&str>, name: &str) -> std::result::Result<(), String> {
     let to = folder.join(name);
     let explain = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => "Windows does not allow that here, or the file is open".to_owned(),
-        std::io::ErrorKind::AlreadyExists => format!("{name} is there already"),
-        std::io::ErrorKind::NotFound => "It is not there any more. F5 reads the folder again".to_owned(),
+        std::io::ErrorKind::PermissionDenied => tr("Windows does not allow that here, or the file is open").to_owned(),
+        std::io::ErrorKind::AlreadyExists => fill("{name} is there already", &[("name", &name)]),
+        std::io::ErrorKind::NotFound => tr("It is not there any more. F5 reads the folder again").to_owned(),
         _ => e.to_string(),
     };
     let explain = |e: std::io::Error| {
@@ -483,7 +522,7 @@ pub fn name_on_disk(folder: &Path, old: Option<&str>, name: &str) -> std::result
     let Some(old) = old else { return std::fs::create_dir(&to).map_err(explain) };
     // Only upper and lower case may differ, which is the same file. Windows would replace any other.
     if old.to_lowercase() != name.to_lowercase() && to.symlink_metadata().is_ok() {
-        return Err(format!("{name} is there already"));
+        return Err(fill("{name} is there already", &[("name", &name)]));
     }
     if old == name { Ok(()) } else { std::fs::rename(folder.join(old), to).map_err(explain) }
 }
@@ -493,20 +532,24 @@ fn throw_away(files: &[PathBuf]) -> Outcome {
     let there = |f: &&PathBuf| f.symlink_metadata().is_ok();
     let before: Vec<PathBuf> = files.iter().filter(there).cloned().collect();
     if before.is_empty() {
-        return Outcome { title: "Already gone".into(), ..Default::default() };
+        return Outcome { title: tr("Already gone").into(), ..Default::default() };
     }
     shoko_shell::recycle(&before);
     let left: Vec<&PathBuf> = before.iter().filter(there).collect();
     if left.is_empty() {
         let title = match &before[..] {
-            [one] => format!("{} is in the Recycle Bin", named_only(one)),
-            all => format!("{} are in the Recycle Bin", count(all.len() as u64, "item")),
+            [one] => fill("{name} is in the Recycle Bin", &[("name", &named_only(one))]),
+            all => count("{n} items are in the Recycle Bin", all.len() as u64, &[]),
         };
         return Outcome { title, ..Default::default() };
     }
     note(Problem::Bin, Detail::None);
-    let why = "still there. It may be open in another program, or the Recycle Bin can't take it";
-    Outcome { title: FAILED.into(), problems: left.into_iter().map(|f| named(f, why)).collect(), ..Default::default() }
+    let why = tr("still there. It may be open in another program, or the Recycle Bin can't take it");
+    Outcome {
+        title: tr("That didn't work").into(),
+        problems: left.into_iter().map(|f| named(f, why)).collect(),
+        ..Default::default()
+    }
 }
 
 fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
@@ -519,7 +562,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                 options.destination = Destination::Smart;
             }
             let binned = AtomicUsize::new(0);
-            let mut outcome = many(&archives, "Unpacked", started, batch, control, |a| {
+            let mut outcome = many(&archives, Verb::Unpacked, started, batch, control, |a| {
                 let mut report = told(Problem::Unpack, extract(a, parent(a), &options, control))?;
                 binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
                 Ok(report)
@@ -528,7 +571,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
         }
         Task::Extract { archive, into, options, bin } => {
             let binned = AtomicUsize::new(0);
-            let mut outcome = many(&[archive], "Unpacked", started, batch, control, |a| {
+            let mut outcome = many(&[archive], Verb::Unpacked, started, batch, control, |a| {
                 let mut report = told(Problem::Unpack, extract(a, &into, &options, control))?;
                 binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
                 Ok(report)
@@ -536,26 +579,26 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             outcome.binned(binned.into_inner())
         }
         Task::Convert { archives, into, options, create } => {
-            let mut outcome = many(&archives, "Converted", started, batch, control, |a| {
+            let mut outcome = many(&archives, Verb::Converted, started, batch, control, |a| {
                 if Format::is_7z(a) {
-                    return Err(Error::Unsupported("this is a 7z already".into()));
+                    return Err(Error::Unsupported(tr("this is a 7z already").into()));
                 }
                 let to = free_name(into.as_deref().unwrap_or(parent(a)), &Format::stem(a), Pack::SevenZ);
                 let r = convert(a, &to, create_7z, create.clone(), &options, control);
                 let r = r.inspect_err(|e| trouble(Problem::Convert, e))?;
                 let before = Format::all_parts(a).iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
-                let change = format!("{} before, {} as 7z", size(before), size(r.bytes_out));
+                let change = fill("{old} before, {new} as 7z", &[("old", &size(before)), ("new", &size(r.bytes_out))]);
                 let notes = std::iter::once(change).chain(r.notes).collect();
                 let (files, bytes) = (r.files, r.bytes_in);
                 Ok(Report { files, bytes, output: r.output, problems: r.problems, notes, ..Default::default() })
             });
-            if outcome.title == FAILED {
-                outcome.title = "The archive was not converted".into();
+            if outcome.failed {
+                outcome.title = tr("The archive was not converted").into();
             }
             outcome
         }
         Task::Peek { archive, into, file, options, nest } => {
-            let mut outcome = many(&[archive], "Opened", started, batch, control, |a| {
+            let mut outcome = many(&[archive], Verb::Opened, started, batch, control, |a| {
                 let report = told(Problem::Unpack, extract(a, &into, &options, control))?;
                 if report.problems.is_empty() {
                     shoko_shell::copies::finished(&into, &report.created);
@@ -573,7 +616,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             outcome.result = None;
             outcome
         }
-        Task::Take { archive, into, options, .. } => many(&[archive], "Unpacked", started, batch, control, |a| {
+        Task::Take { archive, into, options, .. } => many(&[archive], Verb::Unpacked, started, batch, control, |a| {
             let report = told(Problem::Unpack, extract(a, &into, &options, control))?;
             if report.problems.is_empty() {
                 shoko_shell::copies::finished(&into, &report.created);
@@ -582,10 +625,15 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
         }),
         Task::Edit { archive, change, options, done } => match edit(&archive, &change, &options, control) {
             Ok(r) => {
-                let more = |n: usize| if n > 1 { format!(", and {} more like it", n - 1) } else { String::new() };
                 // A change that went well only shows its title.
-                let title = r.notes.first().map(|one| format!("{done}, but {one}{}.", more(r.notes.len())));
-                let title = title.unwrap_or(done);
+                let title = match &r.notes[..] {
+                    [] => done,
+                    [one] => fill("{done}, but {what}.", &[("done", &done), ("what", one)]),
+                    [one, more @ ..] => {
+                        let with: [(&str, &dyn std::fmt::Display); 2] = [("done", &done), ("what", one)];
+                        count("{done}, but {what}, and {n} more like it.", more.len() as u64, &with)
+                    }
+                };
                 Outcome { title, problems: r.problems, result: Some(archive), ..Default::default() }
             }
             Err(e @ Error::Password { wrong }) => {
@@ -593,11 +641,11 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             }
             Err(e) => {
                 trouble(Problem::Change, &e);
-                failed(e, "The archive was not changed")
+                failed(e, tr("The archive was not changed"))
             }
         },
         Task::Test { archives, options } => {
-            let mut outcome = many(&archives, "Checked", started, batch, control, |a| test(a, &options, control));
+            let mut outcome = many(&archives, Verb::Checked, started, batch, control, |a| test(a, &options, control));
             outcome.result = None;
             outcome
         }
@@ -614,27 +662,32 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             match made.inspect_err(|e| trouble(Problem::Create, e)) {
                 Ok(r) => Outcome {
                     title: match r.parts {
-                        1 => format!("Created {}", named_only(&r.output)),
-                        n => format!("Created {} in {n} parts", named_only(&output)),
+                        1 => fill("Created {name}", &[("name", &named_only(&r.output))]),
+                        n => count("Created {name} in {n} parts", n as u64, &[("name", &named_only(&output))]),
                     },
                     notes: match r.parts {
                         1 => r.notes,
                         _ => vec![
-                            format!("To unpack it, keep all parts in one folder and open {}.", named_only(&r.output)),
-                            "Without Shoko, 7-Zip and NanaZip can open it. Windows alone can't.".into(),
+                            fill(
+                                "To unpack it, keep all parts in one folder and open {name}.",
+                                &[("name", &named_only(&r.output))],
+                            ),
+                            tr("Without Shoko, 7-Zip and NanaZip can open it. Windows alone can't.").into(),
                         ],
                     },
-                    detail: format!(
-                        "{} to {} in {}",
-                        size(r.bytes_in),
-                        size(r.bytes_out),
-                        duration(started.elapsed().as_secs_f64())
+                    detail: fill(
+                        "{old} to {new} in {time}",
+                        &[
+                            ("old", &size(r.bytes_in)),
+                            ("new", &size(r.bytes_out)),
+                            ("time", &duration(started.elapsed().as_secs_f64())),
+                        ],
                     ),
                     problems: r.problems,
                     result: Some(r.output),
                     ..Default::default()
                 },
-                Err(e) => failed(e, "The archive was not created"),
+                Err(e) => failed(e, tr("The archive was not created")),
             }
         }
     }
@@ -643,8 +696,10 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
 /// Without its marker, a program from the internet would start without a word from Windows.
 fn only_with_warning(mut report: Report) -> Report {
     if report.unmarked {
-        let text = "This file comes from the internet, and the drive with Windows' folder for temporary files can't store \
-                    that. Windows would not warn about it, so Shoko didn't open it. You can extract it instead.";
+        let text = tr(
+            "This file comes from the internet, and the drive with Windows' folder for temporary files can't store \
+                    that. Windows would not warn about it, so Shoko didn't open it. You can extract it instead.",
+        );
         report.problems.push(text.into());
     }
     report
@@ -680,7 +735,7 @@ fn told(writing: Problem, report: Result<Report>) -> Result<Report> {
 
 fn many(
     archives: &[PathBuf],
-    verb: &'static str,
+    verb: Verb,
     started: Instant,
     batch: &Batch,
     control: &Control,
@@ -716,7 +771,9 @@ fn many(
                 all.locked.push((archive.clone(), explain(&e)));
                 all.wrong_password |= wrong;
             }
-            Err(e) if archives.len() == 1 => return failed(e, FAILED),
+            Err(e) if archives.len() == 1 => {
+                return Outcome { failed: true, ..failed(e, tr("That didn't work")) };
+            }
             Err(Error::Cancelled) if all.worked == 0 && all.problems.is_empty() && all.locked.is_empty() => {
                 return failed(Error::Cancelled, "");
             }
@@ -735,10 +792,10 @@ fn many(
 
 fn failed(e: Error, title: &str) -> Outcome {
     if matches!(e, Error::Cancelled) {
-        return Outcome { title: "Cancelled".into(), cancelled: true, ..Default::default() };
+        return Outcome { title: tr("Cancelled").into(), cancelled: true, ..Default::default() };
     }
     let swollen = matches!(e, Error::Bomb(_));
-    let advice = swollen.then(|| "If you know where the archive comes from, you can go on anyway.".into());
+    let advice = swollen.then(|| tr("If you know where the archive comes from, you can go on anyway.").into());
     let problems = std::iter::once(explain(&e)).chain(advice).collect();
     Outcome { title: title.into(), problems, swollen, ..Default::default() }
 }
@@ -748,7 +805,8 @@ pub fn explain(e: &Error) -> String {
     if let Error::Io { source, .. } = e
         && source.kind() == std::io::ErrorKind::PermissionDenied
     {
-        text.push_str(". Windows doesn't let Shoko use this place, or another program has it open.");
+        let why = tr("Windows doesn't let Shoko use this place, or another program has it open.");
+        text = sentences(&[&fill("{sentence}.||puts the full stop behind", &[("sentence", &text)]), why]);
     }
     let mut chars = text.chars();
     // Windows paths keep their case; sentences get a capital.
@@ -770,7 +828,7 @@ pub fn default_output(files: &[PathBuf], pack: Pack) -> PathBuf {
         [one] => one.file_stem(),
         _ => dir.file_name(),
     };
-    let stem = stem.map_or_else(|| "Archive".into(), |s| s.to_string_lossy().into_owned());
+    let stem = stem.map_or_else(|| tr("Archive||name for a new file").into(), |s| s.to_string_lossy().into_owned());
     free_name(dir, &stem, pack)
 }
 
@@ -818,38 +876,30 @@ fn explorer(_: &str, path: &Path) {
 // ---------------------------------------------------------------- words
 
 pub fn size(bytes: u64) -> String {
-    if bytes == 1 {
-        return "1 byte".into();
-    }
     let (mut n, mut unit) = (bytes as f64, 0);
     while n >= 1000.0 && unit < 4 {
         n /= 1024.0;
         unit += 1;
     }
-    let unit_name = ["bytes", "KB", "MB", "GB", "TB"][unit];
-    if unit == 0 || n >= 99.5 { format!("{n:.0} {unit_name}") } else { format!("{n:.1} {unit_name}") }
+    let digits = usize::from(n < 99.5);
+    let text = match unit {
+        0 => return count("{n} bytes", bytes, &[]),
+        1 => key("{n} KB"),
+        2 => key("{n} MB"),
+        3 => key("{n} GB"),
+        _ => key("{n} TB"),
+    };
+    fill(text, &[("n", &decimal(n, digits))])
 }
 
 pub fn duration(secs: f64) -> String {
+    let (h, m, s) = (secs as u64 / 3600, secs as u64 % 3600 / 60, secs as u64 % 60);
     match secs {
-        s if s < 0.1 => "under 0.1 s".into(),
-        s if s < 9.95 => format!("{s:.1} s"),
-        s if s < 60.0 => format!("{s:.0} s"),
-        s if s < 3600.0 => format!("{} min {} s", s as u64 / 60, s as u64 % 60),
-        s => format!("{} h {} min", s as u64 / 3600, s as u64 % 3600 / 60),
+        s if s < 0.1 => tr("under 0.1 s").into(),
+        s if s < 60.0 => fill("{s} s", &[("s", &decimal(s, usize::from(s < 9.95)))]),
+        t if t < 3600.0 => fill("{m} min {s} s", &[("m", &m), ("s", &s)]),
+        _ => fill("{h} h {m} min", &[("h", &h), ("m", &m)]),
     }
-}
-
-pub fn count(n: u64, what: &str) -> String {
-    let digits = n.to_string();
-    let mut text = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(c);
-    }
-    format!("{text} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 #[cfg(test)]
@@ -870,7 +920,7 @@ mod tests {
         let work = |archives: &[PathBuf], results: Vec<Result<Report>>| {
             let results = std::cell::RefCell::new(results.into_iter());
             let each = |_: &Path| results.borrow_mut().next().unwrap();
-            many(archives, "Unpacked", Instant::now(), &Batch::new(archives), &Control::default(), each)
+            many(archives, Verb::Unpacked, Instant::now(), &Batch::new(archives), &Control::default(), each)
         };
         let done = || Ok(Report { files: 2, problems: vec!["x: damaged".into()], ..Default::default() });
         let locked = || Err(Error::Password { wrong: false });
@@ -897,7 +947,7 @@ mod tests {
     fn a_lost_marker_is_told() {
         let work = |unmarked, look: fn(Report) -> Report| {
             let each = |_: &Path| Ok(look(Report { files: 1, unmarked, ..Default::default() }));
-            many(&["a.zip".into()], "Opened", Instant::now(), &Batch::new(&[]), &Control::default(), each)
+            many(&["a.zip".into()], Verb::Opened, Instant::now(), &Batch::new(&[]), &Control::default(), each)
         };
         assert!(work(false, only_with_warning).problems.is_empty());
         assert_eq!(work(true, only_with_warning).problems.len(), 1);

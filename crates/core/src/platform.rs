@@ -53,7 +53,7 @@ pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
     let file = open(ATTRIBUTES | LIST).or_else(|_| open(ATTRIBUTES))?;
     let meta = file.metadata()?;
     if !meta.is_dir() || is_link(&meta) {
-        return Err(io::Error::other("expected an ordinary folder, without a link"));
+        return Err(io::Error::other(shoko_words::tr("expected an ordinary folder, without a link")));
     }
     Ok(HeldDirectory { _handle: file })
 }
@@ -73,7 +73,7 @@ pub(crate) fn hold_file(path: &Path) -> io::Result<std::fs::File> {
 pub(crate) fn hold(dir: &Path) -> io::Result<HeldDirectory> {
     let meta = dir.symlink_metadata()?;
     if !meta.is_dir() || is_link(&meta) {
-        return Err(io::Error::other("expected an ordinary folder, without a link"));
+        return Err(io::Error::other(shoko_words::tr("expected an ordinary folder, without a link")));
     }
     Ok(HeldDirectory {})
 }

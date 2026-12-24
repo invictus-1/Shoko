@@ -7,6 +7,7 @@
 //! unusable or deceptive on Windows are made safe, and `altered` is set so the user is told.
 //! Rules are identical on every platform.
 
+use shoko_words::{key, tr};
 use std::fmt;
 
 const MAX_DEPTH: usize = 200;
@@ -60,6 +61,20 @@ impl fmt::Display for PathProblem {
             PathProblem::Nul => "contains a NUL character",
             PathProblem::TooDeep => "is nested too deeply",
             PathProblem::TooLong => "has a name longer than 255 characters",
+        })
+    }
+}
+
+impl PathProblem {
+    /// For the person: why something in an archive was not written.
+    pub fn blocked(self) -> &'static str {
+        tr(match self {
+            PathProblem::Empty => key("blocked, the path is empty"),
+            PathProblem::Traversal => key("blocked, the path tries to escape the destination with \"..\""),
+            PathProblem::Absolute => key("blocked, the path uses an absolute, drive or network path"),
+            PathProblem::Nul => key("blocked, the path contains a NUL character"),
+            PathProblem::TooDeep => key("blocked, the path is nested too deeply"),
+            PathProblem::TooLong => key("blocked, the path has a name longer than 255 characters"),
         })
     }
 }

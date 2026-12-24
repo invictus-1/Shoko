@@ -12,6 +12,7 @@ use crate::parts::Parts;
 use crate::sanitize::SafePath;
 use crate::{Control, Error, Limits, Result, pipeline, stream};
 use lzma_rust2::XzReader;
+use shoko_words::{self as words, tr};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read};
@@ -59,7 +60,7 @@ impl<R: BufRead> Read for Gzip<R> {
                         raw.consume(n);
                         padded = true;
                     }
-                    _ => return Err(io::Error::other("there is something else behind the packed data")),
+                    _ => return Err(io::Error::other(tr("there is something else behind the packed data"))),
                 }
             }
             self.0 = Some(flate2::bufread::GzDecoder::new(raw));
@@ -105,7 +106,7 @@ impl<R: Read> Read for Guard<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
         let left = self.allowance.get().checked_sub(n as u64);
-        self.allowance.set(left.ok_or_else(|| io::Error::other("oversized tar header"))?);
+        self.allowance.set(left.ok_or_else(|| io::Error::other(tr("oversized tar header")))?);
         Ok(n)
     }
 }
@@ -215,8 +216,8 @@ pub(crate) fn extract_stream(
         let mut buf = vec![0; BUFFER];
         let left = walk(open_stream(path, compression)?, encoding, limits, |info, kind, data| {
             let why = match kind {
-                Kind::Other => Some("links and special files are not created"),
-                Kind::Sparse => Some("this way of storing a file with gaps is not supported"),
+                Kind::Other => Some(tr("links and special files are not created")),
+                Kind::Sparse => Some(tr("this way of storing a file with gaps is not supported")),
                 Kind::Folder | Kind::File => None,
             };
             if let Some(why) = why {
@@ -239,7 +240,7 @@ pub(crate) fn extract_stream(
         match rest(left, &mut buf, |n| out.skip(n)) {
             Err(Error::Corrupt(why)) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                out.problem(&name, format_args!("damaged, so some of the files may be too ({why})"));
+                out.problem(&name, words::fill("damaged, so some of the files may be too ({why})", &[("why", &why)]));
                 Ok(())
             }
             result => result,
@@ -297,7 +298,7 @@ pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'
         for (n, i) in items_in(&index.items, f).filter(|(_, i)| i.start >= f.start) {
             // Our writer never splits headers across frames. Refuse anything that does.
             if i.data_start() > f.end() {
-                return Err(Error::Corrupt("the index is malformed".into()));
+                return Err(Error::Corrupt(tr("the index is malformed").into()));
             }
             if wanted[n] && i.data_start() + i.size > f.end() {
                 spanning.insert(n, Spanning { state: Mutex::new((None, 0)), turn: Condvar::new() });
@@ -311,11 +312,11 @@ pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'
         file.read_exact_at(&mut w.packed, f.packed_start).map_err(Error::corrupt)?;
         w.plain.clear();
         w.plain.reserve(f.size as usize);
-        let zstd = w.zstd.as_mut().ok_or_else(|| Error::corrupt("could not start the decoder"))?;
+        let zstd = w.zstd.as_mut().ok_or_else(|| Error::corrupt(tr("could not start the decoder")))?;
         zstd.decompress_to_buffer(w.packed.as_slice(), &mut w.plain).map_err(Error::corrupt)?;
         let plain = w.plain.as_slice();
         if plain.len() != f.size as usize {
-            return Err(Error::Corrupt("a block has the wrong size".into()));
+            return Err(Error::Corrupt(tr("a block has the wrong size").into()));
         }
         let mut covered = f.start;
         for (n, i) in items_in(&index.items, &f) {
@@ -335,7 +336,7 @@ pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'
         }
         // After the last entry only the tar end marker (zeros) may follow.
         if covered < f.end() && plain[(covered - f.start) as usize..].iter().any(|&b| b != 0) {
-            return Err(Error::Corrupt("unlisted data at the end".into()));
+            return Err(Error::Corrupt(tr("unlisted data at the end").into()));
         }
         Ok(())
     };
@@ -361,17 +362,17 @@ pub(crate) fn extract_indexed<'a>(file: &Parts, index: &Index, out: &'a Output<'
 /// The index said what this entry is; the tar header has to agree, or other tools would
 /// see a different archive than the one we showed the user.
 fn verify_header(item: &Item, plain: &[u8]) -> Result<()> {
-    let headers = plain.get(..item.header_len as usize).ok_or_else(|| Error::corrupt("the index is malformed"))?;
+    let headers = plain.get(..item.header_len as usize).ok_or_else(|| Error::corrupt(tr("the index is malformed")))?;
     let mut archive = tar::Archive::new(headers);
     let entry = archive.entries().map_err(Error::corrupt)?.next();
-    let entry = entry.ok_or_else(|| Error::corrupt("missing entry"))?.map_err(Error::corrupt)?;
+    let entry = entry.ok_or_else(|| Error::corrupt(tr("missing entry")))?.map_err(Error::corrupt)?;
     let kind = entry.header().entry_type();
     let same = entry.path_bytes().as_ref() == item.name.as_bytes()
         && entry.size() == item.size
         && entry.raw_file_position() == u64::from(item.header_len)
         && kind.is_dir() == item.is_dir
         && (kind.is_dir() || kind.is_file());
-    if same { Ok(()) } else { Err(Error::Corrupt("the index does not match the contents".into())) }
+    if same { Ok(()) } else { Err(Error::Corrupt(tr("the index does not match the contents").into())) }
 }
 
 fn write_whole(item: &Item, data: &[u8], out: &Output) -> Result<()> {

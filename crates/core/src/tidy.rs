@@ -7,6 +7,7 @@
 
 use crate::output::inside;
 use crate::{Control, Format, Result};
+use shoko_words::{fill, key, tr};
 use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -143,7 +144,8 @@ fn gone(path: &Path) -> bool {
 /// New work has an unpredictable name, never a user's archive name.
 pub(crate) fn work_name(kind: &str) -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|e| crate::Error::Unsupported(format!("no random numbers ({e})")))?;
+    getrandom::fill(&mut bytes)
+        .map_err(|e| crate::Error::Unsupported(fill("no random numbers ({why})", &[("why", &e)])))?;
     Ok(format!(".shoko-{kind}-{:032x}", u128::from_le_bytes(bytes)))
 }
 
@@ -367,9 +369,22 @@ impl Left {
     /// What happened, in one sentence.
     pub fn what(&self) -> String {
         let name = self.folder.file_name().unwrap_or_default().to_string_lossy();
-        let doing = name.trim_start_matches(".shoko-").split('-').next().unwrap_or_default().to_owned();
+        let doing = name.trim_start_matches(".shoko-").split('-').next().unwrap_or_default();
         let archive = self.archive.as_ref().and_then(|a| a.file_name()).map(|n| n.to_string_lossy());
-        format!("Shoko was interrupted while {doing} {}.", archive.as_deref().unwrap_or("an archive"))
+        let Some(archive) = archive else {
+            return tr(match doing {
+                "unpacking" => key("Shoko was interrupted while unpacking an archive."),
+                "converting" => key("Shoko was interrupted while converting an archive."),
+                _ => key("Shoko was interrupted while changing an archive."),
+            })
+            .into();
+        };
+        let text = match doing {
+            "unpacking" => key("Shoko was interrupted while unpacking {archive}."),
+            "converting" => key("Shoko was interrupted while converting {archive}."),
+            _ => key("Shoko was interrupted while changing {archive}."),
+        };
+        fill(text, &[("archive", &archive)])
     }
 
     /// The person doesn't want it. Only what Shoko made and nobody changed goes, and only while the archive is still

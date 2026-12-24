@@ -7,6 +7,7 @@ use crate::platform::write_web_mark;
 use crate::sanitize::{PathProblem, SafePath, sanitize};
 use crate::tidy::Unfinished;
 use crate::{Control, Error, ExtractOptions, Limits, Result};
+use shoko_words::{self as words, tr};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -209,14 +210,17 @@ impl<'a> Output<'a> {
                     None => path,
                 };
                 if path.altered {
-                    self.note(format!("{} was saved as {path}", printable(name)));
+                    self.note(words::fill(
+                        "{name} was saved as {saved}",
+                        &[("name", &printable(name)), ("saved", &path)],
+                    ));
                 }
                 Some(path)
             }
             Err(_) if self.selection.is_some() => None,
             Err(PathProblem::Empty) if is_dir => None,
             Err(why) => {
-                self.problem(name, format_args!("blocked, the path {why}"));
+                self.problem(name, why.blocked());
                 None
             }
         }
@@ -277,7 +281,7 @@ impl<'a> Output<'a> {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     let meta = fs::symlink_metadata(&at).map_err(|e| Error::io(&at, e))?;
                     if meta.file_type().is_symlink() {
-                        return Err(Error::Unsupported("blocked, the path goes through a link".into()));
+                        return Err(Error::Unsupported(tr("blocked, the path goes through a link").into()));
                     }
                     if !meta.is_dir() {
                         return Err(Error::io(&at, e));
@@ -320,7 +324,7 @@ impl<'a> Output<'a> {
         if self.root.is_none() {
             return Ok(wrap(None, PathBuf::new()));
         }
-        let (name, parents) = path.components().split_last().ok_or_else(|| Error::corrupt("empty path"))?;
+        let (name, parents) = path.components().split_last().ok_or_else(|| Error::corrupt(tr("empty path")))?;
         let dir = self.ensure_dirs(parents)?;
         let out = loop {
             let target = self.claim(&dir, name);
@@ -341,7 +345,10 @@ impl<'a> Output<'a> {
         }
         let saved = out.path.file_name().unwrap_or_default().to_string_lossy();
         if saved != name.as_str() {
-            self.note(format!("{} already exists, saved as {saved}", printable(name)));
+            self.note(words::fill(
+                "{name} already exists, saved as {saved}",
+                &[("name", &printable(name)), ("saved", &saved)],
+            ));
             lock(&self.made).numbered.insert(out.path.clone(), name.clone());
         }
         // Marked before any content is written, so no unmarked file can be left behind.
@@ -349,7 +356,7 @@ impl<'a> Output<'a> {
             && (self.write_mark)(&out.path, mark).is_err()
             && !self.unmarked.swap(true, Relaxed)
         {
-            self.note("some files could not get Windows' \"downloaded from the internet\" marker".into());
+            self.note(tr("some files could not get Windows' \"downloaded from the internet\" marker").into());
         }
         Ok(out)
     }
@@ -363,14 +370,22 @@ impl<'a> Output<'a> {
     pub fn duplicate(&self, name: &str, of: &str, modified: Option<SystemTime>) -> Result<()> {
         let Some(path) = self.accept(name, false) else { return Ok(()) };
         if self.capture.is_some() {
-            return Err(Error::Unsupported(format!("it is a copy of {}, look at that one", printable(of))));
+            return Err(Error::Unsupported(words::fill(
+                "it is a copy of {name}, look at that one",
+                &[("name", &printable(of))],
+            )));
         }
         if self.root.is_none() {
             return Ok(());
         }
         let source = sanitize(of).ok().and_then(|p| self.selection.map_or(Some(p.clone()), |s| s.place(p)));
         let source = source.and_then(|p| lock(&self.places).as_ref()?.get(&p.to_string()).cloned());
-        let same = || Error::Unsupported(format!("it is a copy of {}, which was not unpacked", printable(of)));
+        let same = || {
+            Error::Unsupported(words::fill(
+                "it is a copy of {name}, which was not unpacked",
+                &[("name", &printable(of))],
+            ))
+        };
         let mut source = File::open(source.ok_or_else(same)?).map_err(|_| same())?;
         let mut file = self.create(&path)?;
         file.copy(&mut source, &mut vec![0; BUFFER], u64::MAX, |_| {})?;
@@ -475,7 +490,7 @@ impl OutFile<'_> {
                 return Ok(());
             }
             if self.written + n as u64 > limit {
-                return Err(Error::Corrupt("contains more data than it declares".into()));
+                return Err(Error::Corrupt(tr("contains more data than it declares").into()));
             }
             seen(&buf[..n]);
             self.write(&buf[..n])?;
@@ -551,7 +566,7 @@ pub(crate) fn create_numbered(dir: &Path, name: &str) -> Result<(PathBuf, File)>
             Err(e) => return Err(Error::io(&path, e)),
         }
     }
-    Err(Error::Unsupported(format!("too many files named {name}")))
+    Err(Error::Unsupported(words::fill("too many files named {name}", &[("name", &name)])))
 }
 
 /// Where something is in a folder, as archives write it.

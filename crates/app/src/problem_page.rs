@@ -4,10 +4,10 @@
 //! What went wrong lately, as a list for people and as a report to copy. Both hold only Shoko's own words
 //! and a few numbers; see `shoko_problems`.
 
-use crate::jobs::count;
 use egui::{Rect, RichText, Ui, UiBuilder, pos2, vec2};
 use shoko_look::*;
 use shoko_problems::{Keeper, Shown};
+use shoko_words::{count, fill, moment, tr};
 use std::time::{Duration, Instant};
 
 /// What the log said a moment ago.
@@ -51,9 +51,10 @@ impl ProblemPage {
         let width = (full.width() - 64.0).min(640.0);
         let left = full.center().x - width / 2.0;
         let head = pos2(left, full.top() + 36.0);
-        line(ui.painter(), head, "Problems", bold(24.0), theme().ink, 300.0);
-        let back = Rect::from_min_size(pos2(left + width - 92.0, head.y - 18.0), vec2(92.0, 36.0));
-        let mut close = button_at(ui, back, "Back", Kind::Primary, true, 1.0);
+        line(ui.painter(), head, tr("Problems"), bold(24.0), theme().ink, 300.0);
+        let wide = room(ui, tr("Back"), 92.0);
+        let back = Rect::from_min_size(pos2(left + width - wide, head.y - 18.0), vec2(wide, 36.0));
+        let mut close = button_at(ui, back, tr("Back"), Kind::Primary, true, 1.0);
         close |= active && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         let (mut on, mut clear, mut copy) = (seen.on, false, false);
@@ -63,50 +64,56 @@ impl ProblemPage {
                 ui.set_max_width(width);
                 text(
                     ui,
-                    "When something goes wrong, Shoko writes down what, where and when, so it's easier to fix. It never \
+                    tr("When something goes wrong, Shoko writes down what, where and when, so it's easier to fix. It never \
                      writes down names of archives, files or folders, or anything you typed. The list stays on this PC, \
-                     and Shoko removes entries older than 30 days.",
+                     and Shoko removes entries older than 30 days."),
                 );
                 ui.add_space(10.0);
                 let why = match seen.keeper {
                     Keeper::Here => None,
-                    Keeper::Another => Some("Another Shoko window keeps the list. Look there, or close that window."),
+                    Keeper::Another => {
+                        Some(tr("Another Shoko window keeps the list. Look there, or close that window."))
+                    },
                     Keeper::Nobody => Some(
-                        "This Shoko writes nothing down. It runs as administrator, or can't write to its own folder in \
-                         AppData.",
+                        tr("This Shoko writes nothing down. It runs as administrator, or can't write to its own folder in \
+                         AppData."),
                     ),
                 };
                 if let Some(why) = why {
                     return text(ui, why);
                 }
                 if seen.list.is_empty() {
-                    text(ui, if seen.on { "The list is empty." } else { "Recording is off." });
+                    text(ui, if seen.on { tr("The list is empty.") } else { tr("Recording is off.") });
                 }
                 for entry in &seen.list {
                     card(ui, |ui| one(ui, entry));
                 }
                 if !seen.list.is_empty() {
-                    title(ui, "Report");
-                    text(ui, "This is all that gets copied. Shoko never sends it: paste it wherever you ask for help.");
+                    title(ui, tr("Report"));
+                    text(
+                        ui,
+                        tr("This is all that gets copied. Shoko never sends it: paste it wherever you ask for help."),
+                    );
                     card(ui, |ui| {
                         ui.add(egui::Label::new(RichText::new(&seen.report).size(12.5).color(theme().ink)).wrap());
                     });
                     let r = ui.allocate_exact_size(vec2(width, 44.0), egui::Sense::hover()).0;
                     let button = |x: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.top() + 4.0), vec2(w, 36.0));
-                    copy = button_at(ui, button(0.0, 118.0), "Copy report", Kind::Primary, true, 1.0);
-                    clear = button_at(ui, button(126.0, 104.0), "Delete all", Kind::Plain, true, 1.0);
+                    let (first, second) = (room(ui, tr("Copy report"), 118.0), room(ui, tr("Delete all"), 104.0));
+                    copy = button_at(ui, button(0.0, first), tr("Copy report"), Kind::Primary, true, 1.0);
+                    clear = button_at(ui, button(first + 8.0, second), tr("Delete all"), Kind::Plain, true, 1.0);
                     if self.copied {
-                        let at = pos2(r.left() + 246.0, r.center().y);
-                        line(ui.painter(), at, "Copied.", font(13.0), theme().muted, 100.0);
+                        let at = pos2(r.left() + first + second + 24.0, r.center().y);
+                        line(ui.painter(), at, tr("Copied."), font(13.0), theme().muted, 100.0);
                     }
                 }
-                title(ui, "Recording");
+                title(ui, tr("Recording"));
                 let r = ui.allocate_exact_size(vec2(width, 36.0), egui::Sense::hover()).0;
-                toggle_at(ui, r, "Keep a list of problems", &mut on, 1.0);
-                text(ui, "Turning it off also deletes the list.");
+                toggle_at(ui, r, tr("Keep a list of problems"), &mut on, 1.0);
+                text(ui, tr("Turning it off also deletes the list."));
                 if self.stuck {
-                    let why = "That didn't work, so nothing has changed. Another program may be using the file with the \
-                               list. Wait a moment and try again.";
+                    let why = tr("That didn't work, so nothing has changed. Another program may be using the file with the \
+                               list. Wait a moment and try again.");
                     ui.add(egui::Label::new(RichText::new(why).size(13.0).color(theme().accent_ink)).wrap());
                 }
                 ui.add_space(32.0);
@@ -146,12 +153,13 @@ fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
 }
 
 fn one(ui: &mut Ui, e: &Shown) {
-    let times = if e.times > 1 { format!("  ·  {}", count(e.times.into(), "time")) } else { String::new() };
-    ui.label(RichText::new(e.place).font(bold(14.5)).color(theme().ink));
-    ui.label(RichText::new(format!("{}{times}", e.when)).size(12.5).color(theme().faint));
-    ui.add(egui::Label::new(RichText::new(e.what).size(13.5).color(theme().ink)).wrap());
-    text(ui, e.fix);
+    let times = if e.times > 1 { format!("  ·  {}", count("{n} times", e.times.into(), &[])) } else { String::new() };
+    ui.label(RichText::new(tr(e.place)).font(bold(14.5)).color(theme().ink));
+    ui.label(RichText::new(format!("{}{times}", moment(&e.when))).size(12.5).color(theme().faint));
+    ui.add(egui::Label::new(RichText::new(tr(e.what)).size(13.5).color(theme().ink)).wrap());
+    text(ui, tr(e.fix));
     let detail = if e.detail.is_empty() { String::new() } else { format!("  ·  {}", e.detail) };
-    let small = format!("code {}{detail}  ·  {}  ·  Shoko {}", e.code, e.spot, e.version);
+    let code = fill("code {code}", &[("code", &e.code)]);
+    let small = format!("{code}{detail}  ·  {}  ·  Shoko {}", e.spot, e.version);
     ui.label(RichText::new(small).size(12.0).color(theme().faint));
 }

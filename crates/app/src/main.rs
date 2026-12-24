@@ -34,6 +34,7 @@ mod updates;
 
 use jobs::{Job, Pack, Task};
 use shoko_shell::Refusal;
+use shoko_words::{self as words, count, tr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -67,6 +68,8 @@ fn a_refusal_is_said_once_and_never_by_a_helper() {
 }
 
 fn run() -> eframe::Result {
+    // Until the settings are read, which may say something else.
+    words::speak(None);
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let verb = args.first().and_then(|a| a.to_str()).and_then(|a| a.strip_prefix("--")).map(str::to_owned);
     // The second Shoko in a drop only asks, and the first one waits for its answer.
@@ -83,11 +86,13 @@ fn run() -> eframe::Result {
         let mut missing = Vec::new();
         args = spool::gather(verb, args, &mut missing);
         if !missing.is_empty() {
+            words::speak(settings::Shared::load().language);
             let left = missing.len().saturating_sub(20);
             missing.truncate(20);
-            missing.extend((left > 0).then(|| format!("and {left} more")));
-            let why = "Another program kept some of the selected files' names from Shoko, maybe a virus scanner. These \
-                       are left out, so try them again:";
+            missing.extend((left > 0).then(|| count("and {n} more", left as u64, &[])));
+            let why =
+                tr("Another program kept some of the selected files' names from Shoko, maybe a virus scanner. These \
+                       are left out, so try them again:");
             let text = format!("{why}\n\n{}", missing.join("\n"));
             rfd::MessageDialog::new().set_title("Shoko").set_description(text).show();
         }
@@ -98,6 +103,7 @@ fn run() -> eframe::Result {
     let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !asks);
     let crashed = folder.is_some_and(|dir| shoko_problems::start(&dir, shoko_core::guarded));
     let settings = settings::Shared::load();
+    words::speak(settings.language);
     let job = |task| app::Start::Job(Box::new(Job::start(task)));
     let start = match verb.as_deref() {
         Some("extract-here") => {
@@ -165,8 +171,8 @@ fn run() -> eframe::Result {
         // Work that was already going on gets finished.
         let done = ending.map(|wait| wait());
         let done = done.map(|o| [vec![o.title], o.problems, o.notes].concat().join("\n")).unwrap_or_default();
-        let why = "Shoko can't open its window, because this PC's graphics driver has no OpenGL 2. Installing the \
-                   driver from the maker of the graphics card usually helps.";
+        let why = tr("Shoko can't open its window, because this PC's graphics driver has no OpenGL 2. Installing the \
+                   driver from the maker of the graphics card usually helps.");
         let text = format!("{done}\n\n{why}\n\n({e})");
         rfd::MessageDialog::new().set_title("Shoko").set_description(text.trim()).show();
     }

@@ -13,6 +13,7 @@ use rawzip::{
     CompressionMethod, ZipArchive, ZipArchiveEntryWayfinder, extra_fields::ExtraFieldId, time::ZipDateTimeKind,
     zipcrypto::Decryptor,
 };
+use shoko_words::{self as words, tr};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -99,7 +100,7 @@ impl Zip {
             });
         }
         if entries.len() as u64 != archive.entries_hint() {
-            return Err(Error::Corrupt("the file list is incomplete".into()));
+            return Err(Error::Corrupt(tr("the file list is incomplete").into()));
         }
         let encoding = match encoding {
             NameEncoding::Auto => names::detect(unlabelled.iter().map(|(_, n)| n.as_slice())),
@@ -189,7 +190,7 @@ impl Zip {
         let mut ranges: Vec<_> = self.entries.iter().map(range).collect();
         ranges.sort_unstable();
         if ranges.windows(2).any(|w| w[0].1 > w[1].0) {
-            return Err(Error::Limit("entries overlap each other (zip bomb)".into()));
+            return Err(Error::Limit(tr("entries overlap each other (zip bomb)").into()));
         }
         Ok(())
     }
@@ -230,7 +231,7 @@ fn extract_one(
         return out.make_dir(&path);
     }
     if e.symlink {
-        return Err(Error::Unsupported("links inside archives are not created".into()));
+        return Err(Error::Unsupported(tr("links inside archives are not created").into()));
     }
     let data = archive.get_entry(e.way).map_err(Error::corrupt)?;
     let mut plain = data.reader();
@@ -249,7 +250,12 @@ fn extract_one(
         CompressionMethod::STORE => Box::new(raw),
         CompressionMethod::DEFLATE => Box::new(flate2::bufread::DeflateDecoder::new(raw)),
         CompressionMethod::ZSTD => Box::new(zstd::stream::read::Decoder::with_buffer(raw).map_err(Error::corrupt)?),
-        other => return Err(Error::Unsupported(format!("ZIP compression method {}", other.as_u16()))),
+        other => {
+            return Err(Error::Unsupported(words::fill(
+                "ZIP compression method {method}",
+                &[("method", &other.as_u16())],
+            )));
+        }
     };
     let mut file = out.create(&path)?;
     let mut crc = crc32fast::Hasher::new();
@@ -259,7 +265,7 @@ fn extract_one(
     if file.written != e.info.size || (has_crc && crc.finalize() != e.crc) {
         return Err(match e.info.encrypted && e.aes.is_none() {
             true => Error::Password { wrong: true },
-            false => Error::Corrupt("checksum does not match".into()),
+            false => Error::Corrupt(tr("checksum does not match").into()),
         });
     }
     if let Some(Unlocked::Aes(r)) = unlocked {
