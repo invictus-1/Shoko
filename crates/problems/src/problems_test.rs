@@ -439,7 +439,7 @@ fn a_tightly_held_sign_is_no_crash() {
         let hold = || fs::OpenOptions::new().read(true).share_mode(share).open(dir.join("open.txt")).unwrap();
         let busy = hold();
         let other = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(100));
             drop(busy);
         });
         empty(&dir).closed();
