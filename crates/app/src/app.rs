@@ -383,7 +383,7 @@ impl App {
         title_bar(&cc.egui_ctx, &settings);
         let main = matches!(start, Start::Home | Start::Settings | Start::Browse(_));
         let left_over = mpsc::channel();
-        let recent = if small { vec![] } else { read_recent() };
+        let recent = if small { vec![] } else { read_recent().unwrap_or_default() };
         let mut app = App { windows_dark, recent, left_over: left_over.1, ..App::bare(settings, small) };
         match start {
             Start::Home => {}
@@ -950,7 +950,9 @@ impl App {
             Act::Home => {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Title("Shoko".into()));
                 self.browser = None;
-                self.recent = read_recent();
+                if let Some(recent) = read_recent() {
+                    self.recent = recent;
+                }
             }
             Act::Extract(selection) => {
                 let (home, nested) = (browser.home(), browser.outer.is_some());
@@ -2271,25 +2273,87 @@ fn recent_file() -> Option<PathBuf> {
     data_dir("APPDATA").map(|d| d.join("recent.txt"))
 }
 
-fn read_recent() -> Vec<PathBuf> {
-    let text = recent_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-    text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).take(8).collect()
+/// Something may hold the file for a moment.
+fn patiently<T>(f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    for wait in [50, 100, 200] {
+        if let Ok(done) = f() {
+            return Ok(done);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    f()
+}
+
+/// Without a file the list is empty. Any other error is one: the file is there and has a list.
+fn recent_in(file: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let bytes = patiently(|| match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        read => read,
+    })?;
+    Ok(String::from_utf8_lossy(&bytes).lines().filter(|l| !l.is_empty()).map(PathBuf::from).take(8).collect())
+}
+
+/// `None` if the list can't be read now.
+fn read_recent() -> Option<Vec<PathBuf>> {
+    recent_file().and_then(|f| recent_in(&f).ok())
+}
+
+fn write_recent_in(file: &Path, list: &[PathBuf]) -> std::io::Result<()> {
+    let text: Vec<_> = list.iter().take(8).filter_map(|p| p.to_str()).collect();
+    patiently(|| settings::write_beside(file, &text.join("\n")))
 }
 
 fn write_recent(list: &[PathBuf]) {
     let Some(file) = recent_file() else { return };
-    let text: Vec<_> = list.iter().take(8).filter_map(|p| p.to_str()).collect();
-    let saved = std::fs::create_dir_all(jobs::parent(&file)).and_then(|()| std::fs::write(file, text.join("\n")));
-    if let Err(e) = saved {
+    if let Err(e) = write_recent_in(&file, list) {
         note(Problem::RecentSave, &e);
     }
 }
 
-fn remember(path: &Path) {
-    let mut list = read_recent();
+/// A list that can't be read now stays as it is, without `path`.
+fn remember_in(file: &Path, path: &Path) -> std::io::Result<()> {
+    let mut list = recent_in(file)?;
     list.retain(|p| p != path);
     list.insert(0, path.to_owned());
-    write_recent(&list);
+    write_recent_in(file, &list)
+}
+
+fn remember(path: &Path) {
+    let Some(file) = recent_file() else { return };
+    if let Err(e) = remember_in(&file, path) {
+        note(Problem::RecentSave, &e);
+    }
+}
+
+#[test]
+fn a_held_list_of_recent_files_is_not_emptied() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("shoko-recent-{}-{}", std::process::id(), stamp()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("recent.txt");
+    assert!(recent_in(&file).unwrap().is_empty(), "no file yet");
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    remember_in(&file, Path::new("a.zip")).unwrap();
+    remember_in(&file, Path::new("b.zip")).unwrap();
+    // Can still be written, but not read: the list was taken for empty then, and written over.
+    let held = std::fs::File::options().write(true).share_mode(2).open(&file).unwrap();
+    assert!(recent_in(&file).is_err());
+    assert!(remember_in(&file, Path::new("c.zip")).is_err());
+    drop(held);
+    assert_eq!(recent_in(&file).unwrap(), paths(&["b.zip", "a.zip"]));
+    // Held for a moment only.
+    let held = std::fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+    let wait = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(held);
+    });
+    remember_in(&file, Path::new("a.zip")).unwrap();
+    wait.join().unwrap();
+    assert_eq!(recent_in(&file).unwrap(), paths(&["a.zip", "b.zip"]));
+    write_recent_in(&file, &[]).unwrap();
+    assert!(recent_in(&file).unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing stays beside it");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A folder name nothing else has used.

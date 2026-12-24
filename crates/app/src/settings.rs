@@ -62,6 +62,24 @@ fn file() -> Option<PathBuf> {
     data_dir("APPDATA").map(|d| d.join("settings.txt"))
 }
 
+/// Written beside the file and flushed first, so the file is always the old one or the new one, never half of it.
+pub fn write_beside(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let _held = shoko_core::hold_folders(jobs::parent(file), true)?;
+    match file.symlink_metadata() {
+        Ok(m) if m.is_file() && !shoko_core::is_link(&m) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(std::io::ErrorKind::InvalidData.into()),
+    }
+    let temp = file.with_extension(format!("{}.new", crate::app::stamp()));
+    {
+        let mut out = std::fs::File::create_new(&temp)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+    }
+    std::fs::rename(&temp, file).inspect_err(|_| drop(std::fs::remove_file(&temp)))
+}
+
 /// The settings as one window has them, beside the file that all windows share.
 pub struct Shared {
     now: Settings,
@@ -155,22 +173,7 @@ impl Settings {
 
     /// False if it could not be saved.
     fn save(&self, file: &Path) -> bool {
-        let saved = shoko_core::hold_folders(jobs::parent(file), true).and_then(|_held| {
-            use std::io::Write;
-            match file.symlink_metadata() {
-                Ok(m) if m.is_file() && !shoko_core::is_link(&m) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                _ => return Err(std::io::ErrorKind::InvalidData.into()),
-            }
-            let temp = file.with_extension(format!("{}.new", crate::app::stamp()));
-            {
-                let mut out = std::fs::File::create_new(&temp)?;
-                out.write_all(self.text().as_bytes())?;
-                out.sync_all()?;
-            }
-            std::fs::rename(&temp, file).inspect_err(|_| drop(std::fs::remove_file(&temp)))
-        });
-        saved.inspect_err(|e| note(Problem::SettingsSave, e)).is_ok()
+        write_beside(file, &self.text()).inspect_err(|e| note(Problem::SettingsSave, e)).is_ok()
     }
 
     /// What changed since `before`, and for the rest what `now` says.
