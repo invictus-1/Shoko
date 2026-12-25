@@ -1264,7 +1264,9 @@ impl App {
                     Asked { clashes: clashes.clone(), picks: vec![0; clashes.len()], since: Instant::now() }
                 });
                 let rows = clashes.len().min(6) as f32;
-                let size = vec2(720.0, 252.0 + rows * CLASH_ROW);
+                // In a narrow window the choice stands above what is said about the files.
+                let wide = if self.small { 720.0 } else { (ui.max_rect().width() - 16.0).min(720.0) };
+                let size = vec2(wide, 252.0 + rows * clash_row(wide - 48.0));
                 // A key that is still held down from before is no answer.
                 let sure = asked.since.elapsed() > Duration::from_millis(600);
                 match self.card(ui, "clashes", size, |ui, r| clashes_ui(ui, r, &clashes, &mut asked.picks, sure)) {
@@ -1860,7 +1862,9 @@ fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
 
 const CLASH: [(&str, Conflict); 3] =
     [(key("Replace"), Conflict::Overwrite), (key("Skip"), Conflict::Skip), (key("Keep both"), Conflict::Rename)];
-const CLASH_ROW: f32 = 52.0;
+fn clash_row(width: f32) -> f32 {
+    if width < 640.0 { 74.0 } else { 52.0 }
+}
 
 /// One row for each file that is already there, and one on top that sets them all.
 fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure: bool) -> Option<bool> {
@@ -1872,7 +1876,8 @@ fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure
     say(ui.painter(), pos2(r.left(), r.top() + 36.0), text, font(13.5), theme().muted, r.width());
     let row = Rect::from_min_size(pos2(r.left(), r.top() + 58.0), vec2(r.width(), 36.0));
     let right = |row: Rect| Rect::from_min_max(pos2(row.right() - 12.0 - wide, row.top()), row.max - vec2(12.0, 0.0));
-    line(ui.painter(), row.left_center() + vec2(12.0, 0.0), tr("All of them"), bold(14.0), theme().ink, 200.0);
+    let width = (r.width() - wide - 40.0).min(200.0);
+    say(ui.painter(), row.left_center() + vec2(12.0, 0.0), tr("All of them"), bold(14.0), theme().ink, width);
     // Nothing is marked while they differ.
     let same = picks.iter().all(|p| *p == picks[0]);
     let mut all = if same { picks[0] } else { usize::MAX };
@@ -1885,17 +1890,21 @@ fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure
     ui.painter().rect_filled(area, 9.0, theme().raised);
     ui.scope_builder(UiBuilder::new().max_rect(area.shrink2(vec2(0.0, 4.0))), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, CLASH_ROW, clashes.len(), |ui, range| {
+        let high = clash_row(r.width());
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, high, clashes.len(), |ui, range| {
             for i in range {
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), CLASH_ROW), Sense::hover());
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
                 let (clash, width) = (&clashes[i], row.width() - wide - 40.0);
-                let at = row.left_center() + vec2(12.0, 0.0);
+                let (all, narrow) = (row, high > 52.0);
+                let row = row.with_max_y(row.top() + 52.0);
+                let at = row.left_center() + vec2(12.0, if narrow { 10.0 } else { 0.0 });
                 line(ui.painter(), at - vec2(0.0, 10.0), &clash.name, font(14.0), theme().ink, width);
                 let about = |e: &EntryInfo| format!("{}, {}", jobs::size(e.size), words::moment(&e.modified_text()));
                 let with: [(&str, &dyn std::fmt::Display); 2] =
                     [("old", &about(&clash.old)), ("new", &about(&clash.new))];
                 let about = fill("Yours {old}  ·  New {new}", &with);
-                say(ui.painter(), at + vec2(0.0, 11.0), &about, font(12.0), theme().muted, width);
+                let (below, width) = if narrow { (25.0, all.width() - 24.0) } else { (11.0, width) };
+                say(ui.painter(), at + vec2(0.0, below), &about, font(12.0), theme().muted, width);
                 let choice = right(row).shrink2(vec2(0.0, 9.0));
                 ui.push_id(i, |ui| choice_at(ui, choice, &labels, &mut picks[i]));
             }
@@ -2284,7 +2293,11 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
         d.lettered = names;
     }
     let (files, folder) = (room(ui, tr("Add files"), 92.0), room(ui, tr("Add folder"), 104.0));
-    line(ui.painter(), pos2(x + 2.0, y + 18.0), &contents, font(14.0), theme().ink, w - files - folder - 20.0);
+    let (at_files, width) = (pos2(x + 2.0, y + 18.0), w - files - folder - 20.0);
+    match d.files.is_empty() {
+        true => say(ui.painter(), at_files, &contents, font(14.0), theme().ink, width),
+        false => line(ui.painter(), at_files, &contents, font(14.0), theme().ink, width),
+    };
     if button_at(ui, at(x + w - folder - 8.0 - files, y, files), tr("Add files"), Kind::Plain, true, 1.0) {
         d.add(rfd::FileDialog::new().set_parent(frame).pick_files().unwrap_or_default());
     }

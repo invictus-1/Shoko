@@ -260,7 +260,10 @@ impl Setup {
         let k = ease_out(age / 0.5);
         centered(p, pos2(x, 276.0 + 12.0 * (1.0 - k)), title, bold(32.0), alpha(theme().ink, k), 700.0);
         let k = ease_out((age - 0.12) / 0.5);
-        centered(p, pos2(x, 320.0 + 10.0 * (1.0 - k)), about, font(15.0), alpha(theme().muted, k), 560.0);
+        // Three lines begin where two would, so they stay clear of the title.
+        let high = p.layout(about.to_owned(), font(15.0), theme().muted, 560.0).size().y;
+        let y = (298.0 + high / 2.0).max(320.0);
+        centered(p, pos2(x, y + 10.0 * (1.0 - k)), about, font(15.0), alpha(theme().muted, k), 560.0);
     }
 
     fn welcome(&mut self, ui: &mut Ui, full: Rect, age: f32) {
@@ -697,3 +700,7 @@ impl Setup {
         std::process::exit(i32::from(failed));
     }
 }
+
+#[cfg(test)]
+#[path = "app_test.rs"]
+mod tests;

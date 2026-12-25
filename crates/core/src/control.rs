@@ -58,6 +58,11 @@ impl Control {
             _ => None,
         }
     }
+    /// As if something was already there.
+    #[cfg(feature = "test")]
+    pub fn made_up_question(&self, clashes: Vec<Clash>) {
+        *self.question.lock().unwrap_or_else(PoisonError::into_inner) = Question::Asked(Arc::new(clashes));
+    }
     /// One answer for each file, in the same order.
     pub fn answer(&self, answers: Vec<Conflict>) {
         *self.question.lock().unwrap_or_else(PoisonError::into_inner) = Question::Answered(answers);

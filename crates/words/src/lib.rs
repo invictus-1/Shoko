@@ -370,6 +370,17 @@ pub fn keys(shortcut: &str) -> String {
     shortcut.split('+').map(own).collect::<Vec<_>>().join("+")
 }
 
+/// Everything Shoko can say in a language, for tests of the letters.
+#[cfg(any(test, feature = "test"))]
+pub fn texts(l: Lang) -> Vec<&'static str> {
+    let all = table(l).into_iter().flat_map(|t| t.values());
+    let forms = |s: &'static Said| match s {
+        Said::One(text) => std::slice::from_ref(text),
+        Said::Counted(forms) => forms,
+    };
+    all.flat_map(forms).map(String::as_str).collect()
+}
+
 /// Whole sentences, one after the other. Those left empty don't count.
 pub fn sentences(all: &[&str]) -> String {
     let all: Vec<_> = all.iter().copied().filter(|s| !s.is_empty()).collect();

@@ -51,6 +51,13 @@ pub struct Outer {
 }
 
 impl Loading {
+    /// Never ends.
+    #[cfg(test)]
+    pub fn made_up(path: PathBuf) -> Loading {
+        let (control, result) = (Default::default(), mpsc::channel().1);
+        Loading { path, encoding: NameEncoding::Auto, back: String::new(), control, result, nest: None }
+    }
+
     pub fn start(path: PathBuf, encoding: NameEncoding, password: Option<Password>, ctx: &egui::Context) -> Loading {
         let control = Arc::new(Control::default());
         let (send, result) = mpsc::channel();
@@ -790,7 +797,18 @@ impl Browser {
                 b.width = room(ui, b.label, b.width - more) + more;
             }
         }
-        let buttons = fitting(buttons, r.right() - 60.0 - x - 130.0);
+        let root = &self.tree.nodes[0];
+        let about = match self.on_disk {
+            true => self.path.display().to_string(),
+            false => format!("{}  ·  {}  ·  {}", self.format, count("{n} files", root.files, &[]), size(root.size)),
+        };
+        // What is said about an archive may need more room than in English. The buttons that go are in the menu too.
+        let mut least = 130.0;
+        if !self.on_disk && words::lang() != words::Lang::En {
+            let wide = ui.painter().layout_no_wrap(about.clone(), font(12.5), theme().muted).size().x;
+            least = (wide + 17.0).clamp(least, 240.0);
+        }
+        let buttons = fitting(buttons, r.right() - 60.0 - x - least);
         let mut right = r.right() - 60.0;
         let mut press = None;
         for b in buttons.iter().rev() {
@@ -819,11 +837,6 @@ impl Browser {
             Some(Press::Explorer) => *act = Some(Act::Explorer),
         }
         line(ui.painter(), pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), theme().ink, right - x - 12.0);
-        let root = &self.tree.nodes[0];
-        let about = match self.on_disk {
-            true => self.path.display().to_string(),
-            false => format!("{}  ·  {}  ·  {}", self.format, count("{n} files", root.files, &[]), size(root.size)),
-        };
         line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), theme().muted, right - x - 12.0);
     }
 

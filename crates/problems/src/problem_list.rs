@@ -13,11 +13,11 @@ pub const APP: &str = "Shoko";
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
     "app.rs", "app_test.rs", "band.rs", "browse.rs", "cab.rs", "checksum.rs", "control.rs", "copies.rs", "create.rs", "edit.rs", "error.rs",
-    "extract.rs", "format.rs", "guard.rs", "index.rs", "iso.rs", "jobs.rs", "late.rs", "lib.rs", "lzh.rs", "main.rs", "model.rs",
+    "extract.rs", "fits.rs", "format.rs", "guard.rs", "index.rs", "iso.rs", "jobs.rs", "late.rs", "lib.rs", "lzh.rs", "main.rs", "model.rs",
     "names.rs", "output.rs", "parts.rs", "pipeline.rs", "platform.rs", "preview.rs", "problem_list.rs",
     "problem_page.rs", "problems.rs", "problems_test.rs", "programs.rs", "rar.rs", "robot.rs", "sanitize.rs", "scene.rs",
     "secret.rs", "settings.rs", "sevenz.rs", "spool.rs", "stream.rs", "tarball.rs", "tidy.rs", "udf.rs", "updates.rs",
-    "zip.rs",
+    "words_test.rs", "zip.rs",
 ];
 #[cfg(test)]
 pub const SOURCES: &[&str] = &["src", "../app/src", "../core/src", "../look/src", "../shell/src"];

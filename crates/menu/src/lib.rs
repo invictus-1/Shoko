@@ -308,13 +308,28 @@ mod tests {
     #[test]
     fn explorer_can_use_it() {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-        use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
         let file = std::env::temp_dir().join(format!("shoko-menu-{}.zip", std::process::id()));
         std::fs::write(&file, "").unwrap();
-        let titles = unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+        for l in shoko_words::Lang::ALL {
+            shoko_words::set(l);
+            let titles = ARCHIVE_MENU.map(|i| tr(i.0));
+            assert!(
+                titles.iter().all(|t| !t.contains("||"))
+                    && (l == shoko_words::Lang::En || titles[0] != ARCHIVE_MENU[0].0)
+            );
+            assert_eq!(titles_of(&file, l), titles, "{l:?}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    fn titles_of(file: &std::path::Path, language: shoko_words::Lang) -> Vec<String> {
+        use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem};
+        unsafe {
             let mut out = std::ptr::null_mut();
             DllGetClassObject(&SHOKO, &IClassFactory::IID, &mut out).unwrap();
+            // It speaks the language of Windows, which is English in tests.
+            shoko_words::set(language);
             let menu: IExplorerCommand = IClassFactory::from_raw(out).CreateInstance(None).unwrap();
             let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None).unwrap();
             let items: IShellItemArray = SHCreateShellItemArrayFromShellItem(&item).unwrap();
@@ -331,8 +346,6 @@ mod tests {
                     break titles;
                 }
             }
-        };
-        std::fs::remove_file(file).unwrap();
-        assert_eq!(titles, ARCHIVE_MENU.map(|i| i.0));
+        }
     }
 }

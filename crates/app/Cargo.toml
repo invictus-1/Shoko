@@ -19,6 +19,8 @@ shoko-shell = { path = "../shell" }
 shoko-words = { path = "../words" }
 
 [dev-dependencies]
+shoko-core = { path = "../core", features = ["test"] }
+shoko-look = { path = "../look", features = ["test"] }
 shoko-words = { path = "../words", features = ["test"] }
 
 [lints]

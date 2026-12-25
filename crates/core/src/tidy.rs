@@ -366,6 +366,12 @@ pub struct Left {
 }
 
 impl Left {
+    /// For tests of what is said about it.
+    #[cfg(feature = "test")]
+    pub fn made_up(folder: &Path, archive: &Path, removable: bool) -> Left {
+        Left { folder: folder.to_owned(), archive: Some(archive.to_owned()), removable, note: PathBuf::new() }
+    }
+
     /// What happened, in one sentence.
     pub fn what(&self) -> String {
         let name = self.folder.file_name().unwrap_or_default().to_string_lossy();

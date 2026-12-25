@@ -161,6 +161,17 @@ impl Updates {
         self.state = State::Loading(Loading { release, file, result });
     }
 
+    /// One of each kind that has something to show.
+    #[cfg(test)]
+    pub fn states() -> Vec<State> {
+        let release = Release { version: "99.10.10".into(), sha256: String::new(), size: 9 };
+        let loading = Loading { release: release.clone(), file: PathBuf::new(), result: mpsc::channel().1 };
+        let failed = [tr("Shoko couldn't reach GitHub."), tr("The update's signature couldn't be fetched. Try again.")];
+        let mut all = vec![State::Idle, State::Newest, State::Nothing, State::Found(release), State::Loading(loading)];
+        all.extend(failed.map(|why| State::Failed(why.into())));
+        all
+    }
+
     pub fn progress(&self) -> f32 {
         match &self.state {
             State::Loading(l) => std::fs::metadata(&l.file).map_or(0.0, |m| m.len() as f32 / l.release.size as f32),

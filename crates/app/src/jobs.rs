@@ -393,6 +393,15 @@ impl Job {
         Job { task, batch, control, started: now, done, speed: 0.0, sample: (now, 0) }
     }
 
+    /// Never does anything.
+    #[cfg(test)]
+    pub fn made_up(mut task: Task) -> Job {
+        let batch = Arc::new(Batch::new(&task.archives().map(|a| a.clone()).unwrap_or_default()));
+        let now = Instant::now();
+        let (control, done) = (Default::default(), Default::default());
+        Job { task, batch, control, started: now, done, speed: 0.0, sample: (now, 0) }
+    }
+
     pub fn outcome(&self) -> Option<Outcome> {
         self.done.outcome.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

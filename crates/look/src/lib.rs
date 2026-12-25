@@ -4,6 +4,8 @@
 //! How Shoko looks: colours, fonts, the drawer chest, and the controls shared by the app and
 //! its installer. The first theme is the storehouse at night: warm charcoal, paper, and one seal-ink red.
 
+#[cfg(any(test, feature = "test"))]
+pub mod fits;
 mod scene;
 
 pub use scene::{Motif, SETTLED, scene, scene_as, scene_below, shade};

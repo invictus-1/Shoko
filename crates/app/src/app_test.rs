@@ -6,11 +6,15 @@
 use super::*;
 use eframe::App as _;
 
+#[path = "words_test.rs"]
+mod in_every_language;
+
 struct Desk {
     ctx: egui::Context,
     app: App,
     frame: eframe::Frame,
     time: f64,
+    size: egui::Vec2,
     /// A folder for one test.
     dir: PathBuf,
 }
@@ -37,6 +41,7 @@ impl Desk {
             app: App::bare(Shared::made_up(settings), small),
             frame: eframe::Frame::_new_kittest(),
             time: 0.0,
+            size: vec2(1000.0, 600.0),
             dir,
         }
     }
@@ -44,7 +49,7 @@ impl Desk {
     fn input(&mut self, minimized: bool) -> egui::RawInput {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
             time: Some(self.time),
             ..Default::default()
         };
@@ -54,6 +59,11 @@ impl Desk {
 
     /// One frame of a window that is seen.
     fn draw(&mut self, events: Vec<egui::Event>) {
+        drop(self.shapes(events));
+    }
+
+    /// The same, and what it is made of.
+    fn shapes(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
         let input = egui::RawInput { events, ..self.input(false) };
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(input, |ui| {
@@ -61,6 +71,7 @@ impl Desk {
             app.ui(ui, frame);
         });
         out.textures_delta.clear();
+        out.shapes
     }
 
     /// The same for a minimized one, where nothing is drawn. Returns what it asked of Windows.

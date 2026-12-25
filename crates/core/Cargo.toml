@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 # Every dependency needs a justification in docs/LIBRARIES.md.
+[features]
+# For the tests of the window, which show what is otherwise rare.
+test = []
+
 [dependencies]
 aes = "0.9"
 bzip2 = "0.6.1"
