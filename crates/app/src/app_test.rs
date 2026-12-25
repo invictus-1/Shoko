@@ -6,6 +6,8 @@
 use super::*;
 use eframe::App as _;
 
+#[path = "voice_test.rs"]
+mod for_a_screen_reader;
 #[path = "words_test.rs"]
 mod in_every_language;
 

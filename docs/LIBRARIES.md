@@ -24,6 +24,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `crc32fast` | Checksums | Rust | Hardware-accelerated, no known issues found. |
 | `jiff` 1.1 | ZIP local times | Rust | Replaced `chrono`, flagged unmaintained (RUSTSEC-2026-0543). |
 | `egui`, `eframe` 0.38 | The window | Rust, with unsafe inside for graphics | Native and small, no browser engine. Default features are off. |
+| `accesskit`, with `accesskit_winit`, `accesskit_windows`, `accesskit_consumer` | Telling screen readers what is in the window | Rust, calls Windows, with unsafe inside for that | Come with `eframe`, whose `accesskit` feature is on. It only does something once a screen reader asks. What a reader may press goes through `crates/look/src/voice.rs` first, so nothing behind a question can be pressed. Its Linux part (`atspi`, `zbus`) is in `Cargo.lock` but never built for Windows; `zvariant`, `zvariant_derive` and `zbus_names` in it are flagged unmaintained (RUSTSEC-2026-0370, -0372), no known hole. |
 | `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
 | `image` 0.25, with `png`, `zune-jpeg`, `gif`, `image-webp` | Quick look at pictures | Rust | The standard choice, and partly there already for copy and paste. Only six common formats are on, and it refuses pictures that need more than 512 MB. |
 | `minisign-verify` 0.2 | Checking that an update is really ours | Rust, a little unsafe, no dependencies | By the maker of minisign. Seikatsu uses it too. |

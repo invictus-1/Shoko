@@ -7,8 +7,10 @@
 #[cfg(any(test, feature = "test"))]
 pub mod fits;
 mod scene;
+pub mod voice;
 
 pub use scene::{Motif, SETTLED, scene, scene_as, scene_below, shade};
+pub use voice::{Ink, Loud, Named};
 
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Painter, Pos2, Rect, Response, Sense,
@@ -135,6 +137,7 @@ pub fn bold(size: f32) -> FontId {
 
 /// Sets up fonts and the theme.
 pub fn install(ctx: &egui::Context, theme: usize) {
+    ctx.add_plugin(voice::Voice::default());
     fonts(ctx);
     apply(ctx, theme);
 }
@@ -265,12 +268,15 @@ pub fn apply(ctx: &egui::Context, index: usize) {
 // ---------------------------------------------------------------- text
 
 /// One line, cut with "…" if it does not fit. Returns its width.
-pub fn line(p: &Painter, at: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+pub fn line(on: &impl Ink, at: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let p = on.ink();
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(8.0));
     let galley = p.layout_job(job);
     let size = galley.size();
-    p.galley(pos2(at.x, at.y - size.y / 2.0), galley, color);
+    let place = pos2(at.x, at.y - size.y / 2.0);
+    p.galley(place, galley, color);
+    on.words(Rect::from_min_size(place, size), text, &font);
     size.x
 }
 
@@ -287,13 +293,16 @@ fn fitted(p: &Painter, text: &str, font: &FontId, color: Color32, width: f32) ->
 }
 
 /// Like `line`, for Shoko's own words, which get smaller before anything is cut off. Returns the width.
-pub fn say(p: &Painter, at: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+pub fn say(on: &impl Ink, at: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let p = on.ink();
     let galley = fitted(p, text, &font, color, width);
     if galley.size().x > width {
-        return line(p, at, text, FontId::new(font.size * 0.75, font.family), color, width);
+        return line(on, at, text, FontId::new(font.size * 0.75, font.family), color, width);
     }
     let size = galley.size();
-    p.galley(pos2(at.x, at.y - size.y / 2.0), galley, color);
+    let place = pos2(at.x, at.y - size.y / 2.0);
+    p.galley(place, galley, color);
+    on.words(Rect::from_min_size(place, size), text, &font);
     size.x
 }
 
@@ -315,12 +324,14 @@ pub fn column(ui: &Ui, names: &[&str], least: f32) -> f32 {
 }
 
 /// Centred text that wraps. Returns its height.
-pub fn centered(p: &Painter, center: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+pub fn centered(on: &impl Ink, center: Pos2, text: &str, font: FontId, color: Color32, width: f32) -> f32 {
+    let p = on.ink();
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font.clone(), color, width);
     job.halign = egui::Align::Center;
     let galley = p.layout_job(job);
-    let height = galley.size().y;
+    let (wide, height) = (galley.size().x, galley.size().y);
     p.galley(pos2(center.x, center.y - height / 2.0), galley, color);
+    on.words(Rect::from_center_size(center, vec2(wide, height)), text, &font);
     height
 }
 
@@ -573,6 +584,7 @@ pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
     ui.painter().rect_filled(rect, 9.0, theme().bg);
     let widths = cells(ui, labels, rect.width());
     let mut x = 0.0;
+    let ui = &mut voice::group(ui, rect);
     for (i, (label, width)) in labels.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(rect.min + vec2(x, 0.0), vec2(width, rect.height())).shrink(3.0);
         x += width;
@@ -594,7 +606,9 @@ pub fn choice_at(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: &mut usize) {
     }
 }
 
-pub fn progress(p: &Painter, rect: Rect, done: f32, a: f32) {
+pub fn progress(on: &impl Ink, rect: Rect, done: f32, a: f32) {
+    let p = on.ink();
+    on.part(rect, done);
     p.rect_filled(rect, rect.height() / 2.0, alpha(theme().hover, a));
     let width = rect.width() * clamp01(done);
     if width >= 1.0 {

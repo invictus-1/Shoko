@@ -836,8 +836,8 @@ impl Browser {
             Some(Press::Refresh) => *act = Some(Act::Refresh),
             Some(Press::Explorer) => *act = Some(Act::Explorer),
         }
-        line(ui.painter(), pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), theme().ink, right - x - 12.0);
-        line(ui.painter(), pos2(x, r.center().y + 12.0), &about, font(12.5), theme().muted, right - x - 12.0);
+        line(ui, pos2(x, r.center().y - 9.0), &self.title(), bold(16.0), theme().ink, right - x - 12.0);
+        line(ui, pos2(x, r.center().y + 12.0), &about, font(12.5), theme().muted, right - x - 12.0);
     }
 
     /// The buttons along the top, left to right: words for what Shoko does with archives, drawings for
@@ -918,6 +918,7 @@ impl Browser {
         let edit = egui::TextEdit::singleline(&mut self.search).id(search).hint_text(tr("Search")).font(font(13.5));
         let edit = edit.align(Align2::LEFT_CENTER).margin(egui::Margin::symmetric(10, 4));
         let edited = ui.put(field, edit);
+        edited.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tr("Search")));
         crate::app::edit_menu(&edited, false);
         if edited.changed() {
             self.stale = true;
@@ -941,7 +942,7 @@ impl Browser {
         if !self.search.is_empty() {
             let text = count("{n} results for \"{search}\"", self.rows.len() as u64, &[("search", &self.search)]);
             line(
-                ui.painter(),
+                &Loud(ui),
                 pos2(x + 6.0, r.center().y - 2.0),
                 &text,
                 font(13.5),
@@ -985,8 +986,11 @@ impl Browser {
         let last = trail.len() - 1;
         for (i, (label, to)) in trail.into_iter().enumerate() {
             let at = pos2(x + 6.0, r.center().y - 2.0);
-            let width =
-                line(ui.painter(), at, &label, font(13.5), if i == last { theme().ink } else { theme().muted }, each);
+            // The others are buttons, with this as their name.
+            let width = match i == last {
+                true => line(ui, at, &label, font(13.5), theme().ink, each),
+                false => line(ui.painter(), at, &label, font(13.5), theme().muted, each),
+            };
             let cell = Rect::from_min_size(pos2(x, at.y - 14.0), vec2(width + 12.0, 28.0));
             x = cell.right() + 12.0;
             if i == last {
@@ -1020,7 +1024,7 @@ impl Browser {
         } else {
             format!("{}  ·  {}", count("{n} items selected", self.selected.len() as u64, &[]), size(self.total()))
         };
-        line(ui.painter(), pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
+        line(ui, pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
         if self.on_disk || matches!(self.format, Format::SevenZ | Format::Iso | Format::Single(_)) {
             return;
         }
@@ -1067,12 +1071,14 @@ impl Browser {
         let (mut go, mut flip) = (None, None);
         ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(8.0, 4.0))).id_salt("side"), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 30.0, self.side.len(), |ui, range| {
-                for &(id, depth) in &self.side[range] {
+            let folders = self.side.len();
+            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 30.0, folders, |ui, range| {
+                voice::list(ui, egui::Role::Tree, tr("Archive||the top folder in it"), folders);
+                for (at, &(id, depth)) in range.clone().zip(&self.side[range]) {
                     let node = &self.tree.nodes[id];
                     let (row, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                     let label = if id == 0 { tr("Archive||the top folder in it") } else { &node.name };
-                    hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, id == self.folder, label));
+                    voice::row(ui, &hit, egui::Role::TreeItem, at, id == self.folder, label);
                     background(ui.painter(), row, id == self.folder, hit.hovered(), hit.has_focus());
                     // Very deep folders stop indenting so their names stay visible.
                     let x = row.left() + 8.0 + depth.min(8) as f32 * 14.0;
@@ -1080,7 +1086,8 @@ impl Browser {
                     let arrow = Rect::from_center_size(pos2(x + 4.0, row.center().y), vec2(20.0, 30.0));
                     if id != 0 && node.folders {
                         chevron(ui.painter(), arrow.center(), open);
-                        if hit.double_clicked()
+                        if voice::folds(ui, &hit, open)
+                            || hit.double_clicked()
                             || hit.interact_pointer_pos().is_some_and(|p| hit.clicked() && arrow.contains(p))
                         {
                             flip = Some(id);
@@ -1253,7 +1260,7 @@ impl Browser {
         if self.rows.is_empty() {
             self.draw_band(ui, body, 0.0);
             let text = if self.search.is_empty() { tr("This folder is empty") } else { tr("Nothing matches") };
-            centered(ui.painter(), body.center(), text, font(14.0), theme().muted, body.width());
+            centered(&Loud(ui), body.center(), text, font(14.0), theme().muted, body.width());
             return;
         }
         let (mut click, mut open, mut pick, mut drag) = (None, None, None, false);
@@ -1268,13 +1275,13 @@ impl Browser {
                 area = area.vertical_scroll_offset(to);
             }
             let shown = area.show_rows(ui, ROW, self.rows.len(), |ui, range| {
+                voice::list(ui, egui::Role::ListBox, &self.title(), self.rows.len());
                 for row in range {
                     let id = self.rows[row];
                     let node = &self.tree.nodes[id];
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                     let hit = ui.interact(rect, ui.scope_id().with(("row", id)), Sense::CLICK | Sense::DRAG);
                     let chosen = self.selected.contains(&id);
-                    hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &node.name));
                     let p = ui.painter();
                     background(p, rect, chosen, hit.hovered() && !pulling, false);
                     let y = rect.center().y;
@@ -1295,6 +1302,20 @@ impl Browser {
                     } else {
                         ""
                     };
+                    if voice::listening(ui) {
+                        let kind = if node.is_dir { tr("Folder") } else { "" };
+                        let big = if self.on_disk && node.is_dir { String::new() } else { size(node.size) };
+                        let at = match self.search.is_empty() || node.parent == 0 {
+                            true => String::new(),
+                            false => self.tree.path(node.parent),
+                        };
+                        let parts = [&node.name, kind, tag, &big, &words::moment(&node.modified), &at];
+                        let parts: Vec<&str> = parts.into_iter().filter(|s| !s.is_empty()).collect();
+                        voice::row(ui, &hit, egui::Role::ListBoxOption, row, chosen, &parts.join(", "));
+                        if row == self.cursor {
+                            voice::here(ui, hit.id);
+                        }
+                    }
                     // English fits into what was always kept free for it.
                     let words = p.layout_no_wrap(tag.to_owned(), font(12.0), theme().accent_ink).size().x;
                     let words = if words::lang() == words::Lang::En { 60.0 } else { words.max(60.0) + 1.0 };

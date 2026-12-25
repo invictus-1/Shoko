@@ -1031,9 +1031,9 @@ impl App {
         let chest = Rect::from_center_size(pos2(x, top + 56.0), vec2(104.0, 104.0) * (1.0 + 0.08 * k));
         Chest { fill: clamp01(time * 2.2), open: [k, k * 0.5], alpha: 1.0 }.paint(ui.painter(), chest);
         let title = if hovering { tr("Let go||of the mouse button") } else { tr("Drop files here") };
-        centered(ui.painter(), pos2(x, top + 146.0), title, bold(26.0), theme().ink, full.width() - 40.0);
+        centered(ui, pos2(x, top + 146.0), title, bold(26.0), theme().ink, full.width() - 40.0);
         let about = tr("Archives open. Anything else gets packed into one.");
-        centered(ui.painter(), pos2(x, top + 180.0), about, font(14.5), theme().muted, full.width() - 40.0);
+        centered(ui, pos2(x, top + 180.0), about, font(14.5), theme().muted, full.width() - 40.0);
         // Side by side in the middle, each as wide as its words need.
         let words = [tr("Open archive"), tr("New archive"), tr("Browse folders")];
         let wide = words.map(|w| room(ui, w, 148.0));
@@ -1066,7 +1066,7 @@ impl App {
         }
         let width = (full.width() - 48.0).min(520.0);
         let mut row = Rect::from_min_size(pos2(x - width / 2.0, top + 300.0), vec2(width, 36.0));
-        line(ui.painter(), pos2(row.left() + 12.0, row.center().y), tr("Recent"), font(12.5), theme().muted, 200.0);
+        line(ui, pos2(row.left() + 12.0, row.center().y), tr("Recent"), font(12.5), theme().muted, 200.0);
         let clear = Rect::from_min_max(pos2(row.right() - room(ui, tr("Clear"), 64.0), row.top() + 4.0), row.max)
             .with_max_y(row.top() + 32.0);
         if button_at(ui, clear, tr("Clear"), Kind::Quiet, true, 1.0) {
@@ -1079,7 +1079,8 @@ impl App {
             row = row.translate(vec2(0.0, 36.0));
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let hit = ui.interact(row, ui.scope_id().with(path), Sense::click());
-            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_ref()));
+            let folder = jobs::parent(path).display().to_string();
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, {folder}")));
             if hit.hovered() || hit.has_focus() {
                 ui.painter().rect_filled(row, 8.0, theme().raised);
             }
@@ -1091,7 +1092,6 @@ impl App {
                 theme().ink,
                 width * 0.6,
             );
-            let folder = jobs::parent(path).display().to_string();
             let left = row.left() + used + 26.0;
             line(
                 ui.painter(),
@@ -1129,6 +1129,7 @@ impl App {
         let most = (ui.max_rect().height() - 64.0).max(120.0);
         let scroll = egui::ScrollArea::vertical().max_height(most).min_scrolled_height(most);
         let shown = modal.show(ui.ctx(), |ui| {
+            voice::cover(ui);
             let show = |ui: &mut Ui| {
                 let rect = ui.allocate_exact_size(size - vec2(48.0, 48.0), Sense::hover()).0;
                 content(ui, rect)
@@ -1646,6 +1647,8 @@ impl App {
                 // Three buttons need two rows.
                 let row = if left.removable { 42.0 } else { 0.0 };
                 let r = ui.allocate_exact_size(vec2(wide, all + row), Sense::hover()).0;
+                Loud(ui).words(r.with_max_y(r.top() + top), &left.what(), &font(13.0));
+                Loud(ui).words(r.with_min_y(r.top() + top), place.text(), &font(13.0));
                 ui.painter().galley(r.min, what, theme().ink);
                 ui.painter().galley(r.min + vec2(0.0, top), place, theme().muted);
                 let button = |x: f32, up: f32, w: f32| {
@@ -1714,8 +1717,8 @@ impl App {
                 let found = matches!(self.updates.state, State::Found(_));
                 let all = if found { wide.iter().sum::<f32>() + 12.0 } else { 0.0 };
                 let r = ui.allocate_exact_size(vec2(all.max(344.0), 92.0), Sense::hover()).0;
-                line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(16.0), theme().ink, r.width());
-                say(ui.painter(), pos2(r.left(), r.top() + 34.0), &about, font(13.0), theme().muted, r.width());
+                line(&Loud(ui), pos2(r.left(), r.top() + 10.0), &title, bold(16.0), theme().ink, r.width());
+                say(&Loud(ui), pos2(r.left(), r.top() + 34.0), &about, font(13.0), theme().muted, r.width());
                 let button = |x: f32, w: f32| Rect::from_min_size(pos2(r.left() + x, r.bottom() - 36.0), vec2(w, 36.0));
                 match &self.updates.state {
                     State::Found(release) => {
@@ -1742,7 +1745,7 @@ impl App {
                     }
                     _ => {
                         let bar = Rect::from_min_size(pos2(r.left(), r.bottom() - 22.0), vec2(r.width(), 8.0));
-                        progress(ui.painter(), bar, self.updates.progress(), 1.0);
+                        progress(ui, bar, self.updates.progress(), 1.0);
                     }
                 }
             });
@@ -1757,9 +1760,9 @@ impl App {
         Chest { open: searching(time), ..Default::default() }.paint(ui.painter(), chest);
         let name = loading.path.file_name().unwrap_or_default().to_string_lossy();
         let text = fill("Reading {name}", &[("name", &name)]);
-        centered(ui.painter(), full.center() + vec2(0.0, 20.0), &text, bold(17.0), theme().ink, full.width() - 60.0);
+        centered(&Loud(ui), full.center() + vec2(0.0, 20.0), &text, bold(17.0), theme().ink, full.width() - 60.0);
         let about = tr("This type has no file list, so Shoko has to read all of it.");
-        centered(ui.painter(), full.center() + vec2(0.0, 48.0), about, font(13.5), theme().muted, full.width() - 60.0);
+        centered(ui, full.center() + vec2(0.0, 48.0), about, font(13.5), theme().muted, full.width() - 60.0);
         let rect = Rect::from_center_size(full.center() + vec2(0.0, 96.0), vec2(room(ui, tr("Cancel"), 110.0), 38.0));
         if button_at(ui, rect, tr("Cancel"), Kind::Plain, true, 1.0) {
             self.loading = None;
@@ -1797,6 +1800,7 @@ impl App {
         let size = galley.size() + vec2(36.0, 24.0);
         let y = full.bottom() - 48.0 - size.y / 2.0 + (1.0 - ease_out(age * 5.0)) * 30.0;
         let rect = Rect::from_center_size(pos2(full.center().x, y), size);
+        voice::notice(ui.ctx(), rect, text);
         p.rect_filled(rect, 10.0, theme().hover);
         p.galley(rect.min + vec2(18.0, 12.0), galley, theme().ink);
     }
@@ -1833,16 +1837,19 @@ fn working(ui: &mut Ui, r: Rect, job: &mut Job, time: f32) {
     Chest { fill: done.unwrap_or(1.0), open, alpha: 1.0 }.paint(ui.painter(), chest);
     let x = chest.right() + 18.0;
     let width = r.right() - x;
-    line(ui.painter(), pos2(x, r.top() + 18.0), &job.title(), bold(16.0), theme().ink, width);
-    say(ui.painter(), pos2(x, r.top() + 44.0), &job.status(), font(13.0), theme().muted, width);
+    line(&Loud(ui), pos2(x, r.top() + 18.0), &job.title(), bold(16.0), theme().ink, width);
+    say(ui, pos2(x, r.top() + 44.0), &job.status(), font(13.0), theme().muted, width);
     let bar = Rect::from_min_size(pos2(r.left(), r.top() + 82.0), vec2(r.width(), 8.0));
-    progress(ui.painter(), bar, done.unwrap_or(0.0), 1.0);
+    match done {
+        Some(done) => progress(ui, bar, done, 1.0),
+        None => progress(ui.painter(), bar, 0.0, 1.0),
+    }
     if done.is_none() {
         let at = bar.left() + (bar.width() - 80.0) * (0.5 - 0.5 * (time * 2.2).cos());
         progress(ui.painter(), Rect::from_min_size(pos2(at, bar.top()), vec2(80.0, 8.0)), 1.0, 1.0);
     }
     let at = pos2(r.left(), bar.bottom() + 20.0);
-    line(ui.painter(), at, &job.control.current(), font(12.5), theme().faint, r.width());
+    line(ui, at, &job.control.current(), font(12.5), theme().faint, r.width());
     if job.batch.is_list() {
         let area = Rect::from_min_max(pos2(r.left(), r.top() + 126.0), pos2(r.right(), r.bottom() - 54.0));
         batch_list(ui, area, job);
@@ -1871,9 +1878,9 @@ fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure
     let labels = CLASH.map(|c| tr(c.0));
     let wide = choice_room(ui, &labels, 264.0);
     let title = count("{n} files are already there", clashes.len() as u64, &[]);
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
+    line(&Loud(ui), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
     let text = tr("Keep both gives the new one a number. Skip keeps yours.");
-    say(ui.painter(), pos2(r.left(), r.top() + 36.0), text, font(13.5), theme().muted, r.width());
+    say(ui, pos2(r.left(), r.top() + 36.0), text, font(13.5), theme().muted, r.width());
     let row = Rect::from_min_size(pos2(r.left(), r.top() + 58.0), vec2(r.width(), 36.0));
     let right = |row: Rect| Rect::from_min_max(pos2(row.right() - 12.0 - wide, row.top()), row.max - vec2(12.0, 0.0));
     let width = (r.width() - wide - 40.0).min(200.0);
@@ -1882,6 +1889,7 @@ fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure
     let same = picks.iter().all(|p| *p == picks[0]);
     let mut all = if same { picks[0] } else { usize::MAX };
     let before = all;
+    voice::about(ui, tr("All of them"));
     ui.push_id("all", |ui| choice_at(ui, right(row), &labels, &mut all));
     if all != before {
         picks.fill(all);
@@ -1904,8 +1912,9 @@ fn clashes_ui(ui: &mut Ui, r: Rect, clashes: &[Clash], picks: &mut [usize], sure
                     [("old", &about(&clash.old)), ("new", &about(&clash.new))];
                 let about = fill("Yours {old}  ·  New {new}", &with);
                 let (below, width) = if narrow { (25.0, all.width() - 24.0) } else { (11.0, width) };
-                say(ui.painter(), at + vec2(0.0, below), &about, font(12.0), theme().muted, width);
+                say(&Named(ui, &clash.name), at + vec2(0.0, below), &about, font(12.0), theme().muted, width);
                 let choice = right(row).shrink2(vec2(0.0, 9.0));
+                voice::about(ui, &clash.name);
                 ui.push_id(i, |ui| choice_at(ui, choice, &labels, &mut picks[i]));
             }
         });
@@ -1928,7 +1937,7 @@ fn batch_list(ui: &mut Ui, area: Rect, job: &Job) {
         }
         list.show_rows(ui, ROW, stages.len(), |ui, range| {
             for i in range {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                let (r, told) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                 let (text, color) = match stages[i] {
                     Stage::Waiting => (String::new(), theme().faint),
                     Stage::Working => (format!("{:.0}%", job.part().unwrap_or(0.0) * 100.0), theme().ink),
@@ -1937,7 +1946,10 @@ fn batch_list(ui: &mut Ui, area: Rect, job: &Job) {
                     Stage::Locked => (tr("locked").into(), theme().accent_ink),
                 };
                 let ink = if stages[i] == Stage::Working { theme().ink } else { theme().muted };
-                line(ui.painter(), r.left_center(), &job.batch.names[i], font(13.0), ink, r.width() - 80.0);
+                let name = &job.batch.names[i];
+                let all = if text.is_empty() { name.clone() } else { format!("{name}, {text}") };
+                told.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &all));
+                line(ui.painter(), r.left_center(), name, font(13.0), ink, r.width() - 80.0);
                 let right = r.right_center() - vec2(10.0, 0.0);
                 ui.painter().text(right, Align2::RIGHT_CENTER, text, font(12.5), color);
             }
@@ -1966,7 +1978,7 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
         ui.painter().line(mark, egui::Stroke::new(2.2, alpha(theme().chest, k)));
     }
     let x = chest.right() + 22.0;
-    line(ui.painter(), pos2(x, r.top() + 18.0), &outcome.title, bold(16.0), theme().ink, r.right() - x);
+    line(&Loud(ui), pos2(x, r.top() + 18.0), &outcome.title, bold(16.0), theme().ink, r.right() - x);
     let detail = match (good, outcome.detail.is_empty()) {
         (true, _) => outcome.detail.clone(),
         (false, true) => tr("Here is why:").into(),
@@ -1974,7 +1986,7 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
             format!("{}  ·  {}", count("{n} problems", outcome.problems.len() as u64, &[]), outcome.detail)
         }
     };
-    say(ui.painter(), pos2(x, r.top() + 44.0), &detail, font(13.0), theme().muted, r.right() - x);
+    say(&Loud(ui), pos2(x, r.top() + 44.0), &detail, font(13.0), theme().muted, r.right() - x);
     if !lines.is_empty() {
         let area = Rect::from_min_max(pos2(r.left(), r.top() + 76.0), pos2(r.right(), r.bottom() - 54.0));
         ui.painter().rect_filled(area, 9.0, theme().bg);
@@ -2070,12 +2082,12 @@ fn locked_title(path: &Path) -> String {
 }
 
 fn password_ui(ui: &mut Ui, r: Rect, d: &mut PasswordDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
+    line(ui, pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let (text, color) = match d.wrong {
         true => (tr("That password didn't work, or the archive is damaged."), theme().accent_ink),
         false => (tr("Type the password to continue."), theme().muted),
     };
-    say(ui.painter(), pos2(r.left(), r.top() + 42.0), text, font(14.0), color, r.width());
+    say(&Loud(ui), pos2(r.left(), r.top() + 42.0), text, font(14.0), color, r.width());
     let rect = Rect::from_min_size(pos2(r.left(), r.top() + 72.0), vec2(r.width(), 36.0));
     let field = password_field(ui, rect, &mut d.text, &mut d.hidden, tr("Password"));
     let go = answers(ui, r, tr("Unlock"), !d.text.is_empty());
@@ -2086,8 +2098,9 @@ fn password_ui(ui: &mut Ui, r: Rect, d: &mut PasswordDialog) -> Option<Answer> {
     Some(if go? { Answer::Unlock(Password::new(&d.text)) } else { Answer::Cancel })
 }
 
-/// `x` is where the field beside it begins.
+/// `x` is where the field beside it begins. Only painted: the field has this name itself.
 fn label(ui: &Ui, r: Rect, x: f32, y: f32, text: &str) {
+    voice::about(ui, text);
     say(ui.painter(), pos2(r.left(), y), text, font(13.5), theme().muted, x - r.left() - 8.0);
 }
 
@@ -2141,8 +2154,9 @@ fn exact(bytes: u64) -> String {
 }
 
 fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
+    line(ui, pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let text = ui.painter().layout(d.text.clone(), font(14.0), theme().muted, r.width());
+    Loud(ui).words(Rect::from_min_size(r.min + vec2(0.0, 36.0), text.size()), &d.text, &font(14.0));
     ui.painter().galley(pos2(r.left(), r.top() + 36.0), text, theme().muted);
     if let Some((label, other)) = &d.other {
         let rect = Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(room(ui, label, 164.0), 40.0));
@@ -2158,7 +2172,7 @@ fn ask_ui(ui: &mut Ui, r: Rect, d: &mut AskDialog) -> Option<Answer> {
 }
 
 fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
+    line(ui, pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let field =
         field(ui, Rect::from_min_size(pos2(r.left(), r.top() + 44.0), vec2(r.width(), 36.0)), tr("Name"), &mut d.text);
     if d.fresh && field.has_focus() {
@@ -2172,7 +2186,7 @@ fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {
     }
     let objection = d.objection();
     if let Some(text) = objection {
-        say(ui.painter(), pos2(r.left(), r.top() + 96.0), text, font(13.0), theme().accent_ink, r.width());
+        say(&Loud(ui), pos2(r.left(), r.top() + 96.0), text, font(13.0), theme().accent_ink, r.width());
     }
     let go = answers(ui, r, if d.old.is_some() { tr("Rename") } else { tr("Create") }, objection.is_none());
     if d.fresh || ui.memory(|m| m.focused().is_none()) {
@@ -2182,7 +2196,7 @@ fn name_ui(ui: &mut Ui, r: Rect, d: &mut NameDialog) -> Option<Answer> {
 }
 
 fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
+    line(ui, pos2(r.left(), r.top() + 10.0), &d.title, bold(18.0), theme().ink, r.width());
     let mut names: Vec<&str> = d.rows.iter().map(|r| r.0).collect();
     names.push(if d.sums.is_some() { tr("Compare") } else { "" });
     let side = column(ui, &names, 92.0);
@@ -2190,7 +2204,7 @@ fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
     let mut y = r.top() + 48.0;
     for (name, value) in &d.rows {
         label(ui, r, x, y, name);
-        line(ui.painter(), pos2(x, y), value, font(14.0), theme().ink, w);
+        line(&Named(ui, name), pos2(x, y), value, font(14.0), theme().ink, w);
         y += 26.0;
     }
     if let Some(sums) = &mut d.sums {
@@ -2209,9 +2223,9 @@ fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
         };
         let ready = matches!(sums.done, Some(Ok(_)));
         label(ui, r, x, y, "SHA-256");
-        line(ui.painter(), pos2(x, y), &sha, font(if ready { 11.5 } else { 14.0 }), theme().ink, w);
+        line(&Named(ui, "SHA-256"), pos2(x, y), &sha, font(if ready { 11.5 } else { 14.0 }), theme().ink, w);
         label(ui, r, x, y + 26.0, "CRC-32");
-        line(ui.painter(), pos2(x, y + 26.0), &crc, font(13.0), theme().ink, w);
+        line(&Named(ui, "CRC-32"), pos2(x, y + 26.0), &crc, font(13.0), theme().ink, w);
         y += 46.0;
         label(ui, r, x, y + 18.0, tr("Compare"));
         field(ui, Rect::from_min_size(pos2(x, y), vec2(w - 150.0, 36.0)), tr("Compare"), &mut d.compare);
@@ -2223,7 +2237,7 @@ fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
             t if t.len() == 64 || t.len() == 8 => (tr("Does not match"), theme().accent_ink),
             _ => (tr("Not a full checksum"), theme().accent_ink),
         };
-        say(ui.painter(), pos2(x + w - 138.0, y + 18.0), text, font(13.5), color, 138.0);
+        say(&Loud(ui), pos2(x + w - 138.0, y + 18.0), text, font(13.5), color, 138.0);
         let rect =
             Rect::from_min_size(pos2(r.left(), r.bottom() - 40.0), vec2(room(ui, tr("Copy SHA-256"), 136.0), 40.0));
         if button_at(ui, rect, tr("Copy SHA-256"), Kind::Plain, ready, 1.0) {
@@ -2242,7 +2256,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
         Some(s) => count("Extract {n} selected items", s.names.len() as u64, &[]),
         None => fill("Extract {name}", &[("name", &name)]),
     };
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
+    line(ui, pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
     let side = column(ui, &[tr("Into||which folder"), tr("If it exists")], 92.0);
     let (x, w) = (r.left() + side, r.width() - side);
     let (y, browse) = (r.top() + 42.0, room(ui, tr("Browse"), 84.0));
@@ -2278,7 +2292,7 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
 }
 
 fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) -> Option<Answer> {
-    line(ui.painter(), pos2(r.left(), r.top() + 10.0), tr("New archive"), bold(18.0), theme().ink, r.width());
+    line(ui, pos2(r.left(), r.top() + 10.0), tr("New archive"), bold(18.0), theme().ink, r.width());
     let names = [tr("Contents"), tr("Name"), tr("Save in"), tr("Format"), tr("Aim for"), tr("Parts"), tr("Password")];
     let side = column(ui, &names, 92.0);
     let (x, w) = (r.left() + side, r.width() - side);
@@ -2295,8 +2309,8 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     let (files, folder) = (room(ui, tr("Add files"), 92.0), room(ui, tr("Add folder"), 104.0));
     let (at_files, width) = (pos2(x + 2.0, y + 18.0), w - files - folder - 20.0);
     match d.files.is_empty() {
-        true => say(ui.painter(), at_files, &contents, font(14.0), theme().ink, width),
-        false => line(ui.painter(), at_files, &contents, font(14.0), theme().ink, width),
+        true => say(&Named(ui, tr("Contents")), at_files, &contents, font(14.0), theme().ink, width),
+        false => line(&Named(ui, tr("Contents")), at_files, &contents, font(14.0), theme().ink, width),
     };
     if button_at(ui, at(x + w - folder - 8.0 - files, y, files), tr("Add files"), Kind::Plain, true, 1.0) {
         d.add(rfd::FileDialog::new().set_parent(frame).pick_files().unwrap_or_default());
@@ -2331,7 +2345,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     let typed = !d.password.is_empty();
     if pack == Pack::Fast {
         let color = if typed { theme().accent_ink } else { theme().faint };
-        say(ui.painter(), pos2(x + 2.0, y + 18.0), tr("Only Zip and 7z can have a password"), font(14.0), color, w);
+        say(ui, pos2(x + 2.0, y + 18.0), tr("Only Zip and 7z can have a password"), font(14.0), color, w);
     } else {
         password_field(ui, at(x, y, w), &mut d.password, &mut d.hidden, tr("None||no password"));
         let about = match pack {
@@ -2339,7 +2353,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
             Pack::Zip => tr("No way back in without it. File names stay visible."),
             _ => tr("No way back in without it. File names are hidden too."),
         };
-        say(ui.painter(), pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
+        say(ui, pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
     }
 
     let objection = match Path::new(d.folder.trim()).is_absolute() {
@@ -2348,7 +2362,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     };
     if let Some(text) = &objection {
         let width = answer_places(ui, r, tr("Create"))[0].left() - r.left() - 12.0;
-        say(ui.painter(), pos2(r.left(), r.bottom() - 20.0), text, font(13.0), theme().accent_ink, width);
+        say(ui, pos2(r.left(), r.bottom() - 20.0), text, font(13.0), theme().accent_ink, width);
     }
     if !answers(ui, r, tr("Create"), objection.is_none())? {
         return Some(Answer::Cancel);

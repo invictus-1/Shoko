@@ -51,7 +51,7 @@ impl ProblemPage {
         let width = (full.width() - 64.0).min(640.0);
         let left = full.center().x - width / 2.0;
         let head = pos2(left, full.top() + 36.0);
-        line(ui.painter(), head, tr("Problems"), bold(24.0), theme().ink, 300.0);
+        line(ui, head, tr("Problems"), bold(24.0), theme().ink, 300.0);
         let wide = room(ui, tr("Back"), 92.0);
         let back = Rect::from_min_size(pos2(left + width - wide, head.y - 18.0), vec2(wide, 36.0));
         let mut close = button_at(ui, back, tr("Back"), Kind::Primary, true, 1.0);
@@ -104,7 +104,7 @@ impl ProblemPage {
                     clear = button_at(ui, button(first + 8.0, second), tr("Delete all"), Kind::Plain, true, 1.0);
                     if self.copied {
                         let at = pos2(r.left() + first + second + 24.0, r.center().y);
-                        line(ui.painter(), at, tr("Copied."), font(13.0), theme().muted, 100.0);
+                        line(&Loud(ui), at, tr("Copied."), font(13.0), theme().muted, 100.0);
                     }
                 }
                 title(ui, tr("Recording"));
@@ -114,7 +114,8 @@ impl ProblemPage {
                 if self.stuck {
                     let why = tr("That didn't work, so nothing has changed. Another program may be using the file with the \
                                list. Wait a moment and try again.");
-                    ui.add(egui::Label::new(RichText::new(why).size(13.0).color(theme().accent_ink)).wrap());
+                    let told = ui.add(egui::Label::new(RichText::new(why).size(13.0).color(theme().accent_ink)).wrap());
+                    ui.ctx().accesskit_node_builder(told.id, |n| n.set_live(egui::accesskit::Live::Assertive));
                 }
                 ui.add_space(32.0);
             });

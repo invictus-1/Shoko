@@ -116,3 +116,42 @@ fn every_page_has_room_in_every_language() {
     wrong.dedup();
     assert!(wrong.is_empty(), "{} don't fit\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// Every page tells its words and buttons to a screen reader, reads out what happened, and says how far it is.
+#[test]
+fn a_reader_is_told_every_page() {
+    use egui::accesskit::{Live, Role};
+    set(Lang::En);
+    let ctx = egui::Context::default();
+    shoko_look::install(&ctx, 0);
+    ctx.enable_accesskit();
+    let mut setup = made_up(std::path::Path::new("C:\\made up"));
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut time = 0.0;
+    let mut told = |screen: Screen, title: &str, button: &str| {
+        setup.screen = screen;
+        time += 10.0;
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(760.0, 480.0)));
+        let input = egui::RawInput { screen_rect: screen, time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut setup, ui, &mut frame));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let has = |role: Role, name: &str| nodes.iter().any(|(_, n)| n.role() == role && n.label() == Some(name));
+        assert!(has(Role::Heading, title) && has(Role::Button, "Minimize"), "{title}");
+        assert!(button.is_empty() || has(Role::Button, button), "{title}, {button}");
+        for (_, n) in &nodes {
+            let control = n.supports_action(egui::accesskit::Action::Focus);
+            assert!(!control || n.label().is_some_and(|l| !l.is_empty()));
+        }
+        nodes
+    };
+    told(Screen::Welcome, "Shoko 書庫", "Install");
+    let page = told(Screen::Options, "Options", "Install");
+    assert_eq!(page.iter().filter(|(_, n)| n.role() == Role::CheckBox && n.toggled().is_some()).count(), 4);
+    let page = told(Screen::Working, "Installing Shoko", "");
+    assert!(page.iter().any(|(_, n)| n.role() == Role::ProgressIndicator && n.numeric_value() == Some(50.0)));
+    let page = told(Screen::Failed("Shoko is busy.".into()), "That didn't work", "Try again");
+    let loud = |n: &egui::accesskit::Node| n.live() == Some(Live::Assertive) && n.value() == Some("Shoko is busy.");
+    assert!(page.iter().any(|(_, n)| loud(n)));
+    told(Screen::Done, "Shoko is ready", "Open Shoko");
+}

@@ -223,7 +223,7 @@ impl Setup {
             true => tr("Uninstall Shoko").to_owned(),
             false => format!("{}  ·  {VERSION}", tr("Shoko Setup")),
         };
-        line(ui.painter(), pos2(full.left() + 18.0, 20.0), &text, font(12.5), theme().muted, 300.0);
+        line(ui, pos2(full.left() + 18.0, 20.0), &text, font(12.5), theme().muted, 300.0);
         let busy = self.screen == Screen::Working;
         for (i, label) in [tr("Close"), tr("Minimize")].into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(full.right() - 46.0 * (i as f32 + 1.0), full.top()), vec2(46.0, 36.0));
@@ -255,13 +255,13 @@ impl Setup {
 
     // ------------------------------------------------------------ screens
 
-    fn words(&self, p: &Painter, full: Rect, age: f32, title: &str, about: &str) {
-        let x = full.center().x;
+    fn words(&self, ui: &Ui, full: Rect, age: f32, title: &str, about: &str) {
+        let (x, p) = (full.center().x, &Loud(ui));
         let k = ease_out(age / 0.5);
         centered(p, pos2(x, 276.0 + 12.0 * (1.0 - k)), title, bold(32.0), alpha(theme().ink, k), 700.0);
         let k = ease_out((age - 0.12) / 0.5);
         // Three lines begin where two would, so they stay clear of the title.
-        let high = p.layout(about.to_owned(), font(15.0), theme().muted, 560.0).size().y;
+        let high = ui.painter().layout(about.to_owned(), font(15.0), theme().muted, 560.0).size().y;
         let y = (298.0 + high / 2.0).max(320.0);
         centered(p, pos2(x, y + 10.0 * (1.0 - k)), about, font(15.0), alpha(theme().muted, k), 560.0);
     }
@@ -270,7 +270,7 @@ impl Setup {
         let buttons = (age - 0.3) / 0.45;
         if self.uninstall {
             let about = tr("Your archives and files are not touched.");
-            self.words(ui.painter(), full, age, tr("Remove Shoko?"), about);
+            self.words(ui, full, age, tr("Remove Shoko?"), about);
             let [keep, remove] = pair(ui, full, [tr("Keep Shoko"), tr("Remove||the whole app")]);
             if button_at(ui, keep, tr("Keep Shoko"), Kind::Plain, true, buttons) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -294,7 +294,7 @@ impl Setup {
                 tr("Install||button"),
             ),
         };
-        self.words(ui.painter(), full, age, "Shoko 書庫", &about);
+        self.words(ui, full, age, "Shoko 書庫", &about);
         let [options, go] = pair(ui, full, [tr("Options"), action]);
         if button_at(ui, options, tr("Options"), Kind::Plain, true, buttons) {
             self.go(Screen::Options);
@@ -306,7 +306,7 @@ impl Setup {
     fn options(&mut self, ui: &mut Ui, full: Rect, age: f32) {
         let k = |i: f32| ease_out((age - 0.05 * i) / 0.4);
         let x = full.center().x;
-        centered(ui.painter(), pos2(x, 130.0), tr("Options"), bold(24.0), alpha(theme().ink, k(0.0)), 600.0);
+        centered(ui, pos2(x, 130.0), tr("Options"), bold(24.0), alpha(theme().ink, k(0.0)), 600.0);
         let row = |y: f32, h: f32| Rect::from_center_size(pos2(x, y), vec2(500.0, h));
         let folder = row(186.0, 48.0);
         let wide = room(ui, tr("Change"), 84.0);
@@ -327,7 +327,8 @@ impl Setup {
         } else {
             self.places.dir.display().to_string()
         };
-        line(p, folder.left_top() + vec2(14.0, 33.0), &dir, font(13.5), alpha(theme().ink, k(1.0)), 464.0 - wide);
+        let named = Named(ui, tr("Install in||a folder"));
+        line(&named, folder.left_top() + vec2(14.0, 33.0), &dir, font(13.5), alpha(theme().ink, k(1.0)), 464.0 - wide);
         let change = Rect::from_center_size(folder.right_center() - vec2(8.0 + wide / 2.0, 0.0), vec2(wide, 34.0));
         // The copy in Shoko's own folder cannot move itself.
         if self.mode != Mode::Change && button_at(ui, change, tr("Change"), Kind::Plain, true, k(1.0)) {
@@ -370,9 +371,9 @@ impl Setup {
             (_, Some(_)) => tr("Updating Shoko"),
             _ => tr("Installing Shoko"),
         };
-        self.words(ui.painter(), full, age + 0.2, title, self.step());
+        self.words(ui, full, age + 0.2, title, self.step());
         let bar = Rect::from_center_size(pos2(full.center().x, 366.0), vec2(360.0, 8.0));
-        progress(ui.painter(), bar, self.shown, ease_out(age / 0.4));
+        progress(ui, bar, self.shown, ease_out(age / 0.4));
     }
 
     fn done(&mut self, ui: &mut Ui, full: Rect, age: f32) {
@@ -382,7 +383,7 @@ impl Setup {
                 true => fill("Open or unverified copies may remain in {folder}.", &[("folder", &r"%TEMP%\Shoko")]),
                 false => tr("Everything it added has been removed.").into(),
             };
-            self.words(ui.painter(), full, age, tr("Shoko is gone"), &about);
+            self.words(ui, full, age, tr("Shoko is gone"), &about);
             let rect = Rect::from_center_size(pos2(full.center().x, 406.0), vec2(room(ui, tr("Close"), 150.0), 44.0));
             if button_at(ui, rect, tr("Close"), Kind::Primary, true, buttons) || (buttons > 1.0 && enter(ui)) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -391,7 +392,7 @@ impl Setup {
         }
         if self.mode == Mode::Update {
             let about = fill("This is Shoko {version}.", &[("version", &VERSION)]);
-            self.words(ui.painter(), full, age - 0.2, tr("Shoko is up to date"), &about);
+            self.words(ui, full, age - 0.2, tr("Shoko is up to date"), &about);
             if age > 1.6 {
                 self.mode = Mode::Ask;
                 self.open_shoko(ui);
@@ -402,12 +403,12 @@ impl Setup {
             (true, _) => tr("Right-click a file and choose \"Show more options\" to find it."),
             _ => tr("Open it and drop some files on the window."),
         };
-        self.words(ui.painter(), full, age - 0.2, tr("Shoko is ready"), about);
+        self.words(ui, full, age - 0.2, tr("Shoko is ready"), about);
         if let Some(old) = &self.stays {
             let text = key("The old one was still open, so it stays in {folder}. You can delete that folder.");
             let text = fill(text, &[("folder", &old.display())]);
             let color = alpha(theme().muted, ease_out((age - 0.4) / 0.5));
-            centered(ui.painter(), pos2(full.center().x, 356.0), &text, font(13.0), color, 640.0);
+            centered(ui, pos2(full.center().x, 356.0), &text, font(13.0), color, 640.0);
         }
         let [close, default, start] =
             row(ui, full, 10.0, [(tr("Close"), 120.0), (tr("Make it the default"), 208.0), (tr("Open Shoko"), 148.0)]);
@@ -435,7 +436,7 @@ impl Setup {
     }
 
     fn failed(&mut self, ui: &mut Ui, full: Rect, age: f32, why: &str) {
-        self.words(ui.painter(), full, age, tr("That didn't work"), why);
+        self.words(ui, full, age, tr("That didn't work"), why);
         let [close, again] = pair(ui, full, [tr("Close"), tr("Try again")]);
         if button_at(ui, close, tr("Close"), Kind::Plain, true, (age - 0.3) / 0.4) {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -535,7 +536,7 @@ impl eframe::App for Setup {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme().bg);
         // Anywhere without a control moves the window.
-        if ui.interact(full, ui.scope_id().with("drag"), Sense::drag()).drag_started() {
+        if ui.interact(full, ui.scope_id().with("drag"), Sense::DRAG).drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }
         self.scene(ui.painter(), full, now);

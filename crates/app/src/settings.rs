@@ -290,6 +290,8 @@ pub fn open(page: &str) {
 
 struct Page<'a> {
     ui: &'a mut Ui,
+    /// What stands beside the next button is news.
+    loud: bool,
 }
 
 impl Page<'_> {
@@ -299,7 +301,7 @@ impl Page<'_> {
 
     fn title(&mut self, text: &str) {
         let r = self.row(50.0);
-        line(self.ui.painter(), pos2(r.left(), r.bottom() - 16.0), text, bold(16.0), theme().ink, r.width());
+        line(&*self.ui, pos2(r.left(), r.bottom() - 16.0), text, bold(16.0), theme().ink, r.width());
     }
 
     fn about(&mut self, text: &str) {
@@ -307,6 +309,7 @@ impl Page<'_> {
         let galley = self.ui.painter().layout(text.into(), font(12.5), theme().muted, width);
         let r = self.row(galley.size().y + 8.0);
         self.ui.painter().galley(r.min, galley, theme().muted);
+        self.ui.words(r, text, &font(12.5));
     }
 
     fn toggle(&mut self, label: &str, on: &mut bool) {
@@ -317,6 +320,7 @@ impl Page<'_> {
     fn choice(&mut self, label: &str, labels: &[&str], chosen: &mut usize) {
         let r = self.row(44.0);
         let side = column(self.ui, &[tr("Format"), tr("Aim for")], 92.0);
+        voice::about(self.ui, label);
         say(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, side - 2.0);
         let rect = Rect::from_min_max(pos2(r.left() + side, r.top() + 4.0), pos2(r.right(), r.bottom() - 4.0));
         self.ui.painter().rect_stroke(rect, 9.0, Stroke::new(1.0, theme().line), StrokeKind::Outside);
@@ -337,6 +341,7 @@ impl Page<'_> {
             // The other row has it.
             let before = now.checked_sub(4 * row).filter(|n| *n < 4).unwrap_or(usize::MAX);
             let mut here = before;
+            voice::about(self.ui, tr("Language"));
             choice_at(self.ui, place, names, &mut here);
             if here != before {
                 *chosen = all[4 * row + here];
@@ -348,7 +353,11 @@ impl Page<'_> {
     fn button(&mut self, label: &str, button: &str, kind: Kind, enabled: bool) -> bool {
         let r = self.row(44.0);
         let wide = room(self.ui, button, 132.0);
-        say(self.ui.painter(), pos2(r.left(), r.center().y), label, font(14.0), theme().ink, r.width() - wide - 18.0);
+        let (at, room) = (pos2(r.left(), r.center().y), r.width() - wide - 18.0);
+        match self.loud {
+            true => say(&Loud(self.ui), at, label, font(14.0), theme().ink, room),
+            false => say(&*self.ui, at, label, font(14.0), theme().ink, room),
+        };
         let rect = Rect::from_min_size(pos2(r.right() - wide, r.top() + 4.0), vec2(wide, 36.0));
         button_at(self.ui, rect, button, kind, enabled, 1.0)
     }
@@ -413,7 +422,7 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
     let width = (full.width() - 64.0).min(640.0);
     let left = full.center().x - width / 2.0;
     let head = pos2(left, full.top() + 36.0);
-    line(ui.painter(), head, tr("Settings"), bold(24.0), theme().ink, 300.0);
+    line(ui, head, tr("Settings"), bold(24.0), theme().ink, 300.0);
     let wide = room(ui, tr("Done"), 92.0);
     let done = Rect::from_min_size(pos2(left + width - wide, head.y - 18.0), vec2(wide, 36.0));
     let mut close = button_at(ui, done, tr("Done"), Kind::Primary, true, 1.0);
@@ -425,7 +434,7 @@ pub fn page(ui: &mut Ui, s: &mut Settings, updates: &mut Updates, active: bool) 
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(width);
-            let mut p = Page { ui };
+            let mut p = Page { ui, loud: false };
             p.title(tr("Theme"));
             p.themes(&mut s.theme);
 
@@ -504,7 +513,10 @@ fn update_rows(p: &mut Page, updates: &mut Updates) {
             (tr("Downloading, then Shoko restarts").into(), tr("Update now"), Kind::Primary, false)
         }
     };
-    if p.button(&text, button, kind, enabled) {
+    p.loud = !matches!(updates.state, State::Idle);
+    let pressed = p.button(&text, button, kind, enabled);
+    p.loud = false;
+    if pressed {
         let ctx = p.ui.ctx().clone();
         match &updates.state {
             State::Found(_) => updates.download(&ctx),
@@ -513,7 +525,7 @@ fn update_rows(p: &mut Page, updates: &mut Updates) {
     }
     if let State::Loading(_) = &updates.state {
         let r = p.row(16.0);
-        progress(p.ui.painter(), Rect::from_min_size(r.min, vec2(r.width(), 6.0)), updates.progress(), 1.0);
+        progress(&*p.ui, Rect::from_min_size(r.min, vec2(r.width(), 6.0)), updates.progress(), 1.0);
     }
 }
 

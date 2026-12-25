@@ -133,6 +133,7 @@ impl Preview {
         let full = ui.max_rect();
         let area = egui::Area::new(egui::Id::unique("preview")).order(egui::Order::Foreground).fixed_pos(full.min);
         area.show(ui.ctx(), |ui| {
+            voice::cover(ui);
             let back = ui.allocate_rect(full, egui::Sense::CLICK | egui::Sense::DRAG);
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(170));
             let card = full.shrink2(vec2(full.width() * 0.06, 24.0));
@@ -152,23 +153,23 @@ impl Preview {
             }
             let room = head.width() - 52.0 - close - open;
             let at = pos2(head.left() + 20.0, head.center().y);
-            let used = line(ui.painter(), at, &self.name, bold(15.5), theme().ink, room * 0.7);
+            let used = line(ui, at, &self.name, bold(15.5), theme().ink, room * 0.7);
             let about = match &self.state {
                 State::Picture(_, [w, h]) => format!("{w} × {h}  ·  {}", size(self.bytes)),
                 State::Text { cut: true, .. } => format!("{}  ·  {}", tr("only the beginning"), size(self.bytes)),
                 _ => size(self.bytes),
             };
-            line(ui.painter(), at + vec2(used + 14.0, 0.0), &about, font(12.5), theme().muted, room - used - 14.0);
+            line(ui, at + vec2(used + 14.0, 0.0), &about, font(12.5), theme().muted, room - used - 14.0);
 
             match &mut self.state {
                 State::Loading(_) if self.started.elapsed().as_millis() < 150 => {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                 }
                 State::Loading(_) => {
-                    centered(ui.painter(), body.center(), tr("Loading"), font(14.0), theme().muted, body.width());
+                    centered(&Loud(ui), body.center(), tr("Loading"), font(14.0), theme().muted, body.width());
                 }
                 State::Nothing(why) => {
-                    centered(ui.painter(), body.center(), why, font(14.0), theme().muted, body.width());
+                    centered(&Loud(ui), body.center(), why, font(14.0), theme().muted, body.width());
                 }
                 State::Picture(texture, _) => {
                     let room = texture.resolution_vec2() / ui.ctx().pixels_per_point();
@@ -183,7 +184,8 @@ impl Preview {
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                             let mut shown = text.as_str();
                             let edit = egui::TextEdit::multiline(&mut shown).font(font(13.5));
-                            ui.add(edit.frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                            let shown = ui.add(edit.frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                            shown.ctx.accesskit_node_builder(shown.id, |n| n.set_label(self.name.as_str()));
                         });
                     });
                 }
