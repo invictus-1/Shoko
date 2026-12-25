@@ -13,7 +13,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `tar` 0.4.46 | Tar headers | Rust | Past vulnerabilities were mostly in its unpack functions, which we never call. 0.4.45 and 0.4.46 fixed header-parsing bugs, so never go below 0.4.46. |
 | `sevenz-rust2` 0.27, `lzma-rust2` 0.26 | 7z, LZMA | Rust, a little unsafe in `lzma-rust2` | Active, can write 7z. A path-escape bug (fixed in 0.21.1) was in its extract helper, which we never call. Its multi-threaded reader can be made to use unlimited memory, so we split the stream ourselves. |
 | `bzip2`, `libbz2-rs-sys`, `ppmd-rust` | bz2, older 7z files | Rust ports, with unsafe inside | Come with `sevenz-rust2`. |
-| `rars` 0.13.2 | Opening RAR | Rust, unsafe only in one small module for fast math | Reads every RAR version, has limits for memory and headers, and never creates files for us. It is young (April 2026), large, and from one maintainer, so its version is pinned exactly, it runs behind crash catching, and it is fuzzed. The official RAR code is C++ with a history of serious holes. |
+| `rars` 0.13.4 | Opening RAR | Rust, unsafe only in one small module for fast math | Reads every RAR version, has limits for memory and headers, and never creates files for us. It is young (April 2026), large, and from one maintainer, so its version is pinned exactly, it runs behind crash catching, and it is fuzzed. The official RAR code is C++ with a history of serious holes. |
 | `chrono` | Comes with `rars` | Rust | Flagged unmaintained (RUSTSEC-2026-0543), no known hole. `rars` only uses it for local time. Goes as soon as `rars` drops it. |
 | `delharc` 0.8 | LZH decoding | Rust | Small. Its `chrono` feature is off. |
 | `lzxd` 0.2 | LZX in CAB files | Rust | Small. We read the CAB container ourselves, like ISO and UDF, which have no compression. |
@@ -27,7 +27,7 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `accesskit`, with `accesskit_winit`, `accesskit_windows`, `accesskit_consumer` | Telling screen readers what is in the window | Rust, calls Windows, with unsafe inside for that | Come with `eframe`, whose `accesskit` feature is on. It only does something once a screen reader asks. What a reader may press goes through `crates/look/src/voice.rs` first, so nothing behind a question can be pressed. Its Linux part (`atspi`, `zbus`) is in `Cargo.lock` but never built for Windows; `zvariant`, `zvariant_derive` and `zbus_names` in it are flagged unmaintained (RUSTSEC-2026-0370, -0372), no known hole. |
 | `arboard`, `clipboard-win` | Copy and paste | Rust, calls Windows | Come with `eframe`. |
 | `image` 0.25, with `png`, `zune-jpeg`, `gif`, `image-webp` | Quick look at pictures | Rust | The standard choice, and partly there already for copy and paste. Only six common formats are on, and it refuses pictures that need more than 512 MB. |
-| `minisign-verify` 0.2 | Checking that an update is really ours | Rust, a little unsafe, no dependencies | By the maker of minisign. Seikatsu uses it too. |
+| `minisign-verify` 0.3 | Checking that an update is really ours | Rust, a little unsafe, no dependencies | By the maker of minisign. Seikatsu uses it too. |
 | `rfd` 0.18 | Windows' own file pickers | Rust, calls Windows | Same version as Shorui and Ongaku. |
 | `windows` 0.62, `windows-core` 0.62, `raw-window-handle` 0.6 | Installer: shortcuts, registry, rounded corners. App: dragging files out, the Recycle Bin, opening settings pages, free memory | Rust, calls Windows | Microsoft's own bindings. Used in two files, see SECURITY.md. |
 
