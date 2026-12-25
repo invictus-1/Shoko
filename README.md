@@ -15,6 +15,7 @@ Free · No ads · No administrator needed
 - 👀 **Look before you unpack.** Press Space to see a picture or text file inside an archive.
 - 🖱️ **Works like a folder.** Drop files in, drag them out, rename, delete, copy and paste.
 - 🗂️ **Already have some of the files?** Replace, skip or keep both, for all of them or file by file.
+- 🌏 **English, Deutsch, Español, Русский, 中文, 日本語 and 한국어.**
 
 | Browse an archive | Press Space to look inside |
 |:---:|:---:|
