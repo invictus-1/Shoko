@@ -112,6 +112,37 @@ fn the_files_are_a_list() {
 
 /// No mouse reaches what is behind a question, and egui alone would let a reader press it.
 #[test]
+fn the_menu_key_opens_the_menu_of_a_file() {
+    let mut d = Desk::new(false);
+    for name in ["a.txt", "b.txt"] {
+        d.file(name);
+    }
+    d.open(d.dir.clone());
+    let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let menu = |t: &Told| t.find(Role::Button, tr("Show in File Explorer")).is_some();
+    // Nothing is chosen yet, so there is no file it could be about.
+    d.key(Key::Menu);
+    assert!(!menu(&d.told()));
+    for (k, modifiers) in [(Key::Menu, egui::Modifiers::NONE), (Key::F10, egui::Modifiers::SHIFT)] {
+        d.key(Key::ArrowDown);
+        let at = Told::name(d.told().focus()).to_owned();
+        assert!(at.contains(".txt"), "{at}");
+        d.told_after(vec![egui::Event::ModifiersChanged(modifiers), key(k, modifiers)]);
+        let t = d.told();
+        assert!(menu(&t), "{k:?}");
+        assert_eq!(Told::name(t.focus()), tr("Open"));
+        // The arrow keys belong to the menu, and Esc closes only that.
+        d.told_after(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        d.key(Key::ArrowDown);
+        assert_ne!(Told::name(d.told().focus()), tr("Open"));
+        d.key(Key::Escape);
+        let t = d.told();
+        assert!(!menu(&t));
+        assert_eq!((Told::name(t.focus()), t.focus().is_selected()), (at.as_str(), Some(true)));
+    }
+}
+
+#[test]
 fn a_question_covers_the_window() {
     let mut d = Desk::new(false);
     let t = d.told();

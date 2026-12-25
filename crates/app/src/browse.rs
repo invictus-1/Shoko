@@ -260,6 +260,8 @@ pub struct Browser {
     anchor: usize,
     cursor: usize,
     reveal: bool,
+    /// The row whose menu was opened with the keyboard, and whether that is still to be done.
+    menu: Option<(usize, bool)>,
     /// The selection rectangle, while it is pulled and until it has faded.
     band: Option<Band>,
     /// `anchor` and `cursor` from before it.
@@ -297,6 +299,7 @@ impl Browser {
             anchor: 0,
             cursor: 0,
             reveal: false,
+            menu: None,
             band: None,
             resting: (0, 0),
             expanded,
@@ -591,13 +594,16 @@ impl Browser {
                 Key::F5,
                 Key::Space,
                 Key::Delete,
+                Key::Menu,
+                Key::F10,
             ];
             let pressed: Vec<Key> = keys.into_iter().filter(|&k| i.key_pressed(k)).collect();
             let text =
                 i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None });
             (i.modifiers.command, i.modifiers.shift, pressed, text.collect::<String>())
         });
-        if !typing && ui.memory(|m| m.focused().is_some()) {
+        // An open menu has the keys to itself.
+        if egui::Popup::is_any_open(ui.ctx()) || !typing && ui.memory(|m| m.focused().is_some()) {
             return;
         }
         // Typing anywhere searches: the field takes the focus now and the typed text with it.
@@ -637,6 +643,12 @@ impl Browser {
                 }
                 Key::Delete if !typing && self.changeable() && !self.selected.is_empty() => {
                     *act = Some(Act::Delete);
+                    return;
+                }
+                // Like a right-click on the row the keyboard is on.
+                Key::Menu | Key::F10 if !typing && !self.selected.is_empty() && (shift || key == Key::Menu) => {
+                    self.menu = Some((self.cursor, true));
+                    self.reveal = true;
                     return;
                 }
                 Key::Space if !typing && !ctrl => {
@@ -1374,15 +1386,31 @@ impl Browser {
                             None => (drag, click) = (true, (!chosen).then_some(row)),
                         }
                     }
-                    hit.context_menu(|ui| {
+                    let mut menu = egui::Popup::context_menu(&hit);
+                    let keys = self.menu.filter(|m| m.0 == row && !hit.secondary_clicked());
+                    let new = keys.is_some_and(|m| m.1);
+                    if keys.is_some() {
+                        menu = menu.at_position(pos2(x, y));
+                    }
+                    if new {
+                        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+                    }
+                    let shown = menu.show(|ui| {
                         ui.set_min_width(170.0);
-                        for (label, p) in self.picks() {
-                            if ui.button(label).clicked() {
+                        for (i, (label, p)) in self.picks().into_iter().enumerate() {
+                            let button = ui.button(label);
+                            if new && i == 0 {
+                                button.request_focus();
+                            }
+                            if button.clicked() {
                                 pick = Some(p);
                                 ui.close();
                             }
                         }
                     });
+                    if self.menu.is_some_and(|m| m.0 == row) {
+                        self.menu = keys.filter(|_| shown.is_some()).map(|_| (row, false));
+                    }
                 }
             });
             offset = shown.state.clamped_offset().y;
