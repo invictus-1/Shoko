@@ -567,7 +567,7 @@
   "it is spread over several CAB files, which Shoko can't join": "它分布在多个 CAB 文件中，Shoko 无法合并",
   "it stays where it is, the Recycle Bin did not take it": "它留在原处，回收站没有接受",
   "its size is not what the archive says": "大小与压缩包中写的不一致",
-  "leaving out a file that cannot be read ({why})": "漏掉无法读取的文件（{why}）",
+  "leaving out a file that cannot be read ({why})": "跳过无法读取的文件（{why}）",
   "link, skipped": "链接，已跳过",
   "links and special files are not created": "不会创建链接和特殊文件",
   "links inside archives are not created": "不会创建压缩包中的链接",
