@@ -592,7 +592,7 @@
   "link, skipped": "Link, übersprungen",
   "links and special files are not created": "Links und besondere Dateien werden nicht angelegt",
   "links inside archives are not created": "Links in Archiven werden nicht angelegt",
-  "locked": "gesperrt",
+  "locked": "mit Passwort",
   "lost, the data before it is damaged": "verloren, die Daten davor sind beschädigt",
   "missing entry": "ein Eintrag fehlt",
   "more than {n} entries": [
@@ -683,7 +683,7 @@
     "{name} und {n} weitere"
   ],
   "{name} is in the Recycle Bin": "{name} ist im Papierkorb",
-  "{name} is locked": "{name} ist gesperrt",
+  "{name} is locked": "{name} ist mit Passwort geschützt",
   "{name} is missing": "{name} fehlt",
   "{name} is there already": "{name} gibt es dort schon",
   "{name} was saved as {saved}": "{name} wurde als {saved} gespeichert",
@@ -699,8 +699,8 @@
     "{n} Archive"
   ],
   "{n} archives are locked": [
-    "{n} Archiv ist gesperrt",
-    "{n} Archive sind gesperrt"
+    "{n} Archiv ist mit Passwort geschützt",
+    "{n} Archive sind mit Passwort geschützt"
   ],
   "{n} bytes": [
     "{n} Byte",

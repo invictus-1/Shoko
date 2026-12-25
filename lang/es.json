@@ -160,7 +160,7 @@
   "Drop files here": "Suelta archivos aquí",
   "Drop to add to {archive}": "Suelta para añadir a {archive}",
   "Each one gets its own folder, right beside it.": "Cada uno tiene su propia carpeta, justo al lado.",
-  "Enter||key": "Entrar",
+  "Enter||key": "Intro",
   "Everything it added has been removed.": "Se ha quitado todo lo que añadió.",
   "Extract": "Extraer",
   "Extract all": "Extraer todo",
@@ -455,7 +455,7 @@
   "This setup is damaged. Download it again.": "Este instalador está dañado. Descárgalo otra vez.",
   "This setup was built without Shoko inside.": "Este instalador se creó sin Shoko dentro.",
   "This type has no file list, so Shoko has to read all of it.": "Este tipo no tiene lista de archivos, así que Shoko tiene que leerlo entero.",
-  "Tidying up": "Ordenando",
+  "Tidying up": "Limpiando",
   "To unpack it, keep all parts in one folder and open {name}.": "Para extraerlo, deja todas las partes en una carpeta y abre {name}.",
   "Try again": "Intentar de nuevo",
   "Try again later. If it stays, download Shoko from its GitHub page.": "Inténtalo más tarde. Si sigue igual, descarga Shoko de su página de GitHub.",
@@ -592,7 +592,7 @@
   "link, skipped": "enlace, omitido",
   "links and special files are not created": "los enlaces y los archivos especiales no se crean",
   "links inside archives are not created": "los enlaces dentro de archivos comprimidos no se crean",
-  "locked": "bloqueado",
+  "locked": "con contraseña",
   "lost, the data before it is damaged": "perdido, los datos anteriores están dañados",
   "missing entry": "falta una entrada",
   "more than {n} entries": [
@@ -683,7 +683,7 @@
     "{name} y {n} más"
   ],
   "{name} is in the Recycle Bin": "{name} está en la Papelera de reciclaje",
-  "{name} is locked": "{name} está bloqueado",
+  "{name} is locked": "{name} está protegido con contraseña",
   "{name} is missing": "falta {name}",
   "{name} is there already": "{name} ya está ahí",
   "{name} was saved as {saved}": "{name} se guardó como {saved}",
@@ -699,8 +699,8 @@
     "{n} archivos comprimidos"
   ],
   "{n} archives are locked": [
-    "{n} archivo comprimido está bloqueado",
-    "{n} archivos comprimidos están bloqueados"
+    "{n} archivo comprimido está protegido con contraseña",
+    "{n} archivos comprimidos están protegidos con contraseña"
   ],
   "{n} bytes": [
     "{n} byte",

@@ -482,7 +482,7 @@
   "Western (CP437)": "西欧 (CP437)",
   "What it had unpacked so far is still here: {folder}": "途中まで展開したものがここに残っています: {folder}",
   "What went wrong lately": "最近起きた問題",
-  "What's locking this?": "何が使用中？",
+  "What's locking this?": "何が使っていますか？",
   "What's new": "新機能",
   "When something goes wrong, Shoko writes down what, where and when, so it's easier to fix. It never writes down names of archives, files or folders, or anything you typed. The list stays on this PC, and Shoko removes entries older than 30 days.": "問題が起きると、Shoko は直しやすいように、何が、どこで、いつ起きたかを記録します。アーカイブ、ファイル、フォルダーの名前や、入力した内容は決して記録しません。一覧はこの PC に残り、30 日より古い記録は Shoko が削除します。",
   "While Shoko is open, it asks GitHub for the newest version. Your files are never part of that.": "Shoko を開いている間、GitHub に最新バージョンを問い合わせます。あなたのファイルが関わることは決してありません。",
