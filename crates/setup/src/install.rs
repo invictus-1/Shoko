@@ -447,7 +447,7 @@ impl Trial {
         let id = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("shoko-{name}-{id}"));
         let mut places = Places::test(&root);
-        places.root = format!(r"Software\Shoko-selftest-{id}\");
+        places.root = format!(r"Software\Shoko-selftest-{name}-{id}\");
         Trial(root, places)
     }
 
