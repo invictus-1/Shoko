@@ -18,7 +18,7 @@ while todo:
         todo += [d["pkg"] for d in nodes[at]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
 
 texts, missing = {}, []
-for package in sorted((packages[i] for i in used if packages[i]["source"]), key=lambda p: p["name"]):
+for package in sorted((packages[i] for i in used if packages[i]["source"] or "vendor" in pathlib.Path(packages[i]["manifest_path"]).parts), key=lambda p: p["name"]):
     folder = pathlib.Path(package["manifest_path"]).parent
     label = f'{package["name"]} {package["version"]} ({package["license"]})'
     files = [f for f in sorted(folder.rglob("*")) if f.is_file() and len(f.relative_to(folder).parts) <= 2

@@ -1,13 +1,17 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/cli", "crates/look", "crates/app", "crates/setup", "crates/shell", "crates/menu", "crates/problems", "crates/words"]
-exclude = ["fuzz"]
+exclude = ["fuzz", "vendor"]
 
 [workspace.package]
 version = "0.12.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
+
+# Says which program each element belongs to, or a screen reader says typed letters twice. See its README.md.
+[patch.crates-io]
+accesskit_windows = { path = "vendor/accesskit_windows" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

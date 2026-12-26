@@ -248,3 +248,14 @@ fn every_control_has_a_name() {
     d.app.page = true;
     d.told();
 }
+
+/// Without our copy of its Windows part a reader says typed letters twice. After an update of AccessKit cargo would leave
+/// that copy out with no more than a warning.
+#[test]
+fn each_part_says_which_program_it_belongs_to() {
+    let lock = include_str!("../../../Cargo.lock");
+    let used = lock.split("[[package]]").find(|p| p.contains("name = \"accesskit_windows\"")).unwrap();
+    assert!(!used.contains("source = "), "not the one in vendor: {used}");
+    let copy = include_str!("../../../vendor/accesskit_windows/src/node.rs");
+    assert!(copy.contains("UIA_ProcessIdPropertyId => {"));
+}
