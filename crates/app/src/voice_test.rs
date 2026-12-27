@@ -240,10 +240,17 @@ fn every_control_has_a_name() {
     let a = d.app.browser.as_ref().unwrap().tree.nodes.iter().position(|n| n.name == "a.txt").unwrap();
     d.app.look(a, &ctx);
     d.until("the look", |app| app.preview.is_some());
-    std::thread::sleep(Duration::from_millis(200));
-    let t = d.told();
-    t.get(Role::Dialog, "a.txt");
-    assert!(t.0.nodes.iter().any(|(_, n)| n.role() == Role::MultilineTextInput && n.label() == Some("a.txt")));
+    // The text comes a moment later, on a full PC more than a moment.
+    let start = Instant::now();
+    loop {
+        let t = d.told();
+        t.get(Role::Dialog, "a.txt");
+        if t.0.nodes.iter().any(|(_, n)| n.role() == Role::MultilineTextInput && n.label() == Some("a.txt")) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the text never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     d.app.preview = None;
     d.app.page = true;
     d.told();

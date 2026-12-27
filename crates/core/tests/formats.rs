@@ -80,6 +80,92 @@ fn rar_copies_but_never_links() {
     assert!(files.is_empty() && report.problems.len() == 2, "{:?}", report.problems);
 }
 
+/// A number as RAR 5 writes it: seven bits a byte, the lowest first.
+fn vint(mut n: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    while n > 0x7f {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
+    }
+    out.push(n as u8);
+    out
+}
+
+/// What a made-up archive holds: a stored file, or a link with its kind and where it leads.
+enum Put<'a> {
+    File(&'a [u8]),
+    Link(usize, &'a str),
+}
+
+/// A RAR 5 archive made by hand.
+fn rar5(entries: &[(&str, Put)]) -> Vec<u8> {
+    let block = |fields: Vec<u8>| {
+        let sized = [vint(fields.len()), fields].concat();
+        [crc32fast::hash(&sized).to_le_bytes().to_vec(), sized].concat()
+    };
+    let text = |t: &str| [vint(t.len()), t.as_bytes().to_vec()].concat();
+    let mut all = [b"Rar!\x1a\x07\x01\x00".to_vec(), block(vec![1, 0, 0])].concat();
+    for (name, what) in entries {
+        let (data, extra) = match what {
+            Put::File(data) => (*data, Vec::new()),
+            Put::Link(kind, target) => {
+                let record = [vec![5], vint(*kind), vec![0], text(target)].concat();
+                (&[][..], [vint(record.len()), record].concat())
+            }
+        };
+        let flags = 2 | u8::from(!extra.is_empty());
+        let extra_size = if extra.is_empty() { Vec::new() } else { vint(extra.len()) };
+        let head = [vec![2, flags], extra_size, vint(data.len()), vec![4], vint(data.len()), vec![0x20]].concat();
+        let sum = crc32fast::hash(data).to_le_bytes().to_vec();
+        all.extend(block([head, sum, vec![0, 0], text(name), extra].concat()));
+        all.extend_from_slice(data);
+    }
+    all.extend(block(vec![5, 0, 0]));
+    all
+}
+
+/// The tricks of GHSA-xwq4-5cmw-jqfr: links to links that lead outside, and names with a drive in them.
+#[test]
+fn rar_links_never_lead_outside() {
+    let t = Temp::new();
+    let secret = t.0.join("secret.txt");
+    fs::write(&secret, "not yours").unwrap();
+    let full = secret.to_str().unwrap().replace('\\', "/");
+    let on_drive = format!("./{full}");
+    let (link, hard, copy) = (1, 4, 5);
+    let archive = t.0.join("rigged.rar");
+    let entries: Vec<(&str, Put)> = vec![
+        ("good.txt", Put::File(b"good")),
+        ("fine.txt", Put::Link(copy, "good.txt")),
+        ("a/b/up", Put::Link(link, "../..")),
+        ("up", Put::Link(hard, "a/b/up")),
+        ("1.txt", Put::Link(copy, "up/secret.txt")),
+        ("2.txt", Put::Link(copy, "up/../secret.txt")),
+        ("3.txt", Put::Link(copy, "../secret.txt")),
+        ("4.txt", Put::Link(copy, &full)),
+        ("5.txt", Put::Link(hard, &on_drive)),
+        ("6.txt", Put::Link(3, &on_drive)),
+        ("up/new.txt", Put::File(b"rigged")),
+        ("../new.txt", Put::File(b"rigged")),
+    ];
+    fs::write(&archive, rar5(&entries)).unwrap();
+    for (n, selection) in [None, only(&["1.txt", "3.txt", "5.txt", "up"])].into_iter().enumerate() {
+        let out = t.0.join(format!("out{n}"));
+        let all = selection.is_none();
+        let report =
+            extract(&archive, &out, &ExtractOptions { selection, ..options("") }, &Control::default()).unwrap();
+        for (name, sum) in contents(&out) {
+            assert!(sum != (9, crc32fast::hash(b"not yours")), "{name} was read from outside");
+        }
+        if all {
+            assert_eq!(names(&contents(&out)), ["fine.txt", "good.txt", "up/new.txt"]);
+        }
+        assert!(!report.problems.is_empty());
+        assert_eq!(fs::read(&secret).unwrap(), b"not yours");
+        assert!(!t.0.join("new.txt").exists());
+    }
+}
+
 #[test]
 fn rar_passwords_and_parts() {
     let wrong = |name: &str, password: &str| {

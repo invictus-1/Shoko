@@ -403,6 +403,32 @@ fn passwords() {
     assert!(!format!("{key:?}").contains("パス"));
 }
 
+/// Equal files must not look equal in a locked 7z, whether packed in groups or on their own.
+#[test]
+fn a_locked_7z_never_shows_equal_files() {
+    let t = Temp::new();
+    let root = t.join("twins");
+    fs::create_dir(&root).unwrap();
+    for (name, size, seed) in [("small", 5 << 20, 1), ("big", 17 << 20, 2)] {
+        for twin in ["a", "b"] {
+            fs::write(root.join(format!("{name}-{twin}.mp4")), noise(size, seed)).unwrap();
+        }
+    }
+    let repeats = |password: Option<Password>| {
+        let how = CreateOptions { lzma_level: 1, password, ..Default::default() };
+        let archive = t.join("twins.7z");
+        create_7z(&archive, std::slice::from_ref(&root), &how, &Control::default()).unwrap();
+        let raw = fs::read(&archive).unwrap();
+        let _ = fs::remove_file(&archive);
+        // The start of a 7z is 32 bytes long, everything after it lies on steps of 16.
+        let pieces = || raw[32..].as_chunks::<16>().0.iter();
+        let some: std::collections::HashSet<_> = pieces().step_by(4096).collect();
+        pieces().filter(|p| some.contains(p)).count() - some.len()
+    };
+    assert!(repeats(None) > 300, "without a password they do look equal, so this test can see it");
+    assert_eq!(repeats(Password::new("made up")), 0);
+}
+
 /// Old zip encryption, with a Shift-JIS password.
 #[test]
 fn old_zip_passwords_open() {

@@ -11,14 +11,14 @@ Nothing is added without an entry here. `Cargo.lock` pins exact versions.
 | `flate2` + `zlib-rs` | Deflate, gzip | Rust, with unsafe inside | Maintained by the Rust project and Trifecta Tech. One old denial-of-service bug, fixed in 2024. |
 | `zstd` 0.14 | Zstandard | **C** (Meta's libzstd) | The reference implementation. The Rust version, `ruzstd`, was passed over for speed (not measured here). |
 | `tar` 0.4.46 | Tar headers | Rust | Past vulnerabilities were mostly in its unpack functions, which we never call. 0.4.45 and 0.4.46 fixed header-parsing bugs, so never go below 0.4.46. |
-| `sevenz-rust2` 0.27, `lzma-rust2` 0.26 | 7z, LZMA | Rust, a little unsafe in `lzma-rust2` | Active, can write 7z. A path-escape bug (fixed in 0.21.1) was in its extract helper, which we never call. Its multi-threaded reader can be made to use unlimited memory, so we split the stream ourselves. |
+| `sevenz-rust2` 0.30, `lzma-rust2` 0.27 | 7z, LZMA | Rust, a little unsafe in `lzma-rust2` | Active, can write 7z. A path-escape bug (fixed in 0.21.1) was in its extract helper, which we never call. Its multi-threaded reader can be made to use unlimited memory, so we split the stream ourselves. |
 | `bzip2`, `libbz2-rs-sys`, `ppmd-rust` | bz2, older 7z files | Rust ports, with unsafe inside | Come with `sevenz-rust2`. |
-| `rars` 0.13.4 | Opening RAR | Rust, unsafe only in one small module for fast math | Reads every RAR version, has limits for memory and headers, and never creates files for us. It is young (April 2026), large, and from one maintainer, so its version is pinned exactly, it runs behind crash catching, and it is fuzzed. The official RAR code is C++ with a history of serious holes. |
+| `rars` 0.13.6 | Opening RAR | Rust, unsafe only in one small module for fast math | Reads every RAR version, has limits for memory and headers, and never creates files for us. It is young (April 2026), large, and from one maintainer, so its version is pinned exactly, it runs behind crash catching, and it is fuzzed. Versions before 0.13.6 could be led outside the folder by links (GHSA-xwq4-5cmw-jqfr). That never reached Shoko, which makes no links and checks every name itself; a test with a rigged archive keeps watch. The official RAR code is C++ with a history of serious holes. |
 | `chrono` | Comes with `rars` | Rust | Flagged unmaintained (RUSTSEC-2026-0543), no known hole. `rars` only uses it for local time. Goes as soon as `rars` drops it. |
 | `delharc` 0.8 | LZH decoding | Rust | Small. Its `chrono` feature is off. |
 | `lzxd` 0.2 | LZX in CAB files | Rust | Small. We read the CAB container ourselves, like ISO and UDF, which have no compression. |
 | `aes`, `ctr`, `hmac`, `sha1`, `pbkdf2` | Zip passwords | Rust, with unsafe inside for the processor's AES instructions | RustCrypto, the standard choice. SHA-1 is what the zip standard demands; its known weakness does not affect this use. |
-| `cbc`, `sha2` | 7z passwords, SHA-256 checksums | Rust, with unsafe inside | RustCrypto. Come with `sevenz-rust2`. Its default makes passwords quick to guess, so we set the same slowness as 7-Zip. |
+| `cbc`, `sha2` | 7z passwords, SHA-256 checksums | Rust, with unsafe inside | RustCrypto. Come with `sevenz-rust2`. We set the same slowness as 7-Zip ourselves, though it is the default since 0.30. |
 | `getrandom` 0.4 | Random numbers for encryption | Rust, calls Windows | Uses Windows' own generator. |
 | `encoding_rs` | Shift-JIS names | Rust | Firefox's decoder. |
 | `crc32fast` | Checksums | Rust | Hardware-accelerated, no known issues found. |

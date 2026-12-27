@@ -138,17 +138,16 @@ pub fn create_7z(
         (_, sevenz_rust2::Error::Io(e, _)) => Error::io(output, e),
         (_, e) => Error::corrupt(e),
     };
+    // As slow to guess as 7-Zip's own archives (19), said here so a change in the library can't weaken it.
     let key = options.password.as_ref().map(|p| {
         let mut aes = AesEncoderOptions::new(p.text().into());
-        // As slow to guess as 7-Zip's own archives. The library's default is far weaker.
         aes.num_cycles_power = 19;
         aes
     });
-    // Everything written goes through here. The key is shared, the starting point is always new.
+    // Everything written goes through here. The key is shared, the library starts each block at a new random point.
     let lock = |mut methods: Vec<EncoderConfiguration>| {
         if let Some(key) = &key {
-            let iv = AesEncoderOptions::new(key.password.clone()).iv;
-            methods.insert(0, AesEncoderOptions { iv, ..key.clone() }.into());
+            methods.insert(0, key.clone().into());
         }
         methods
     };
