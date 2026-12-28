@@ -25,6 +25,7 @@ shoko convert <archive> <output>          pack it again as .zip, .7z or .tar.zst
 
 Options:
   --direct                        unpack straight into the folder
+  --own                           always into a folder named after the archive
   --on-conflict rename|skip|overwrite
   --names auto|utf8|sjis|cp437    encoding of old filenames
   --level N                       compression level (zip and 7z 1-9, fast 1-19)
@@ -66,6 +67,7 @@ fn run() -> std::result::Result<bool, String> {
         match arg.to_str() {
             Some("--to") => to = value()?.into(),
             Some("--direct") => options.destination = Destination::Direct,
+            Some("--own") => options.destination = Destination::Own,
             Some("--password") => {
                 tell!("Password: ");
                 let mut line = String::new();

@@ -11,9 +11,10 @@ pub const EXTENSIONS: [&str; 21] = [
 ];
 
 /// Not translated yet. The last one makes no sense for files that are a 7z already.
-pub const ARCHIVE_MENU: [(&str, &str); 6] = [
+pub const ARCHIVE_MENU: [(&str, &str); 7] = [
     (key("Open"), ""),
     (key("Extract here"), "--extract-here"),
+    (key("Extract to own folder"), "--extract-own"),
     (key("Extract to..."), "--extract"),
     (key("Check for damage"), "--test"),
     (key("Add to new archive..."), "--add"),

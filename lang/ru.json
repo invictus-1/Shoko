@@ -179,8 +179,14 @@
   "Extract all": "Распаковать всё",
   "Extract here": "Распаковать сюда",
   "Extract selected": "Распаковать выбранное",
+  "Extract to own folder": "Распаковать в свою папку",
   "Extract to...": "Распаковать в...",
   "Extract {name}": "Распаковать {name}",
+  "Extract {n} archives": [
+    "Распаковать {n} архив",
+    "Распаковать {n} архива",
+    "Распаковать {n} архивов"
+  ],
   "Extract {n} selected items": [
     "Распаковать {n} выбранный элемент",
     "Распаковать {n} выбранных элемента",
@@ -255,6 +261,7 @@
   "Move the archive to the Recycle Bin when it's done": "После распаковки перемещать архив в Корзину",
   "Moving to the Recycle Bin": "Перемещение в Корзину",
   "Name": "Имя",
+  "Name every folder after its archive": "Назвать каждую папку по её архиву",
   "Naming a file or folder": "Переименование файла или папки",
   "Never names of your files or folders, or anything you typed. It stays on this PC.": "Никогда не записываются имена ваших файлов и папок и то, что вы вводили. Всё остаётся на этом компьютере.",
   "New archive": "Новый архив",
@@ -450,6 +457,7 @@
   "The window that asks for the password couldn't open, so nothing was dropped.": "Окно, которое спрашивает пароль, не открылось, поэтому ничего не было перенесено.",
   "Theme": "Тема",
   "Then move the archive to the Recycle Bin": "Затем переместить архив в Корзину",
+  "Then move the archives to the Recycle Bin": "Затем переместить архивы в Корзину",
   "There are other files with the same names here. Choose an empty folder in Options.": "Здесь есть другие файлы с такими же именами. Выберите пустую папку в разделе «Параметры».",
   "There is nothing here that can be dragged out.": "Здесь нет ничего, что можно перетащить наружу.",
   "There was nothing to unpack.": "Распаковывать было нечего.",

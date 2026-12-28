@@ -7,7 +7,9 @@
 //!     Shoko [archive]              browse
 //!     Shoko --settings             the settings page
 //!     Shoko --extract-here A...    unpack beside the archive
-//!     Shoko --extract A            ask where
+//!     Shoko --extract-own A...     the same, always into a folder named after the archive
+//!     Shoko --extract-into D A...  unpack into the folder D without asking
+//!     Shoko --extract A...         ask where
 //!     Shoko --convert A...         pack again as 7z, beside the archive
 //!     Shoko --test A...            check
 //!     Shoko --zip F...             compress beside the files, also --7z and --fast
@@ -33,6 +35,7 @@ mod spool;
 mod updates;
 
 use jobs::{Job, Pack, Task};
+use shoko_core::{Destination, ExtractOptions};
 use shoko_shell::Refusal;
 use shoko_words::{self as words, count, tr};
 use std::path::PathBuf;
@@ -48,7 +51,7 @@ fn main() -> eframe::Result {
 }
 
 /// What Explorer starts once for each selected file.
-const MENU: [&str; 7] = ["zip", "7z", "fast", "add", "extract-here", "convert", "test"];
+const MENU: [&str; 9] = ["zip", "7z", "fast", "add", "extract-here", "extract-own", "extract", "convert", "test"];
 
 fn how_to_refuse(verb: Option<&str>) -> Refusal {
     match verb {
@@ -62,8 +65,8 @@ fn how_to_refuse(verb: Option<&str>) -> Refusal {
 fn a_refusal_is_said_once_and_never_by_a_helper() {
     let how = |verbs: &[&str]| verbs.iter().map(|v| how_to_refuse(Some(v))).collect::<Vec<_>>();
     assert_eq!(how(&["ask-password", "ask-again", "ask-anyway"]), [Refusal::Silent; 3]);
-    assert_eq!(how(&MENU), [Refusal::Once; 7]);
-    assert_eq!(how(&["extract"]), [Refusal::Once]);
+    assert_eq!(how(&MENU), [Refusal::Once; 9]);
+    assert_eq!(how(&["extract-into"]), [Refusal::Once]);
     assert_eq!(how_to_refuse(None), Refusal::Message);
 }
 
@@ -109,6 +112,16 @@ fn run() -> eframe::Result {
         Some("extract-here") => {
             job(Task::ExtractHere { archives: args, options: settings.extract(), bin: settings.bin })
         }
+        Some("extract-own") => {
+            let options = ExtractOptions { destination: Destination::Own, ..settings.extract() };
+            job(Task::ExtractHere { archives: args, options, bin: settings.bin })
+        }
+        // From another program that asked for the folder itself. It passes all archives at once.
+        Some("extract-into") if args.len() > 1 => {
+            let into = args.remove(0);
+            job(Task::Extract { archives: args, into, options: settings.extract(), bin: settings.bin })
+        }
+        Some("extract-into") => app::Start::Home,
         Some("convert") => {
             let create = settings::effort(settings.level);
             job(Task::Convert { archives: args, into: None, options: Default::default(), create })
@@ -120,7 +133,7 @@ fn run() -> eframe::Result {
             late::follow();
             app::Start::Question(question, args.into_iter().next().unwrap_or_default())
         }
-        Some("extract") => args.into_iter().next().map_or(app::Start::Home, app::Start::AskExtract),
+        Some("extract") if !args.is_empty() => app::Start::AskExtract(args),
         verb => match verb.and_then(Pack::from_verb) {
             Some(pack) => {
                 let output = jobs::default_output(&args, pack);

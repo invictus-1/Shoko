@@ -153,8 +153,12 @@
   "Extract all": "全部解压",
   "Extract here": "解压到此处",
   "Extract selected": "解压选中项",
+  "Extract to own folder": "解压到单独的文件夹",
   "Extract to...": "解压到...",
   "Extract {name}": "解压 {name}",
+  "Extract {n} archives": [
+    "解压 {n} 个压缩包"
+  ],
   "Extract {n} selected items": [
     "解压选中的 {n} 项"
   ],
@@ -227,6 +231,7 @@
   "Move the archive to the Recycle Bin when it's done": "完成后把压缩包移到回收站",
   "Moving to the Recycle Bin": "移到回收站",
   "Name": "名称",
+  "Name every folder after its archive": "每个文件夹都用压缩包的名字",
   "Naming a file or folder": "命名文件或文件夹",
   "Never names of your files or folders, or anything you typed. It stays on this PC.": "绝不包含你的文件或文件夹名称，也不包含你输入的任何内容。只留在这台电脑上。",
   "New archive": "新建压缩包",
@@ -418,6 +423,7 @@
   "The window that asks for the password couldn't open, so nothing was dropped.": "询问密码的窗口无法打开，所以什么也没有放下。",
   "Theme": "主题",
   "Then move the archive to the Recycle Bin": "然后把压缩包移到回收站",
+  "Then move the archives to the Recycle Bin": "然后把这些压缩包移到回收站",
   "There are other files with the same names here. Choose an empty folder in Options.": "这里有其他同名文件。请在“选项”中选择空文件夹。",
   "There is nothing here that can be dragged out.": "这里没有可以拖出的内容。",
   "There was nothing to unpack.": "没有可以解压的内容。",

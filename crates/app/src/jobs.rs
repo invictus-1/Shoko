@@ -49,8 +49,9 @@ pub enum Task {
         /// Move each archive to the Recycle Bin once everything in it came out.
         bin: bool,
     },
+    /// All of them into one folder. Several still don't get mixed, see `apart`.
     Extract {
-        archive: PathBuf,
+        archives: Vec<PathBuf>,
         into: PathBuf,
         options: ExtractOptions,
         bin: bool,
@@ -106,15 +107,21 @@ impl Task {
     /// For work that goes through several archives, which ones.
     fn archives(&mut self) -> Option<&mut Vec<PathBuf>> {
         match self {
-            Task::ExtractHere { archives, .. } | Task::Test { archives, .. } | Task::Convert { archives, .. } => {
-                Some(archives)
-            }
+            Task::ExtractHere { archives, .. }
+            | Task::Extract { archives, .. }
+            | Task::Test { archives, .. }
+            | Task::Convert { archives, .. } => Some(archives),
             _ => None,
         }
     }
 
     /// The same work again with a password, only for the archives that were locked.
     pub fn unlock(mut self, locked: &[(PathBuf, String)], password: Option<Password>) -> Task {
+        let several = self.archives().map_or(0, |a| a.len());
+        if let Some(options) = self.options() {
+            // The only locked one of several gets the same place as the others did.
+            options.destination = apart(options.destination, several);
+        }
         if let Some(archives) = self.archives() {
             *archives = locked.iter().map(|(path, _)| path.clone()).collect();
         }
@@ -432,11 +439,12 @@ impl Job {
     pub fn title(&self) -> String {
         let several = |a: &[PathBuf]| a.len() as u64;
         match &self.task {
-            Task::ExtractHere { archives, .. } if archives.len() > 1 => {
+            Task::ExtractHere { archives, .. } | Task::Extract { archives, .. } if archives.len() > 1 => {
                 count("Unpacking {n} archives", several(archives), &[])
             }
-            Task::ExtractHere { archives, .. } => fill("Unpacking {name}", &[("name", &named_only(&archives[0]))]),
-            Task::Extract { archive, .. } => fill("Unpacking {name}", &[("name", &named_only(archive))]),
+            Task::ExtractHere { archives, .. } | Task::Extract { archives, .. } => {
+                fill("Unpacking {name}", &[("name", &named_only(&archives[0]))])
+            }
             Task::Peek { file, .. } => fill("Opening {name}", &[("name", &named_only(file))]),
             Task::Create { output, .. } => fill("Creating {name}", &[("name", &named_only(output))]),
             Task::Test { archives, .. } if archives.len() > 1 => count("Checking {n} archives", several(archives), &[]),
@@ -561,31 +569,40 @@ fn throw_away(files: &[PathBuf]) -> Outcome {
     }
 }
 
+/// Several archives straight into one folder would end up as one big mess.
+fn apart(wanted: Destination, archives: usize) -> Destination {
+    if archives > 1 && wanted == Destination::Direct { Destination::Smart } else { wanted }
+}
+
+/// `into`: beside each archive if there is none.
+fn unpack_all(
+    archives: &[PathBuf],
+    into: Option<&Path>,
+    mut options: ExtractOptions,
+    bin: bool,
+    started: Instant,
+    batch: &Batch,
+    control: &Control,
+) -> Outcome {
+    options.destination = apart(options.destination, archives.len());
+    let binned = AtomicUsize::new(0);
+    let mut outcome = many(archives, Verb::Unpacked, started, batch, control, |a| {
+        let mut report = told(Problem::Unpack, extract(a, into.unwrap_or(parent(a)), &options, control))?;
+        binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
+        Ok(report)
+    });
+    outcome.binned(binned.into_inner())
+}
+
 fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
     let started = Instant::now();
     match task {
         Task::Bin { files, .. } => throw_away(&files),
-        Task::ExtractHere { archives, mut options, bin } => {
-            // Several archives in one folder would end up as one big mess.
-            if archives.len() > 1 {
-                options.destination = Destination::Smart;
-            }
-            let binned = AtomicUsize::new(0);
-            let mut outcome = many(&archives, Verb::Unpacked, started, batch, control, |a| {
-                let mut report = told(Problem::Unpack, extract(a, parent(a), &options, control))?;
-                binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
-                Ok(report)
-            });
-            outcome.binned(binned.into_inner())
+        Task::ExtractHere { archives, options, bin } => {
+            unpack_all(&archives, None, options, bin, started, batch, control)
         }
-        Task::Extract { archive, into, options, bin } => {
-            let binned = AtomicUsize::new(0);
-            let mut outcome = many(&[archive], Verb::Unpacked, started, batch, control, |a| {
-                let mut report = told(Problem::Unpack, extract(a, &into, &options, control))?;
-                binned.fetch_add((bin && finish_off(a, &options, &mut report)).into(), Relaxed);
-                Ok(report)
-            });
-            outcome.binned(binned.into_inner())
+        Task::Extract { archives, into, options, bin } => {
+            unpack_all(&archives, Some(&into), options, bin, started, batch, control)
         }
         Task::Convert { archives, into, options, create } => {
             let mut outcome = many(&archives, Verb::Converted, started, batch, control, |a| {

@@ -1106,6 +1106,30 @@ fn own_folders_follow_the_conflict_rule() {
     }
 }
 
+/// Also when there is one folder in it already, or a single file.
+#[test]
+fn a_folder_named_after_the_archive_every_time() {
+    let t = Temp::new();
+    zip_with(&t.join("one.zip"), &[(b"docs/a.txt", b"1"), (b"docs/b.txt", b"2")]);
+    zip_with(&t.join("loose.zip"), &[(b"a.txt", b"1"), (b"b.txt", b"2")]);
+    fs::write(t.join("note.txt.zst"), zstd::bulk::compress(b"3", 1).unwrap()).unwrap();
+    let own = ExtractOptions { destination: Destination::Own, ..Default::default() };
+    for (archive, folder, files) in [
+        ("one.zip", "one", &["docs/a.txt", "docs/b.txt"][..]),
+        ("loose.zip", "loose", &["a.txt", "b.txt"]),
+        ("note.txt.zst", "note.txt", &["note.txt"]),
+    ] {
+        let out = t.join("out");
+        let report = x(&t.join(archive), &out, &own).unwrap();
+        assert_eq!(report.output, out.join(folder));
+        assert!(files.iter().all(|f| out.join(folder).join(f).is_file()), "{archive}: {files:?}");
+        // What is there already stays as it is.
+        let again = x(&t.join(archive), &out, &own).unwrap().output;
+        assert_eq!(again, out.join(format!("{folder} (2)")));
+    }
+    assert_eq!(fs::read_dir(t.join("out")).unwrap().count(), 6, "no leftovers");
+}
+
 #[test]
 fn a_new_folder_never_takes_the_place_of_a_file() {
     let t = Temp::new();

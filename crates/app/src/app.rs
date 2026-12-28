@@ -42,7 +42,7 @@ pub enum Start {
     Home,
     Settings,
     Browse(PathBuf),
-    AskExtract(PathBuf),
+    AskExtract(Vec<PathBuf>),
     AskCreate(Vec<PathBuf>),
     /// For the Shoko in the middle of a drop.
     Question(Question, PathBuf),
@@ -50,9 +50,12 @@ pub enum Start {
 }
 
 struct ExtractDialog {
-    archive: PathBuf,
+    /// Never empty.
+    archives: Vec<PathBuf>,
     into: String,
     smart: bool,
+    /// Only asked for several: a folder named after each, also where the archive has one of its own.
+    own: bool,
     conflict: usize,
     encoding: NameEncoding,
     password: Option<Password>,
@@ -225,14 +228,15 @@ enum Dialog {
 impl Dialog {
     fn extract(
         s: &Settings,
-        archive: PathBuf,
+        archives: Vec<PathBuf>,
         encoding: NameEncoding,
         password: Option<Password>,
         selection: Option<Selection>,
     ) -> Dialog {
-        let into = jobs::parent(&archive).display().to_string();
-        let bin = selection.is_none().then_some(s.bin);
-        Dialog::Extract(ExtractDialog { archive, into, smart: s.tidy, conflict: 0, encoding, password, selection, bin })
+        let into = jobs::parent(&archives[0]).display().to_string();
+        let (bin, smart, own) = (selection.is_none().then_some(s.bin), s.tidy, false);
+        let conflict = 0;
+        Dialog::Extract(ExtractDialog { archives, into, smart, own, conflict, encoding, password, selection, bin })
     }
     fn create(s: &Settings, files: Vec<PathBuf>) -> Dialog {
         let mut dialog = CreateDialog {
@@ -391,8 +395,9 @@ impl App {
             Start::Home => {}
             Start::Settings => app.page = true,
             Start::Browse(path) => app.load(path, NameEncoding::Auto, None, &cc.egui_ctx),
-            Start::AskExtract(path) => {
-                app.dialog = Some(Dialog::extract(&app.settings, path, NameEncoding::Auto, None, None))
+            Start::AskExtract(archives) => {
+                let archives = jobs::whole(&archives);
+                app.dialog = Some(Dialog::extract(&app.settings, archives, NameEncoding::Auto, None, None))
             }
             Start::AskCreate(files) => app.dialog = Some(Dialog::create(&app.settings, files)),
             Start::Question(question, archive) => app.dialog = Some(Dialog::question(question, &archive)),
@@ -943,7 +948,7 @@ impl App {
             Act::Info => self.info(),
             Act::Compress => self.dialog = Some(Dialog::create(&self.settings, browser.chosen())),
             Act::Extract(_) if browser.on_disk => match &jobs::whole(&browser.chosen())[..] {
-                [one] => self.dialog = Some(Dialog::extract(&self.settings, one.clone(), encoding, None, None)),
+                [one] => self.dialog = Some(Dialog::extract(&self.settings, vec![one.clone()], encoding, None, None)),
                 archives => {
                     let (options, bin) = (self.settings.extract(), self.settings.bin);
                     self.start(Task::ExtractHere { archives: archives.to_vec(), options, bin });
@@ -965,7 +970,7 @@ impl App {
             }
             Act::Extract(selection) => {
                 let (home, nested) = (browser.home(), browser.outer.is_some());
-                let mut dialog = Dialog::extract(&self.settings, archive, encoding, password, selection);
+                let mut dialog = Dialog::extract(&self.settings, vec![archive], encoding, password, selection);
                 if let Dialog::Extract(d) = &mut dialog {
                     d.into = home.display().to_string();
                     d.bin = d.bin.filter(|_| !nested);
@@ -1418,7 +1423,7 @@ impl eframe::App for App {
             text.extend(self.job.iter().flat_map(|j| j.batch.names.iter().cloned().chain([j.title()])));
             match &self.dialog {
                 Some(Dialog::Create(d)) => text.extend([d.folder.clone(), d.name.clone()]),
-                Some(Dialog::Extract(d)) => text.extend([d.into.clone(), d.archive.display().to_string()]),
+                Some(Dialog::Extract(d)) => text.extend([d.into.clone(), d.archives[0].display().to_string()]),
                 Some(Dialog::Password(d)) => text.push(d.title.clone()),
                 Some(Dialog::Ask(d)) => text.push(d.title.clone()),
                 _ => {}
@@ -2251,9 +2256,11 @@ fn info_ui(ui: &mut Ui, r: Rect, d: &mut InfoDialog) -> Option<Answer> {
 }
 
 fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame) -> Option<Answer> {
-    let name = d.archive.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = d.archives[0].file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let several = d.archives.len() > 1;
     let title = match &d.selection {
         Some(s) => count("Extract {n} selected items", s.names.len() as u64, &[]),
+        None if several => count("Extract {n} archives", d.archives.len() as u64, &[]),
         None => fill("Extract {name}", &[("name", &name)]),
     };
     line(ui, pos2(r.left(), r.top() + 10.0), &title, bold(18.0), theme().ink, r.width());
@@ -2270,10 +2277,19 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
     let rect = Rect::from_min_size(pos2(x, y + 48.0), vec2(w, 36.0));
     choice_at(ui, rect, &[tr("Keep both"), tr("Skip"), tr("Replace"), tr("Let me choose")], &mut d.conflict);
     let row = Rect::from_min_size(pos2(r.left(), y + 100.0), vec2(r.width(), 32.0));
-    toggle_at(ui, row, tr("Keep loose files together in their own folder"), &mut d.smart, 1.0);
+    if several {
+        toggle_at(ui, row, tr("Name every folder after its archive"), &mut d.own, 1.0);
+    } else {
+        toggle_at(ui, row, tr("Keep loose files together in their own folder"), &mut d.smart, 1.0);
+    }
     if let Some(bin) = &mut d.bin {
         let row = row.translate(vec2(0.0, 36.0));
-        toggle_at(ui, row, tr("Then move the archive to the Recycle Bin"), bin, 1.0);
+        let text = if several {
+            tr("Then move the archives to the Recycle Bin")
+        } else {
+            tr("Then move the archive to the Recycle Bin")
+        };
+        toggle_at(ui, row, text, bin, 1.0);
     }
     let into = PathBuf::from(d.into.trim());
     let valid = into.is_absolute();
@@ -2281,14 +2297,19 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
         return Some(Answer::Cancel);
     }
     let options = ExtractOptions {
-        destination: if d.smart { Destination::Smart } else { Destination::Direct },
+        destination: match (several, d.own, d.smart) {
+            (true, true, _) => Destination::Own,
+            (true, false, _) | (false, _, true) => Destination::Smart,
+            (false, _, false) => Destination::Direct,
+        },
         conflict: [Conflict::Rename, Conflict::Skip, Conflict::Overwrite, Conflict::Ask][d.conflict],
         encoding: d.encoding,
         password: d.password.clone(),
         selection: d.selection.clone(),
         ..Default::default()
     };
-    Some(Answer::Go(Box::new(Task::Extract { archive: d.archive.clone(), into, options, bin: d.bin.unwrap_or(false) })))
+    let (archives, bin) = (d.archives.clone(), d.bin.unwrap_or(false));
+    Some(Answer::Go(Box::new(Task::Extract { archives, into, options, bin })))
 }
 
 fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) -> Option<Answer> {

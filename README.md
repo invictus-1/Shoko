@@ -88,6 +88,9 @@ and make folders. Drag files out of the window, or copy and paste them.
 Space shows a picture or text file without unpacking it. Archives inside archives open with a click. Drop several
 archives to unpack them all, each into its own folder. One click turns a rar or zip into a 7z.
 
+The right-click menu unpacks one archive or many: here, into a folder named after each archive, or where you choose.
+Other programs can name the folder themselves: `Shoko.exe --extract-into <folder> <archive>...`.
+
 Folders on your PC have the basics too: rename, new folder, and delete, which goes to the Recycle Bin. "Delete
 archive" does the same for the archive you have open.
 

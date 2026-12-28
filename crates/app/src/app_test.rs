@@ -119,11 +119,73 @@ impl Desk {
 
     fn extract(&self, archive: PathBuf, conflict: Conflict) -> Task {
         let options = ExtractOptions { destination: Destination::Direct, conflict, ..Default::default() };
-        Task::Extract { archive, into: self.dir.join("into"), options, bin: false }
+        Task::Extract { archives: vec![archive], into: self.dir.join("into"), options, bin: false }
     }
 
     fn names(&self) -> Vec<String> {
         self.app.browser.iter().flat_map(|b| b.tree.nodes.iter().skip(1).map(|n| n.name.clone())).collect()
+    }
+}
+
+/// Runs one job without a window and says what is in `out` then.
+fn unpacked(d: &Desk, task: Task) -> (Outcome, Vec<String>) {
+    let job = Job::start(task);
+    assert!(job.finishes_cleanly_within(Duration::from_secs(30)));
+    let mut all = vec![];
+    let mut look = vec![d.dir.join("out")];
+    while let Some(folder) = look.pop() {
+        for at in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+            if at.is_dir() {
+                look.push(at);
+            } else {
+                all.push(at.strip_prefix(d.dir.join("out")).unwrap().display().to_string());
+            }
+        }
+    }
+    all.sort();
+    (job.outcome().unwrap(), all)
+}
+
+#[test]
+fn several_archives_into_one_folder_stay_apart() {
+    let d = Desk::new(true);
+    let (a, b) = (d.file("a.txt"), d.file("b.txt"));
+    let archives = vec![d.zip("one.zip", &[a.clone(), b.clone()]), d.zip("two.zip", &[a, b])];
+    let options = |destination| ExtractOptions { destination, ..Default::default() };
+    let into = d.dir.join("out");
+    for destination in [Destination::Direct, Destination::Smart, Destination::Own] {
+        let (archives, into) = (archives.clone(), into.clone());
+        let task = Task::Extract { archives, into: into.clone(), options: options(destination), bin: false };
+        let (outcome, files) = unpacked(&d, task);
+        assert!(outcome.problems.is_empty() && !outcome.cancelled);
+        assert_eq!(files, [r"one\a.txt", r"one\b.txt", r"two\a.txt", r"two\b.txt"], "{destination:?}");
+        std::fs::remove_dir_all(into).unwrap();
+    }
+    // One alone goes where it was asked to.
+    let task =
+        Task::Extract { archives: archives[..1].to_vec(), into, options: options(Destination::Direct), bin: false };
+    assert_eq!(unpacked(&d, task).1, ["a.txt", "b.txt"]);
+}
+
+/// The only one of several that had a password is unpacked later, and alone.
+#[test]
+fn the_locked_one_of_several_gets_its_folder_too() {
+    let options = || ExtractOptions { destination: Destination::Direct, ..Default::default() };
+    let (one, two): (PathBuf, PathBuf) = ("C:\\one.zip".into(), "C:\\two.zip".into());
+    let locked = [(two.clone(), String::new())];
+    for (archives, place) in [(vec![one, two.clone()], Destination::Smart), (vec![two], Destination::Direct)] {
+        let tasks = [
+            Task::ExtractHere { archives: archives.clone(), options: options(), bin: false },
+            Task::Extract { archives, into: "C:\\out".into(), options: options(), bin: false },
+        ];
+        for task in tasks {
+            let (Task::ExtractHere { archives, options, .. } | Task::Extract { archives, options, .. }) =
+                task.unlock(&locked, None)
+            else {
+                panic!()
+            };
+            assert_eq!((archives.len(), options.destination), (1, place));
+        }
     }
 }
 

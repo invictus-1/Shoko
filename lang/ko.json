@@ -153,8 +153,12 @@
   "Extract all": "모두 풀기",
   "Extract here": "여기에 풀기",
   "Extract selected": "선택 항목 풀기",
+  "Extract to own folder": "별도의 폴더에 풀기",
   "Extract to...": "압축 풀 위치 선택...",
   "Extract {name}": "{name} 압축 풀기",
+  "Extract {n} archives": [
+    "압축 파일 {n}개 풀기"
+  ],
   "Extract {n} selected items": [
     "선택한 {n}개 항목 압축 풀기"
   ],
@@ -227,6 +231,7 @@
   "Move the archive to the Recycle Bin when it's done": "끝나면 압축 파일을 휴지통으로 이동",
   "Moving to the Recycle Bin": "휴지통으로 이동",
   "Name": "이름",
+  "Name every folder after its archive": "모든 폴더에 압축 파일 이름 붙이기",
   "Naming a file or folder": "파일이나 폴더 이름 지정",
   "Never names of your files or folders, or anything you typed. It stays on this PC.": "파일이나 폴더의 이름, 입력한 내용은 절대 담지 않아요. 이 PC에만 있어요.",
   "New archive": "새 압축 파일",
@@ -418,6 +423,7 @@
   "The window that asks for the password couldn't open, so nothing was dropped.": "암호를 묻는 창을 열 수 없어서 아무것도 놓지 않았어요.",
   "Theme": "테마",
   "Then move the archive to the Recycle Bin": "그다음 압축 파일을 휴지통으로 이동",
+  "Then move the archives to the Recycle Bin": "그다음 압축 파일들을 휴지통으로 이동",
   "There are other files with the same names here. Choose an empty folder in Options.": "여기에 이름이 같은 다른 파일이 있어요. 옵션에서 빈 폴더를 선택하세요.",
   "There is nothing here that can be dragged out.": "여기에는 밖으로 끌 수 있는 항목이 없어요.",
   "There was nothing to unpack.": "압축을 풀 항목이 없었어요.",

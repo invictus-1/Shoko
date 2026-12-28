@@ -170,7 +170,7 @@ fn dialogs(l: &mut Look) {
     let ctx = l.d.ctx.clone();
     for (bin, selection) in [(true, None), (false, Some(Selection { names: HashSet::from(["a".into()]), skip: 0 }))] {
         let settings = Settings { bin, ..Default::default() };
-        l.dialog(Dialog::extract(&settings, zip.clone(), NameEncoding::Auto, None, selection), "extract");
+        l.dialog(Dialog::extract(&settings, vec![zip.clone()], NameEncoding::Auto, None, selection), "extract");
     }
     for pack in 0..Pack::ALL.len() {
         for password in ["", "made up"] {
@@ -240,7 +240,9 @@ fn small_windows_have_room() {
             match show {
                 0 => {
                     let settings = Settings { bin: true, ..Default::default() };
-                    l.dialog(Dialog::extract(&settings, "C:\\a.zip".into(), NameEncoding::Auto, None, None), "extract");
+                    for archives in [vec!["C:\\a.zip".into()], vec!["C:\\a.zip".into(), "C:\\b.zip".into()]] {
+                        l.dialog(Dialog::extract(&settings, archives, NameEncoding::Auto, None, None), "extract");
+                    }
                 }
                 1 => {
                     for pack in 0..Pack::ALL.len() {

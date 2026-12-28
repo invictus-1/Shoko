@@ -86,7 +86,7 @@ impl Places {
     /// own type and `*`. Both use the same key name, so Explorer should show only the first.
     pub fn menus(&self) -> Vec<(String, &'static [(&'static str, &'static str)])> {
         let archive = |e: &&str| {
-            let items = if matches!(*e, ".7z" | ".cb7") { &ARCHIVE_MENU[..5] } else { &ARCHIVE_MENU[..] };
+            let items = if matches!(*e, ".7z" | ".cb7") { &ARCHIVE_MENU[..6] } else { &ARCHIVE_MENU[..] };
             (self.class(&format!(r"SystemFileAssociations\{e}\shell\Shoko")), items)
         };
         let mut menus: Vec<_> = EXTENSIONS.iter().map(archive).collect();
@@ -679,7 +679,8 @@ fn forget(roaming: &Path, local: &Path) {
     let spool = local.join("spool");
     if trusted(&spool) {
         // Someone may swap a folder for a link right now, so nothing goes but files with Shoko's own names.
-        for job in ["zip", "7z", "fast", "add", "extract-here", "convert", "test", "problems"] {
+        for job in ["zip", "7z", "fast", "add", "extract-here", "extract-own", "extract", "convert", "test", "problems"]
+        {
             if !trusted(&spool.join(job)) {
                 continue;
             }

@@ -65,6 +65,8 @@ pub enum Destination {
     /// One top-level folder in the archive is used as is; anything else gets its own folder.
     #[default]
     Smart,
+    /// Always a folder named after the archive, whatever is in it.
+    Own,
     /// Straight into the given folder.
     Direct,
 }
@@ -137,7 +139,11 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
     let archive = &Format::first_part(archive);
     let format = Format::detect(archive)?;
     let _held = platform::hold_folders(into, true).map_err(|e| Error::io(into, e))?;
-    let direct = options.destination == Destination::Direct || matches!(format, Format::Single(_));
+    let direct = match options.destination {
+        Destination::Direct => true,
+        Destination::Smart => matches!(format, Format::Single(_)),
+        Destination::Own => false,
+    };
     // Unpack into a private folder first, then look at what came out. This works for every
     // format without reading the archive twice, and a job that stops leaves nothing behind.
     let work = make_dir(into, &crate::tidy::work_name("unpacking")?)?;
@@ -155,7 +161,8 @@ pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &
             let done = if direct {
                 join(&work, into, &rule, &mut report).map(|()| into.to_owned())
             } else {
-                settle(&work, into, &Format::stem(archive), &rule, &mut report)
+                let own = options.destination == Destination::Own;
+                settle(&work, into, &Format::stem(archive), own, &rule, &mut report)
             };
             report.output = match done {
                 Ok(place) => place,
@@ -325,9 +332,10 @@ fn files_in(path: &Path) -> u64 {
 }
 
 /// Moves the unpacked result to its final place and returns that place.
-fn settle(work: &Path, into: &Path, stem: &str, rule: &Rule, report: &mut Report) -> Result<PathBuf> {
+fn settle(work: &Path, into: &Path, stem: &str, own: bool, rule: &Rule, report: &mut Report) -> Result<PathBuf> {
     let found: Vec<_> = fs::read_dir(work).map_err(|e| Error::io(work, e))?.take(2).collect();
     if let [Ok(only)] = found.as_slice()
+        && !own
         && only.file_type().is_ok_and(|t| t.is_dir())
         && let Some(name) = only.file_name().to_str()
     {

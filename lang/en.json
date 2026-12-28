@@ -51,6 +51,10 @@
     "Deleting {n} item",
     "Deleting {n} items"
   ],
+  "Extract {n} archives": [
+    "Extract {n} archive",
+    "Extract {n} archives"
+  ],
   "Extract {n} selected items": [
     "Extract {n} selected item",
     "Extract {n} selected items"

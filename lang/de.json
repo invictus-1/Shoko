@@ -166,8 +166,13 @@
   "Extract all": "Alles entpacken",
   "Extract here": "Hier entpacken",
   "Extract selected": "Auswahl entpacken",
+  "Extract to own folder": "In eigenen Ordner entpacken",
   "Extract to...": "Entpacken nach...",
   "Extract {name}": "{name} entpacken",
+  "Extract {n} archives": [
+    "{n} Archiv entpacken",
+    "{n} Archive entpacken"
+  ],
   "Extract {n} selected items": [
     "{n} ausgewähltes Element entpacken",
     "{n} ausgewählte Elemente entpacken"
@@ -241,6 +246,7 @@
   "Move the archive to the Recycle Bin when it's done": "Das Archiv danach in den Papierkorb verschieben",
   "Moving to the Recycle Bin": "In den Papierkorb verschieben",
   "Name": "Name",
+  "Name every folder after its archive": "Jeden Ordner nach seinem Archiv benennen",
   "Naming a file or folder": "Eine Datei oder einen Ordner benennen",
   "Never names of your files or folders, or anything you typed. It stays on this PC.": "Niemals Namen deiner Dateien oder Ordner oder etwas, das du getippt hast. Es bleibt auf diesem PC.",
   "New archive": "Neues Archiv",
@@ -434,6 +440,7 @@
   "The window that asks for the password couldn't open, so nothing was dropped.": "Das Fenster, das nach dem Passwort fragt, ließ sich nicht öffnen, deshalb wurde nichts abgelegt.",
   "Theme": "Design",
   "Then move the archive to the Recycle Bin": "Danach das Archiv in den Papierkorb verschieben",
+  "Then move the archives to the Recycle Bin": "Danach die Archive in den Papierkorb verschieben",
   "There are other files with the same names here. Choose an empty folder in Options.": "Hier liegen andere Dateien mit denselben Namen. Wähl in den Optionen einen leeren Ordner.",
   "There is nothing here that can be dragged out.": "Hier gibt es nichts, das sich herausziehen lässt.",
   "There was nothing to unpack.": "Es gab nichts zu entpacken.",

@@ -153,8 +153,12 @@
   "Extract all": "すべて展開",
   "Extract here": "ここに展開",
   "Extract selected": "選択したものを展開",
+  "Extract to own folder": "専用のフォルダーに展開",
   "Extract to...": "展開先を選ぶ...",
   "Extract {name}": "{name} を展開",
+  "Extract {n} archives": [
+    "{n} 個のアーカイブを展開"
+  ],
   "Extract {n} selected items": [
     "選択した {n} 個の項目を展開"
   ],
@@ -227,6 +231,7 @@
   "Move the archive to the Recycle Bin when it's done": "終わったらアーカイブをごみ箱に移動する",
   "Moving to the Recycle Bin": "ごみ箱への移動",
   "Name": "名前",
+  "Name every folder after its archive": "どのフォルダーにもアーカイブの名前を付ける",
   "Naming a file or folder": "ファイルやフォルダーの名前の変更",
   "Never names of your files or folders, or anything you typed. It stays on this PC.": "ファイルやフォルダーの名前、入力した内容は決して含まれません。この PC に残ります。",
   "New archive": "新しいアーカイブ",
@@ -418,6 +423,7 @@
   "The window that asks for the password couldn't open, so nothing was dropped.": "パスワードを尋ねるウィンドウを開けなかったため、何もドロップされませんでした。",
   "Theme": "テーマ",
   "Then move the archive to the Recycle Bin": "その後アーカイブをごみ箱に移動する",
+  "Then move the archives to the Recycle Bin": "その後アーカイブをごみ箱に移動する",
   "There are other files with the same names here. Choose an empty folder in Options.": "ここには同じ名前の別のファイルがあります。オプションで空のフォルダーを選んでください。",
   "There is nothing here that can be dragged out.": "ここには外へドラッグできるものがありません。",
   "There was nothing to unpack.": "展開するものがありませんでした。",

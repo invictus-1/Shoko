@@ -166,8 +166,13 @@
   "Extract all": "Extraer todo",
   "Extract here": "Extraer aquí",
   "Extract selected": "Extraer selección",
+  "Extract to own folder": "Extraer en carpeta propia",
   "Extract to...": "Extraer en...",
   "Extract {name}": "Extraer {name}",
+  "Extract {n} archives": [
+    "Extraer {n} archivo comprimido",
+    "Extraer {n} archivos comprimidos"
+  ],
   "Extract {n} selected items": [
     "Extraer {n} elemento seleccionado",
     "Extraer {n} elementos seleccionados"
@@ -241,6 +246,7 @@
   "Move the archive to the Recycle Bin when it's done": "Mover el archivo comprimido a la Papelera de reciclaje al terminar",
   "Moving to the Recycle Bin": "Mover a la Papelera de reciclaje",
   "Name": "Nombre",
+  "Name every folder after its archive": "Dar a cada carpeta el nombre de su archivo comprimido",
   "Naming a file or folder": "Poner nombre a un archivo o una carpeta",
   "Never names of your files or folders, or anything you typed. It stays on this PC.": "Nunca nombres de tus archivos o carpetas, ni nada que hayas escrito. Se queda en este PC.",
   "New archive": "Nuevo comprimido",
@@ -434,6 +440,7 @@
   "The window that asks for the password couldn't open, so nothing was dropped.": "No se pudo abrir la ventana que pide la contraseña, así que no se soltó nada.",
   "Theme": "Tema",
   "Then move the archive to the Recycle Bin": "Después mover el archivo comprimido a la Papelera de reciclaje",
+  "Then move the archives to the Recycle Bin": "Después mover los archivos comprimidos a la Papelera de reciclaje",
   "There are other files with the same names here. Choose an empty folder in Options.": "Aquí hay otros archivos con los mismos nombres. Elige una carpeta vacía en Opciones.",
   "There is nothing here that can be dragged out.": "Aquí no hay nada que se pueda arrastrar fuera.",
   "There was nothing to unpack.": "No había nada que extraer.",

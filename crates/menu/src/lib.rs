@@ -102,7 +102,7 @@ impl Verb {
         match self {
             Verb::Shoko | Verb::Saihai => self.exe().is_some() && (count == 1 || matches!(self, Verb::Shoko)),
             Verb::Item(_, verb, archives) => {
-                let one_only = matches!(verb, "" | "--extract");
+                let one_only = verb.is_empty();
                 files.iter().all(|f| is_archive(f)) == archives
                     && !(one_only && count > 1)
                     && !(verb == "--convert" && files.iter().all(|f| matches!(extension(f).as_str(), ".7z" | ".cb7")))
@@ -286,9 +286,15 @@ mod tests {
 
     #[test]
     fn the_right_items_show() {
-        assert_eq!(shown(&["a.ZIP"]), ["", "--extract-here", "--extract", "--test", "--add", "--convert"]);
-        assert_eq!(shown(&["a.7z"]), ["", "--extract-here", "--extract", "--test", "--add"]);
-        assert_eq!(shown(&["a.rar", "b.7z"]), ["--extract-here", "--test", "--add", "--convert"]);
+        assert_eq!(
+            shown(&["a.ZIP"]),
+            ["", "--extract-here", "--extract-own", "--extract", "--test", "--add", "--convert"]
+        );
+        assert_eq!(shown(&["a.7z"]), ["", "--extract-here", "--extract-own", "--extract", "--test", "--add"]);
+        assert_eq!(
+            shown(&["a.rar", "b.7z"]),
+            ["--extract-here", "--extract-own", "--extract", "--test", "--add", "--convert"]
+        );
         assert_eq!(shown(&["a.txt"]), ["--zip", "--7z", "--fast", "--add"]);
         assert_eq!(shown(&["a.zip", "folder"]), ["--zip", "--7z", "--fast", "--add"]);
         assert!(shown(&[]).is_empty());
