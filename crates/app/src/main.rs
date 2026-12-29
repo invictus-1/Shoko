@@ -51,7 +51,8 @@ fn main() -> eframe::Result {
 }
 
 /// What Explorer starts once for each selected file.
-const MENU: [&str; 9] = ["zip", "7z", "fast", "add", "extract-here", "extract-own", "extract", "convert", "test"];
+const MENU: [&str; 10] =
+    ["zip", "7z", "fast", "pack", "add", "extract-here", "extract-own", "extract", "convert", "test"];
 
 fn how_to_refuse(verb: Option<&str>) -> Refusal {
     match verb {
@@ -65,7 +66,7 @@ fn how_to_refuse(verb: Option<&str>) -> Refusal {
 fn a_refusal_is_said_once_and_never_by_a_helper() {
     let how = |verbs: &[&str]| verbs.iter().map(|v| how_to_refuse(Some(v))).collect::<Vec<_>>();
     assert_eq!(how(&["ask-password", "ask-again", "ask-anyway"]), [Refusal::Silent; 3]);
-    assert_eq!(how(&MENU), [Refusal::Once; 9]);
+    assert_eq!(how(&MENU), [Refusal::Once; 10]);
     assert_eq!(how(&["extract-into"]), [Refusal::Once]);
     assert_eq!(how_to_refuse(None), Refusal::Message);
 }

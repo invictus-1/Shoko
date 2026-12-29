@@ -6,12 +6,12 @@
 use super::{CreateOptions, CreateReport, Problems, Sink, Source, note, read_small, write_output};
 use crate::own::group::{FULL, Group, Packed};
 use crate::own::look::{Span, clip, spans};
-use crate::own::open::{self, Opened, Spot, assemble};
+use crate::own::open::{self, Left, Opened, Spot, assemble};
 use crate::own::seal::{Lock, new_salt};
 use crate::own::team::Team;
 use crate::own::{self, Content, Entry, List, PIECE, START, Start, short};
 use crate::platform::read_exact_at;
-use crate::{Control, Error, Result, pipeline, sevenz};
+use crate::{Control, Error, Limits, Result, pipeline, sevenz};
 use sha2::{Digest, Sha256};
 use shoko_words::tr;
 use std::collections::HashMap;
@@ -70,6 +70,9 @@ pub fn create_shoko(
     control: &Control,
 ) -> Result<CreateReport> {
     write_output(output, inputs, options, control, |mut sources, writer, problems| {
+        // No other program could open it if Shoko can't.
+        let limits = Limits::default();
+        limits.check_entries(sources.len() as u64)?;
         let mut start = Start { strong: options.strong, locked: options.password.is_some(), ..Default::default() };
         let mut lock = None;
         if let Some(password) = &options.password {
@@ -154,6 +157,7 @@ pub fn create_shoko(
             },
         )?;
 
+        list.check(&limits)?;
         let plain = list.write();
         start.list_plain = plain.len() as u64;
         let packed = zstd::bulk::compress(&plain, 12).map_err(Error::corrupt)?;
@@ -245,6 +249,10 @@ impl Reader<'_> {
                     Some(b) => {
                         data.resize(b.len, 0);
                         read_exact_at(&b.file, &mut data, b.offset).map_err(|e| Error::io(&source.path, e))?;
+                        let last = b.offset + b.len as u64 == source.size;
+                        if last && b.file.metadata().is_ok_and(|m| m.len() != source.size) {
+                            note(problems, &source, std::io::Error::other(tr("changed while it was being packed")));
+                        }
                     }
                     None => {
                         let read = read_small(&source, &mut data).and_then(|()| match data.len() > PIECE {
@@ -288,7 +296,9 @@ impl Reader<'_> {
             }
         }
 
-        let lefts: Vec<AtomicUsize> = new.iter().map(|_| AtomicUsize::new(MOST_OPENED)).collect();
+        // Small files can open to huge ones, and all of a batch are in memory at once. What doesn't fit stays closed.
+        let all = AtomicUsize::new((sevenz::pack_budget() / 4).try_into().unwrap_or(usize::MAX));
+        let lefts: Vec<Left> = new.iter().map(|_| Left::new(MOST_OPENED, &all)).collect();
         let found = team.each(new.iter().collect(), |_| 0, |l| Ok(open::spots(&l.data)))?;
         let jobs: Vec<(usize, Spot)> =
             found.iter().enumerate().flat_map(|(i, f)| f.iter().map(move |s| (i, *s))).collect();
@@ -318,7 +328,9 @@ impl Reader<'_> {
     }
 
     fn add(&mut self, content: Content, opened: Opened, send: &mut dyn FnMut(Job) -> Result<()>) -> Result<()> {
-        if self.job.group.data.len() + opened.data.len() > FULL {
+        // Both what is packed and what it becomes again: unpacking holds a whole group.
+        let closed = self.job.read as usize + content.len;
+        if self.job.group.data.len() + opened.data.len() > FULL || closed > 2 * FULL {
             self.flush(send)?;
         }
         self.job.read += content.len as u64;

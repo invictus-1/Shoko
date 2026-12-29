@@ -7,6 +7,7 @@ use shoko_core::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::SystemTime;
 
 type Files = Vec<(String, Vec<u8>)>;
 
@@ -318,6 +319,41 @@ fn big_files_come_back() {
     test(&archive, &Default::default(), &control).unwrap();
     let (done, total) = (control.bytes_done.load(Relaxed), control.bytes_total.load(Relaxed));
     assert!(done.abs_diff(total) < 1000, "{done} of {total}");
+}
+
+/// Sizes no picture has, a song with one side silent for longer than its numbers would grow for ever, and an old date.
+#[test]
+fn odd_ones_come_back() {
+    let t = Temp::new();
+    let mut dice = Dice(5);
+    let mut picture = vec![0; 128];
+    picture[..4].copy_from_slice(b"DDS ");
+    picture[12..16].copy_from_slice(&[0xff; 4]);
+    picture[16..20].copy_from_slice(&[0xff; 4]);
+    picture[84..88].copy_from_slice(b"DXT5");
+    picture.extend(dice.bytes(9000));
+    const STEPS: usize = 1_600_000;
+    let mut song = Vec::with_capacity(44 + STEPS * 4);
+    song.extend_from_slice(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x44\xac\0\0\x10\xb1\x02\0\x04\0\x10\0data");
+    song.extend_from_slice(&(STEPS as u32 * 4).to_le_bytes());
+    for i in 0..STEPS {
+        let v = ((i as f64 * 0.05).sin() * 9000.0) as i16 + dice.roll(16) as i16;
+        song.extend_from_slice(&v.to_le_bytes());
+        song.extend_from_slice(&[0; 2]);
+    }
+    let whole = song.len() as u64;
+    let files: Files = vec![("odd.dds".into(), picture), ("song.wav".into(), song), ("z.txt".into(), b"old".to_vec())];
+    let root = write(&files, &t.0);
+    let old = fs::File::options().write(true).open(root.join("z.txt")).unwrap();
+    old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    drop(old);
+    let archive = t.0.join("a.shoko");
+    let made = create_shoko(&archive, &[root], &Default::default(), &Control::default()).unwrap();
+    assert!(made.bytes_out * 7 < whole, "{} of {whole}", made.bytes_out);
+    check(&archive, &files, &Default::default(), &t);
+    let list = list(&archive, &Default::default(), &Control::default()).unwrap();
+    let old = list.entries.iter().find(|e| e.name.ends_with("z.txt")).unwrap();
+    assert_eq!(old.modified, Some(SystemTime::UNIX_EPOCH));
 }
 
 #[test]

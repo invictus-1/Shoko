@@ -40,6 +40,8 @@ pub(crate) const START: usize = 64;
 pub(crate) const PIECE: usize = 64 << 20;
 /// No list and no head of a group is bigger.
 const MOST_LIST: u64 = 1 << 30;
+/// Nor takes more memory than this once it is read.
+const MOST_ROOM: usize = 2 << 30;
 
 /// Checksums don't matter while the archives are damaged on purpose (see `fuzz`), or nothing behind them would be tried.
 const STRICT: bool = !cfg!(fuzzing);
@@ -64,10 +66,14 @@ fn long(o: &mut Vec<u8>, mut v: u64) {
     o.push(v as u8);
 }
 
-/// Reads what `num` and its friends wrote, and never more than there is.
-pub(crate) struct Take<'a>(&'a [u8]);
+/// Reads what `num` and its friends wrote, and never more than there is. The second one is how much memory all of it may
+/// still take: a few bytes that say zero over and over must not fill the PC.
+pub(crate) struct Take<'a>(&'a [u8], usize);
 
 impl<'a> Take<'a> {
+    pub fn new(b: &'a [u8]) -> Self {
+        Take(b, MOST_ROOM)
+    }
     fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
         let (now, rest) = self.0.split_at_checked(n).ok_or_else(broken)?;
         self.0 = rest;
@@ -90,9 +96,12 @@ impl<'a> Take<'a> {
     fn most(&mut self, most: usize) -> Result<usize> {
         self.long()?.try_into().ok().filter(|n| *n <= most).ok_or_else(broken)
     }
-    /// How many of something follow. Each takes a byte at least.
-    fn count(&mut self) -> Result<usize> {
-        self.most(self.0.len())
+    /// How many of something follow. Each takes a byte at least, and `each` bytes of memory.
+    fn count(&mut self, each: usize) -> Result<usize> {
+        let n = self.most(self.0.len())?;
+        let room = n.checked_mul(each).and_then(|all| self.1.checked_sub(all));
+        self.1 = room.ok_or_else(|| Error::Limit(tr("the file list is too big").into()))?;
+        Ok(n)
     }
 }
 
@@ -138,7 +147,7 @@ impl Start {
         if b[8] != VERSION {
             return Err(Error::Unsupported(tr("this archive needs a newer Shoko").into()));
         }
-        if STRICT && crc32fast::hash(&b[..60]).to_le_bytes() != b[60..] || b[9] > 3 {
+        if STRICT && crc32fast::hash(&b[..60]).to_le_bytes() != b[60..] || b[9] > 3 || b[10..12] != [0; 2] {
             return Err(broken());
         }
         Ok(Start {
@@ -219,15 +228,20 @@ impl List {
     }
 
     fn read(b: &[u8], limits: &Limits) -> Result<List> {
-        let mut from = Take(b);
+        let mut from = Take::new(b);
         let mut list = List::default();
         let mut contents = 0;
-        for _ in 0..from.count()? {
-            let g = Group { at: from.long()?, packed: from.long()?, plain: from.long()?, contents: from.count()? };
+        for _ in 0..from.count(size_of::<Group>())? {
+            let g = Group {
+                at: from.long()?,
+                packed: from.long()?,
+                plain: from.long()?,
+                contents: from.count(size_of::<Content>())?,
+            };
             contents += g.contents;
             list.groups.push(g);
         }
-        if from.count()? != contents {
+        if from.count(0)? != contents {
             return Err(broken());
         }
         for _ in 0..contents {
@@ -236,7 +250,7 @@ impl List {
         for c in &mut list.contents {
             c.sum = short(from.bytes(8)?);
         }
-        let count = from.count()?;
+        let count = from.count(0)?;
         limits.check_entries(count as u64)?;
         let mut memory = 0;
         for _ in 0..count {
@@ -245,12 +259,12 @@ impl List {
                 1 => true,
                 _ => return Err(broken()),
             };
-            let len = from.count()?;
+            let len = from.count(1)?;
             let name = std::str::from_utf8(from.bytes(len)?).map_err(|_| broken())?.to_owned();
             let mtime = from.long()?;
             let mut last = 0;
             let mut own = Vec::new();
-            for _ in 0..from.count()? {
+            for _ in 0..from.count(4)? {
                 last += from.most(contents)?;
                 if last >= contents || is_dir {
                     return Err(broken());
@@ -262,6 +276,13 @@ impl List {
             list.entries.push(Entry { name, is_dir, mtime, contents: own });
         }
         if from.0.is_empty() { Ok(list) } else { Err(broken()) }
+    }
+
+    /// Whether it can be read again.
+    pub fn check(&self, limits: &Limits) -> Result<()> {
+        limits.check_entries(self.entries.len() as u64)?;
+        let memory = |e: &Entry| (size_of::<Entry>() + e.name.len() + e.contents.len() * 4) as u64;
+        limits.check_list(self.entries.iter().map(memory).sum())
     }
 
     fn size(&self, e: &Entry) -> u64 {
@@ -397,7 +418,7 @@ impl Own {
                 users.iter().for_each(|u| want[u.0 as usize - mine.start] = true);
                 let bytes: u64 = users.iter().map(|u| list.contents[u.0 as usize].len as u64).sum();
                 let done = |share: f64| out.early((bytes as f64 * share * 0.95) as u64);
-                match self.unpack(&g, &want, &team, done) {
+                match self.unpack(&g, &list.contents[mine.clone()], &want, &team, done) {
                     Err(e) if e.is_fatal() => Err(e),
                     got => Ok((mine, users, got)),
                 }
@@ -411,12 +432,22 @@ impl Own {
         )
     }
 
-    fn unpack(&self, g: &Group, want: &[bool], team: &Team, done: impl Fn(f64) + Sync) -> Result<Unpacked> {
+    fn unpack(
+        &self,
+        g: &Group,
+        contents: &[Content],
+        want: &[bool],
+        team: &Team,
+        done: impl Fn(f64) + Sync,
+    ) -> Result<Unpacked> {
         if g.plain > MOST_LIST {
             return Err(broken());
         }
-        let head = Head::read(&unzstd(&self.piece(g.at, g.packed)?, g.plain)?)?;
-        if head.contents() != want.len() {
+        let head = Head::read(&unzstd(&self.piece(g.at, g.packed)?, g.plain)?, contents.len())?;
+        // Before any work: what it says about its files has to fit the list, and all of them are in memory at once.
+        if contents.iter().map(|c| c.len).sum::<usize>() > 2 * group::FULL
+            || !head.closed().eq(contents.iter().map(|c| c.len))
+        {
             return Err(broken());
         }
         let start = g.at + g.packed + self.extra();
@@ -425,7 +456,7 @@ impl Own {
 }
 
 fn modified(e: &Entry) -> Option<SystemTime> {
-    if e.mtime == 0 { None } else { SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(e.mtime)) }
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(e.mtime))
 }
 
 /// Puts the pieces where they belong.
@@ -533,9 +564,10 @@ mod tests {
         let all = [0, 1, 127, 128, 300, 1 << 40, (1 << 62) - 1];
         let mut b = Vec::new();
         all.into_iter().for_each(|n| long(&mut b, n));
-        let mut from = Take(&b);
+        let mut from = Take::new(&b);
         assert!(all.into_iter().all(|n| from.long().unwrap() == n) && from.0.is_empty());
-        assert!(from.byte().is_err() && Take(&[255; 20]).long().is_err() && Take(&[5]).count().is_err());
+        assert!(from.byte().is_err() && Take::new(&[255; 20]).long().is_err() && Take::new(&[5]).count(1).is_err());
+        assert!(Take(&[2, 0, 0], 100).count(50).is_ok() && Take(&[2, 0, 0], 100).count(51).is_err());
     }
 
     /// Makes the examples that are damaged on purpose: small archives whose list and heads aren't packed, so that damage

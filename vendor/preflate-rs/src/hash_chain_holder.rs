@@ -367,7 +367,8 @@ impl<H: HashChain> HashChainHolderImpl<H> {
                     cur_max_dist_hop1_plus = 1;
                 }
                 _ => {
-                    let max_dist: u32 = self.window_bytes - MIN_LOOKAHEAD + 1;
+                    // Changed for Shoko: damaged data can name a window smaller than any program uses.
+                    let max_dist: u32 = self.window_bytes.saturating_sub(MIN_LOOKAHEAD) + 1;
                     cur_max_dist_hop0 = cmp::min(max_dist_to_start, max_dist);
                     cur_max_dist_hop1_plus = cmp::min(max_dist_to_start, max_dist - 1);
                 }

@@ -679,8 +679,19 @@ fn forget(roaming: &Path, local: &Path) {
     let spool = local.join("spool");
     if trusted(&spool) {
         // Someone may swap a folder for a link right now, so nothing goes but files with Shoko's own names.
-        for job in ["zip", "7z", "fast", "add", "extract-here", "extract-own", "extract", "convert", "test", "problems"]
-        {
+        for job in [
+            "zip",
+            "7z",
+            "fast",
+            "pack",
+            "add",
+            "extract-here",
+            "extract-own",
+            "extract",
+            "convert",
+            "test",
+            "problems",
+        ] {
             if !trusted(&spool.join(job)) {
                 continue;
             }

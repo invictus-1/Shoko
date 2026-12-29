@@ -104,7 +104,11 @@ pub(crate) fn spans(head: &[u8], whole: u64) -> Vec<Span> {
         // The picture, then the same in half the size, and so on.
         for _ in 0..le(head, 28, 4).clamp(1, 32) {
             let row = wide.div_ceil(4) * s;
-            let len = row as u64 * high.div_ceil(4) as u64;
+            // A size like that is nonsense.
+            if row > u32::MAX as usize {
+                break;
+            }
+            let len = (row as u64).saturating_mul(high.div_ceil(4) as u64);
             put(p, len, Kind::Dxt(s as u8), row);
             p = p.saturating_add(len);
             (wide, high) = ((wide / 2).max(1), (high / 2).max(1));

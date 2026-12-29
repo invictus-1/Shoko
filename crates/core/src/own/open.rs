@@ -81,7 +81,12 @@ impl Step {
         match self {
             Step::Raw(_) => 0,
             Step::Photo { len, .. } => photo_memory(*len),
-            step => (step.opened() + step.closed()) as u64 * 2 + (8 << 20),
+            step => {
+                let inside = if let Step::Deflate { inside, .. } = step { &inside[..] } else { &[] };
+                let text: usize = inside.iter().map(Step::closed).sum();
+                let deeper = inside.iter().map(Step::need).max().unwrap_or(0);
+                (step.opened() + step.closed() + text) as u64 * 2 + (8 << 20) + deeper
+            }
         }
     }
 
@@ -121,8 +126,10 @@ impl Step {
             3 => {
                 let (rows, wide) = (from.most(MOST)?, from.most(MOST)?);
                 let (dot, fix) = (from.most(4)?, from.most(MOST)?);
-                let count = from.count()?;
-                let cuts = (0..count).map(|_| from.most(MOST)).collect::<Result<Vec<_>>>()?;
+                let mut cuts = Vec::with_capacity(from.count(size_of::<usize>())?);
+                for _ in 0..cuts.capacity() {
+                    cuts.push(from.most(MOST)?);
+                }
                 if rows.saturating_mul(wide + 1) > MOST || wide == 0 || dot == 0 {
                     return Err(damaged());
                 }
@@ -135,8 +142,8 @@ impl Step {
 
     /// The steps for exactly `opened` bytes.
     fn read_all(from: &mut Take, opened: usize, deep: u32) -> Result<Vec<Step>> {
-        let count = from.count()?;
-        let (mut all, mut sum, mut closed) = (Vec::new(), 0, 0);
+        let count = from.count(size_of::<Step>())?;
+        let (mut all, mut sum, mut closed) = (Vec::with_capacity(count), 0, 0);
         for _ in 0..count {
             let step = Step::read(from, deep)?;
             (sum, closed) = (sum + step.opened(), closed + step.closed());
@@ -197,6 +204,26 @@ enum What {
     Deflate,
     Photo,
     Png,
+}
+
+/// No packed stream becomes more than this, or it stays as it is.
+const MOST_TEXT: usize = 128 << 20;
+
+/// How much a file may still become, and all of them together.
+pub(crate) struct Left<'a>(AtomicUsize, &'a AtomicUsize);
+
+impl<'a> Left<'a> {
+    pub fn new(mine: usize, all: &'a AtomicUsize) -> Self {
+        Left(AtomicUsize::new(mine), all)
+    }
+    fn most(&self) -> usize {
+        self.0.load(Relaxed).min(self.1.load(Relaxed))
+    }
+    fn take(&self, n: usize) -> Option<()> {
+        let take = |from: &AtomicUsize| from.try_update(Relaxed, Relaxed, |l| l.checked_sub(n)).ok().map(drop);
+        take(self.1)?;
+        take(&self.0)
+    }
 }
 
 /// Where something packed begins, and where it ends at the latest.
@@ -294,23 +321,27 @@ impl Spot {
     pub fn need(&self) -> u64 {
         match self.what {
             What::Photo => photo_memory(self.to - self.from),
-            _ => (self.to - self.from) as u64 * 12 + (16 << 20),
+            // A byte becomes at most about a thousand, and there are two copies for a while.
+            _ => {
+                let len = self.to - self.from;
+                (len * 12 + len.saturating_mul(1032).min(MOST_TEXT) * 2 + (16 << 20)) as u64
+            }
         }
     }
 
     /// `left`: how much all spots of this file may still become.
-    pub fn open(&self, b: &[u8], left: &AtomicUsize) -> Option<One> {
+    pub fn open(&self, b: &[u8], left: &Left) -> Option<One> {
         self.open_deep(b, left, DEEPEST)
     }
 
-    fn open_deep(&self, b: &[u8], left: &AtomicUsize, deep: u32) -> Option<One> {
+    fn open_deep(&self, b: &[u8], left: &Left, deep: u32) -> Option<One> {
         // The tools are made for good files, and only good ones get opened.
         guard(|| {
             let b = &b[self.from..self.to];
             match self.what {
                 What::Photo => {
                     let data = photo(b)?;
-                    left.try_update(Relaxed, Relaxed, |l| l.checked_sub(data.len())).ok()?;
+                    left.take(data.len())?;
                     let segs = vec![Seg { at: 0, len: data.len(), kind: Kind::Packed, row: 0 }];
                     let steps = vec![Step::Photo { packed: data.len(), len: b.len() }];
                     Some(One(Opened { data, segs, steps }, b.len()))
@@ -332,7 +363,7 @@ impl Spot {
     }
 }
 
-fn open_all(b: Vec<u8>, left: &AtomicUsize, deep: u32) -> Opened {
+fn open_all(b: Vec<u8>, left: &Left, deep: u32) -> Opened {
     let spots = spots(&b);
     let ones = spots.iter().map(|s| s.open_deep(&b, left, deep)).collect();
     assemble(b, &spots, ones, look)
@@ -374,6 +405,9 @@ fn add(all: &mut Opened, mut more: Opened) {
 
 // ---------------------------------------------------------------- photos
 
+/// Bigger photos stay as they are.
+const MOST_PHOTO: u64 = 256 << 20;
+
 /// The numbers of a photo take about this much more than the photo.
 fn photo_memory(len: usize) -> u64 {
     len as u64 * 16 + (8 << 20)
@@ -382,7 +416,7 @@ fn photo_memory(len: usize) -> u64 {
 fn photo(b: &[u8]) -> Option<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     let settings =
-        EnabledFeatures { max_jpeg_coefficient_bytes: 256 << 20, ..EnabledFeatures::compat_lepton_vector_write() };
+        EnabledFeatures { max_jpeg_coefficient_bytes: MOST_PHOTO, ..EnabledFeatures::compat_lepton_vector_write() };
     encode_lepton(&mut Cursor::new(b), &mut out, &settings, &SingleThreadPool::default()).ok()?;
     let out = out.into_inner();
     (out.len() < b.len() && photo_back(&out, b.len()).ok()? == b).then_some(out)
@@ -406,7 +440,8 @@ impl Write for Bounded {
 
 fn photo_back(b: &[u8], len: usize) -> Result<Vec<u8>> {
     let mut out = Bounded(Vec::new(), len);
-    let settings = EnabledFeatures::compat_lepton_vector_read();
+    let settings =
+        EnabledFeatures { max_jpeg_coefficient_bytes: MOST_PHOTO, ..EnabledFeatures::compat_lepton_vector_read() };
     decode_lepton(&mut Cursor::new(b), &mut out, &settings, &SingleThreadPool::default()).map_err(Error::corrupt)?;
     Ok(out.0)
 }
@@ -414,8 +449,8 @@ fn photo_back(b: &[u8], len: usize) -> Result<Vec<u8>> {
 // ---------------------------------------------------------------- deflate
 
 /// What was packed, what it takes to pack it the same way again, and how many bytes that was.
-fn inflate(b: &[u8], left: &AtomicUsize) -> Option<(Vec<u8>, Vec<u8>, usize)> {
-    let most = left.load(Relaxed).min(128 << 20);
+fn inflate(b: &[u8], left: &Left) -> Option<(Vec<u8>, Vec<u8>, usize)> {
+    let most = left.most().min(MOST_TEXT);
     let config = PreflateConfig { plain_text_limit: most, verify_compression: false, ..Default::default() };
     let (r, plain) = preflate_whole_deflate_stream(b, &config).ok()?;
     let (len, plain) = (r.compressed_size, plain.text().to_vec());
@@ -426,7 +461,7 @@ fn inflate(b: &[u8], left: &AtomicUsize) -> Option<(Vec<u8>, Vec<u8>, usize)> {
     if deflate_back(&plain, &r.corrections, len, &|| true).ok()? != b[..len] {
         return None;
     }
-    left.try_update(Relaxed, Relaxed, |l| l.checked_sub(plain.len() + r.corrections.len())).ok()?;
+    left.take(plain.len() + r.corrections.len())?;
     Some((plain, r.corrections, len))
 }
 
@@ -437,7 +472,7 @@ fn deflate_back(plain: &[u8], fix: &[u8], len: usize, go_on: &dyn Fn() -> bool) 
 
 // ---------------------------------------------------------------- PNG
 
-fn png(b: &[u8], left: &AtomicUsize) -> Option<One> {
+fn png(b: &[u8], left: &Left) -> Option<One> {
     let dot = match b.get(24..29)? {
         [8, 0 | 3, _, _, 0] => 1,
         [8, 4, _, _, 0] => 2,

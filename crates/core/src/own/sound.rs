@@ -155,13 +155,26 @@ impl Side {
         let g = 1.0 / d;
         for i in 0..ALL {
             self.w[i] += k[i] * g * e;
-            let ki = k[i] * g;
+            let ki = k[i];
             for (r, k) in self.p[i].iter_mut().zip(&k) {
-                *r = (*r - ki * k) * (1.0 / KEEP);
+                // In this order both halves of the table get the very same numbers. Otherwise they drift apart until
+                // nothing fits any more.
+                *r = (*r - ki * k * g) * (1.0 / KEEP);
             }
         }
-        if !d.is_finite() || self.p[0][0] > 1e12 {
+        if !d.is_finite() || d < KEEP {
+            // Can't be less, so it is off the track.
             self.calm();
+        }
+        for i in 0..ALL {
+            // Nothing was heard there for long. It starts anew, or it would grow without end.
+            if self.p[i][i] > 1e12 {
+                for j in 0..ALL {
+                    self.p[i][j] = 0.0;
+                    self.p[j][i] = 0.0;
+                }
+                self.p[i][i] = 1.0;
+            }
         }
         let left = s - self.both;
         let step = 0.004 * left / (self.sum + 1.0);

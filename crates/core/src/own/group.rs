@@ -40,6 +40,9 @@ struct Atom {
     from: Option<usize>,
 }
 
+/// What one of them takes until everything is unpacked.
+const ATOM: usize = size_of::<Atom>() + size_of::<Slice>() + 16;
+
 impl Atom {
     fn end(&self) -> usize {
         self.at + self.len
@@ -288,9 +291,10 @@ impl Group {
 
     /// `done` hears how many bytes are through, out of all in the group.
     pub fn pack(mut self, strong: bool, team: &Team, done: impl Fn(usize) + Sync) -> Result<Packed> {
+        let repeats = find_repeats(&self.data, &self.segs, team)?;
+        let atoms = atoms(&self.segs, &repeats)?;
+        self.only_real_programs(&atoms, team)?;
         let (g, segs) = (&mut self.data, &self.segs);
-        let repeats = find_repeats(g, segs, team)?;
-        let atoms = atoms(segs, &repeats)?;
         shape(g, &atoms, segs, false, team)?;
         let mut blocks = cut(&atoms, segs, strong);
         let slices = slices(&atoms, segs, &blocks)?;
@@ -331,7 +335,26 @@ impl Group {
             (b.how, b.packed) = (*how, data.len());
         }
         let head = self.head(&repeats, &blocks);
+        Head::read(&head, self.contents.len())?;
         Ok(Packed { head, blocks: checked.into_iter().map(|c| c.1).collect() })
+    }
+
+    /// What wouldn't come back as it was isn't treated as a program.
+    fn only_real_programs(&mut self, atoms: &[Atom], team: &Team) -> Result<()> {
+        let (g, segs) = (&self.data, &self.segs);
+        let bad = team.each(
+            atoms.iter().filter(|a| a.from.is_none() && segs[a.seg].kind == Kind::Exe).collect(),
+            |a| a.len as u64,
+            |a| {
+                let (was, seg) = (&g[a.at..a.end()], &segs[a.seg]);
+                let mut b = was.to_vec();
+                places(&mut b, seg.row + a.at - seg.at, false);
+                places(&mut b, seg.row + a.at - seg.at, true);
+                Ok((b != was).then_some(a.seg))
+            },
+        )?;
+        bad.into_iter().flatten().for_each(|i| self.segs[i].kind = Kind::Other);
+        Ok(())
     }
 
     fn head(&self, repeats: &[Repeat], blocks: &[Block]) -> Vec<u8> {
@@ -396,11 +419,15 @@ impl Unpacked {
 }
 
 impl Head {
-    pub fn read(head: &[u8]) -> Result<Head> {
-        let mut from = Take(head);
+    /// `count`: how many contents it should have.
+    pub fn read(head: &[u8], count: usize) -> Result<Head> {
+        let mut from = Take::new(head);
         let mut size = 0;
-        let mut contents = Vec::new();
-        for _ in 0..from.count()? {
+        if from.count(size_of::<Content>() + ATOM)? != count {
+            return Err(damaged());
+        }
+        let mut contents = Vec::with_capacity(count);
+        for _ in 0..count {
             let opened = from.most(open::MOST)?;
             contents.push(Content { opened, steps: Step::read_top(&mut from, opened)? });
             size += opened;
@@ -409,7 +436,7 @@ impl Head {
             }
         }
         let (mut segs, mut at) = (Vec::new(), 0);
-        for _ in 0..from.count()? {
+        for _ in 0..from.count(size_of::<Seg>() + ATOM)? {
             let kind = Kind::from_code([from.byte()?, from.byte()?, from.byte()?]).ok_or_else(damaged)?;
             let (len, row) = (from.most(size - at)?, from.most(1 << 33)?);
             segs.push(Seg { at, len, kind, row });
@@ -419,7 +446,7 @@ impl Head {
             return Err(damaged());
         }
         let (mut repeats, mut last) = (Vec::new(), 0);
-        for _ in 0..from.count()? {
+        for _ in 0..from.count(size_of::<Repeat>() + 2 * ATOM)? {
             let at = last + from.most(size - last)?;
             let (back, len) = (from.most(at)?, from.most(size - at)?);
             if len == 0 || back == 0 {
@@ -429,7 +456,7 @@ impl Head {
             last = at + len;
         }
         let mut blocks = Vec::new();
-        for _ in 0..from.count()? {
+        for _ in 0..from.count(size_of::<Block>() + ATOM)? {
             let kind = Kind::from_code([from.byte()?, from.byte()?, from.byte()?]).ok_or_else(damaged)?;
             let (how, len) = (from.byte()?, from.most(blocks::MOST)?);
             let packed = from.most(len)?;
@@ -444,8 +471,9 @@ impl Head {
         Ok(Head { atoms: atoms(&segs, &repeats)?, contents, segs, blocks, size })
     }
 
-    pub fn contents(&self) -> usize {
-        self.contents.len()
+    /// How long each content is in the end.
+    pub fn closed(&self) -> impl Iterator<Item = usize> {
+        self.contents.iter().map(|c| c.steps.iter().map(Step::closed).sum())
     }
 
     /// `want`: which files. `load` gets a block's packed bytes from their place after the head, where each block

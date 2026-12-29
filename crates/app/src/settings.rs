@@ -207,15 +207,15 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let (key, value) = (key.trim(), value.trim());
             let flag = |now: bool| value.parse().unwrap_or(now);
-            let choice = |now: usize| value.parse().ok().filter(|&n| n < 3).unwrap_or(now);
+            let choice = |now: usize, of: usize| value.parse().ok().filter(|&n| n < of).unwrap_or(now);
             match key {
                 "theme" if value == "Windows" => s.theme = None,
                 "theme" => s.theme = THEMES.iter().position(|t| t.name == value).or(s.theme),
                 "tidy" => s.tidy = flag(s.tidy),
                 "reveal" => s.reveal = flag(s.reveal),
                 "bin" => s.bin = flag(s.bin),
-                "format" => s.pack = choice(s.pack),
-                "level" => s.level = choice(s.level),
+                "format" => s.pack = choice(s.pack, FORMATS.len()),
+                "level" => s.level = choice(s.level, 3),
                 "recent" => s.recent = flag(s.recent),
                 "updates" => s.updates = flag(s.updates),
                 "checked" => s.checked = value.parse().unwrap_or(0),
@@ -603,7 +603,7 @@ mod tests {
             tidy: false,
             reveal: true,
             bin: true,
-            pack: 2,
+            pack: 3,
             level: 0,
             recent: false,
             updates: false,

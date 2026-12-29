@@ -14,11 +14,10 @@ def shoko(how, end, *more): return end, lambda a, d: [SHOKO, how, '--quiet', *mo
 def seven(end, *more): return end, lambda a, d: [SEVEN, 'a', '-bso0', '-bsp0', *more, a, d], lambda a, o: [SEVEN, 'x', '-y', '-bso0', '-bsp0', f'-o{o}', a]
 
 
-TRIAL = HERE / 'format-trial/target/release/format-trial.exe'
 TOOLS = {
     'Shoko zip': shoko('zip', '.zip'), 'Shoko fast': shoko('fast', '.tar.zst'), 'Shoko fast 19': shoko('fast', '.tar.zst', '--level', '19'), 'Shoko 7z': shoko('7z', '.7z'),
     '7-Zip zip': seven('.zip', '-tzip'), '7-Zip': seven('.7z', '-t7z'), '7-Zip 9': seven('.7z', '-t7z', '-mx9'),
-    'Ours quick': ('.trial', lambda a, d: [TRIAL, 'a', '2', a, d], lambda a, o: [TRIAL, 'x', a, o]), 'Ours strong': ('.trial', lambda a, d: [TRIAL, 'a', '3', a, d], lambda a, o: [TRIAL, 'x', a, o]),
+    'Ours quick': shoko('pack', '.shoko'), 'Ours strong': shoko('pack', '.shoko', '--strong'),
 }
 
 

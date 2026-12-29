@@ -77,7 +77,14 @@ impl<CTX> PredictionCabacContext<CTX> {
         context_bits: &mut [CTX; N],
         reader: &mut R,
     ) -> u32 {
-        let bits_found = reader.get_unary_encoded(context).unwrap();
+        // Changed for Shoko: like `get_unary_encoded`, but no number has more than 32 bits, whatever damaged data says.
+        let mut bits_found = 0;
+        while reader.get(&mut context[bits_found.min(N - 1)]).unwrap() {
+            if bits_found == 32 {
+                break;
+            }
+            bits_found += 1;
+        }
 
         match bits_found {
             0 => 0,
