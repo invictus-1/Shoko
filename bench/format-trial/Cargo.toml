@@ -9,6 +9,8 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
+lepton_jpeg = { version = "=0.5.9", default-features = false }
+preflate-rs = "=0.7.6"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["encoder", "std"] }
 ppmd-rust = "1.6.0"
 rayon = "1.12"

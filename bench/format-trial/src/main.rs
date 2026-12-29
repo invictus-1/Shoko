@@ -1,6 +1,6 @@
 //! A trial of an archive format that knows what it packs. Not for real archives: it reads everything into memory at once.
 //!     format-trial a <2 quick | 3 strong> <archive> <folder>        format-trial x <archive> <folder>
-mod model; mod sound; mod x86;
+mod model; mod open; mod sound; mod x86;
 use model::{Part, Tables}; use rayon::prelude::*; use std::{collections::{BTreeMap, HashMap}, fs, io::{Read, Write}, path::{Path, PathBuf}, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -11,7 +11,7 @@ impl Kind {
     fn from(a: u8, b: u8, c: u8) -> Kind { match a { 0 => Kind::Text, 1 => Kind::Exe, 2 => Kind::Dxt(b), 3 => Kind::Picture(b), 4 => Kind::Rows(b), 5 => Kind::Sound(b, c), 6 => Kind::Other, _ => Kind::Packed } }
 }
 #[derive(Clone, Copy, Debug)]
-struct Seg { at: usize, len: usize, kind: Kind, row: usize }
+pub struct Seg { at: usize, len: usize, kind: Kind, row: usize }
 
 fn le(b: &[u8], at: usize, n: usize) -> usize { b.get(at..at + n).map_or(0, |s| s.iter().rev().fold(0, |a, &x| a << 8 | x as usize)) }
 fn entropy(b: &[u8]) -> f64 { let mut n = [0u32; 256]; for &x in b { n[x as usize] += 1; } n.iter().filter(|&&x| x > 0).map(|&x| { let p = x as f64 / b.len() as f64; -p * p.log2() }).sum() }
@@ -91,12 +91,22 @@ fn column(b: &[u8], s: usize, less: usize, back: bool) -> Vec<u8> {
     else { let mut at = vec![0; s]; let mut k = 0; for (c, a) in at.iter_mut().enumerate() { *a = k; k += (n + s - 1 - c) / s; } for i in 0..n { let c = i % s; o[i] = b[at[c] + i / s].wrapping_add(if less > 0 && i >= less { o[i - less] } else { 0 }); } }
     o
 }
+/// Each dot less what its three neighbours say it is, and red and blue less green.
+fn dots(b: &[u8], parts: &[Part], s: usize, back: bool) -> Vec<u8> {
+    let mut o = b.to_vec(); let mut from = 0;
+    for p in parts { let (n, row, col) = (p.0 as usize, p.1 as usize, p.2 as usize); let e = from + n;
+        let near = |x: &[u8], i: usize| { let k = i - from; let a = if k >= s { x[i - s] as i32 } else { 0 }; if row == 0 || k < row { return a as u8; } let u = x[i - row] as i32; let c = if k >= row + s { x[i - row - s] as i32 } else { u }; if c >= a.max(u) { a.min(u) as u8 } else if c <= a.min(u) { a.max(u) as u8 } else { (a + u - c) as u8 } };
+        let first = from + (s - col % s) % s; let green = |x: &mut [u8], back: bool| if s >= 3 && first < e { for d in x[first..e].chunks_exact_mut(s) { let g = d[1]; for i in [0, 2] { d[i] = if back { d[i].wrapping_add(g) } else { d[i].wrapping_sub(g) }; } } };
+        if !back { for i in from..e { o[i] = b[i].wrapping_sub(near(b, i)); } green(&mut o, false); } else { green(&mut o, true); for i in from..e { o[i] = o[i].wrapping_add(near(&o, i)); } } from = e; }
+    o
+}
 fn lzma(b: &[u8], lc: u32, pb: u32) -> Vec<u8> { let mut o = lzma_rust2::LzmaOptions::with_preset(6); o.dict_size = (b.len() as u32).max(4096); o.lc = lc; o.pb = pb; o.nice_len = 128; let mut w = lzma_rust2::LzmaWriter::new_use_header(Vec::new(), &o, Some(b.len() as u64)).unwrap(); w.write_all(b).unwrap(); w.finish().unwrap() }
 fn unlzma(b: &[u8], n: usize) -> Vec<u8> { let mut o = Vec::with_capacity(n); lzma_rust2::LzmaReader::new_mem_limit(b, u32::MAX, None).unwrap().read_to_end(&mut o).unwrap(); o }
 fn ppmd(b: &[u8]) -> Vec<u8> { let mut w = ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, 192 << 20).unwrap(); w.write_all(b).unwrap(); w.finish(false).unwrap() }
 fn unppmd(b: &[u8], n: usize) -> Vec<u8> { let mut o = vec![0; n]; ppmd_rust::Ppmd7Decoder::new(b, 8, 192 << 20).unwrap().read_exact(&mut o).unwrap(); o }
 fn zs(b: &[u8], l: i32) -> Vec<u8> { zstd::bulk::compress(b, l).unwrap() }
 
+fn parts_of(p: &[Part], n: usize) -> Vec<Part> { let mut left = n as u32; p.iter().map_while(|p| { let l = p.0.min(left); left -= l; (l > 0).then_some((l, p.1, p.2)) }).collect() }
 fn pack(t: &Tables, k: Kind, parts: &[Part], b: &[u8], strong: bool) -> (u8, Vec<u8>) {
     let mut all: Vec<(u8, Vec<u8>)> = vec![(0, b.to_vec())];
     match k {
@@ -107,8 +117,8 @@ fn pack(t: &Tables, k: Kind, parts: &[Part], b: &[u8], strong: bool) -> (u8, Vec
         Kind::Exe => all.push((5, lzma(b, 3, 0))),
         Kind::Dxt(_) | Kind::Rows(_) | Kind::Picture(_) => {
             // Which way of laying out the columns is best shows on a sample.
-            let s = k.stride(); let row = parts[0].1 as usize; let some = &b[..b.len().min(1 << 18)]; let ways = [(5, 0, 0), (6, s, 0), (7, s, s), (8, s, row)]; let try_ = |b: &[u8], w: (u8, usize, usize)| if w.1 == 0 { b.to_vec() } else { column(b, w.1, w.2, false) };
-            let best = *ways.iter().filter(|w| w.0 != 8 || row > 0).min_by_key(|w| zs(&try_(some, **w), 6).len()).unwrap(); let d = try_(b, best); let (x, y) = rayon::join(|| lzma(&d, 3, 0), || ppmd(&d)); all.push((best.0, x)); all.push((best.0 + 10, y)); }
+            let s = k.stride(); let row = parts[0].1 as usize; let some = &b[..b.len().min(1 << 18)]; let ways = [(5, 0, 0), (6, s, 0), (7, s, s), (8, s, row), (9, s, 0)]; let try_ = |b: &[u8], w: (u8, usize, usize)| if w.0 == 9 { column(&dots(b, parts_of(parts, b.len()).as_slice(), s, false), s, 0, false) } else if w.1 == 0 { b.to_vec() } else { column(b, w.1, w.2, false) };
+            let best = *ways.iter().filter(|w| (w.0 != 8 || row > 0) && (w.0 != 9 || matches!(k, Kind::Picture(_)))).min_by_key(|w| zs(&try_(some, **w), 6).len()).unwrap(); let d = try_(b, best); let (x, y) = rayon::join(|| lzma(&d, 3, 0), || ppmd(&d)); all.push((best.0, x)); all.push((best.0 + 10, y)); }
         _ => { let (x, y) = rayon::join(|| lzma(b, 3, 2), || ppmd(b)); all.push((5, x)); all.push((4, y)); }
     }
     all.into_iter().min_by_key(|x| x.1.len()).unwrap()
@@ -116,19 +126,19 @@ fn pack(t: &Tables, k: Kind, parts: &[Part], b: &[u8], strong: bool) -> (u8, Vec
 fn unpack(t: &Tables, b: &Block) -> Vec<u8> {
     let (d, n, s) = (&b.data[..], b.len, b.kind.stride()); let row = b.parts[0].1 as usize;
     match b.how { 0 => d.to_vec(), 1 => zstd::bulk::decompress(d, n).unwrap(), 2 => { let Kind::Sound(a, w) = b.kind else { panic!() }; sound::run(None, Some(d), n, a as usize, w as usize) }
-        3 => model::unpack(t, b.kind, &b.parts, d, n), 4 => unppmd(d, n), 5 => unlzma(d, n), h => { let raw = if h > 10 { unppmd(d, n) } else { unlzma(d, n) }; match h % 10 { 6 => column(&raw, s, 0, true), 7 => column(&raw, s, s, true), 8 => column(&raw, s, row, true), _ => raw } } }
+        3 => model::unpack(t, b.kind, &b.parts, d, n), 4 => unppmd(d, n), 5 => unlzma(d, n), h => { let raw = if h >= 15 { unppmd(d, n) } else { unlzma(d, n) }; match h % 10 { 6 => column(&raw, s, 0, true), 7 => column(&raw, s, s, true), 8 => column(&raw, s, row, true), 9 => dots(&column(&raw, s, 0, true), &b.parts, s, true), _ => raw } } }
 }
 
 fn num(o: &mut Vec<u8>, mut v: usize) { while v > 127 { o.push(v as u8 | 128); v >>= 7; } o.push(v as u8); }
-struct Take<'a>(&'a [u8]);
+pub struct Take<'a>(&'a [u8]);
 impl<'a> Take<'a> { fn num(&mut self) -> usize { let (mut v, mut s) = (0, 0); loop { let b = self.0[0]; self.0 = &self.0[1..]; v |= (b as usize & 127) << s; s += 7; if b < 128 { return v; } } } fn bytes(&mut self, n: usize) -> &'a [u8] { let (a, b) = self.0.split_at(n); self.0 = b; a } }
 
 fn walk(d: &Path, out: &mut Vec<PathBuf>) { for e in fs::read_dir(d).unwrap() { let p = e.unwrap().path(); if p.is_dir() { walk(&p, out) } else { out.push(p) } } }
 
 fn create(strong: bool, to: &str, from: &Path) {
     let clock = Instant::now(); let mut files = vec![]; walk(from, &mut files); files.sort_by_cached_key(|p| (p.extension().map(|e| e.to_ascii_lowercase()), p.clone()));
-    let read: Vec<Vec<u8>> = files.par_iter().map(|p| fs::read(p).unwrap()).collect(); let mut starts = vec![0]; for r in &read { starts.push(starts.last().unwrap() + r.len()); } let mut g = Vec::with_capacity(*starts.last().unwrap()); for r in &read { g.extend_from_slice(r); }
-    let segs: Vec<Seg> = read.par_iter().enumerate().flat_map_iter(|(i, r)| { let mut v = vec![]; look(r, starts[i], &mut v); v }).collect(); drop(read);
+    let read: Vec<open::Opened> = files.par_iter().map(|p| open::open(fs::read(p).unwrap())).collect(); let mut starts = vec![0]; for r in &read { starts.push(starts.last().unwrap() + r.data.len()); } let mut g = Vec::with_capacity(*starts.last().unwrap()); for r in &read { g.extend_from_slice(&r.data); }
+    let segs: Vec<Seg> = read.iter().enumerate().flat_map(|(i, r)| { let base = starts[i]; r.segs.iter().map(move |s| Seg { at: s.at + base, ..*s }) }).collect(); let steps: Vec<Vec<open::Step>> = read.into_iter().map(|r| r.steps).collect();
     let t1 = clock.elapsed(); let again = repeats(&g, &segs); let t2 = clock.elapsed();
     // What is left, by kind, cut into blocks that are packed side by side.
     let mut kinds: BTreeMap<Kind, Vec<(usize, usize, Part)>> = BTreeMap::new(); let mut r = 0;
@@ -140,7 +150,7 @@ fn create(strong: bool, to: &str, from: &Path) {
         for &(at, len, p) in list { let mut done = 0; while done < len { let n = if matches!(k, Kind::Sound(..)) { len } else { (len - done).min(most - data.len()) }; let col = (p.2 as usize + done) % k.stride(); parts.push((n as u32, p.1, col as u32)); data.extend_from_slice(&g[at + done..at + done + n]); done += n; if data.len() >= most || matches!(k, Kind::Sound(..)) { jobs.push((*k, std::mem::take(&mut parts), std::mem::take(&mut data))); } } }
         if !data.is_empty() { jobs.push((*k, parts, data)); } }
     let t = Tables::new(); let blocks: Vec<Block> = jobs.par_iter().with_max_len(1).map(|(k, p, d)| { let (how, data) = pack(&t, *k, p, d, strong); Block { kind: *k, parts: p.clone(), len: d.len(), how, data } }).collect();
-    let mut h = vec![]; num(&mut h, files.len()); for (i, f) in files.iter().enumerate() { let n = f.strip_prefix(from).unwrap().to_str().unwrap().as_bytes(); num(&mut h, n.len()); h.extend_from_slice(n); num(&mut h, starts[i + 1] - starts[i]); }
+    let mut h = vec![]; num(&mut h, files.len()); for (i, f) in files.iter().enumerate() { let n = f.strip_prefix(from).unwrap().to_str().unwrap().as_bytes(); num(&mut h, n.len()); h.extend_from_slice(n); num(&mut h, starts[i + 1] - starts[i]); open::write(&mut h, &steps[i]); }
     num(&mut h, segs.len()); for s in &segs { let c = s.kind.code(); h.extend_from_slice(&[c.0, c.1, c.2]); num(&mut h, s.len); num(&mut h, s.row); }
     num(&mut h, again.len()); let mut last = 0; for a in &again { num(&mut h, a.0 - last); num(&mut h, a.0 - a.1); num(&mut h, a.2); last = a.0; }
     num(&mut h, blocks.len()); for b in &blocks { let c = b.kind.code(); h.extend_from_slice(&[c.0, c.1, c.2, b.how]); num(&mut h, b.len); num(&mut h, b.data.len()); num(&mut h, b.parts.len()); for p in &b.parts { num(&mut h, p.0 as usize); num(&mut h, p.1 as usize); num(&mut h, p.2 as usize); } }
@@ -151,7 +161,7 @@ fn create(strong: bool, to: &str, from: &Path) {
 
 fn extract(from: &str, to: &Path) {
     let all = fs::read(from).unwrap(); let (n, m) = (le(&all, 0, 8), le(&all, 8, 8)); let h = zstd::bulk::decompress(&all[16..16 + m], n).unwrap(); let mut h = Take(&h); let mut at = 16 + m;
-    let files: Vec<(PathBuf, usize)> = (0..h.num()).map(|_| { let n = h.num(); let p = to.join(std::str::from_utf8(h.bytes(n)).unwrap()); (p, h.num()) }).collect(); let mut pos = 0;
+    let files: Vec<(PathBuf, usize, Vec<open::Step>)> = (0..h.num()).map(|_| { let n = h.num(); let p = to.join(std::str::from_utf8(h.bytes(n)).unwrap()); (p, h.num(), open::read(&mut h)) }).collect(); let mut pos = 0;
     let segs: Vec<Seg> = (0..h.num()).map(|_| { let c = h.bytes(3); let len = h.num(); let row = h.num(); pos += len; Seg { at: pos - len, len, kind: Kind::from(c[0], c[1], c[2]), row } }).collect(); let mut last = 0;
     let again: Vec<(usize, usize, usize)> = (0..h.num()).map(|_| { last += h.num(); let f = last - h.num(); (last, f, h.num()) }).collect();
     let blocks: Vec<Block> = (0..h.num()).map(|_| { let c = h.bytes(4); let len = h.num(); let d = h.num(); let parts = (0..h.num()).map(|_| (h.num() as u32, h.num() as u32, h.num() as u32)).collect(); at += d; Block { kind: Kind::from(c[0], c[1], c[2]), how: c[3], len, parts, data: all[at - d..at].to_vec() } }).collect();
@@ -162,7 +172,7 @@ fn extract(from: &str, to: &Path) {
     each_piece(&mut g, &segs, &again, true);
     // Where a repeat runs into itself, its beginning has to be there before its end can be copied.
     for &(a, f, l) in &again { if f + l <= a { g.copy_within(f..f + l, a); } else { for i in 0..l { g[a + i] = g[f + i]; } } }
-    let mut p = 0; let jobs: Vec<(&PathBuf, &[u8])> = files.iter().map(|(f, n)| { p += n; (f, &g[p - n..p]) }).collect(); jobs.par_iter().for_each(|(f, d)| { fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, d).unwrap(); });
+    let mut p = 0; let jobs: Vec<(&PathBuf, &[u8], &[open::Step])> = files.iter().map(|(f, n, s)| { p += n; (f, &g[p - n..p], &s[..]) }).collect(); jobs.par_iter().for_each(|(f, d, s)| { fs::create_dir_all(f.parent().unwrap()).unwrap(); if let [open::Step::Raw(_)] = s { fs::write(f, d).unwrap() } else { fs::write(f, open::close(d, s)).unwrap() } });
 }
 
 fn main() { let a: Vec<String> = std::env::args().collect(); match a[1].as_str() { "a" => create(a[2] == "3", &a[3], Path::new(&a[4])), _ => extract(&a[2], Path::new(&a[3])) } }
