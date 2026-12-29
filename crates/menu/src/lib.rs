@@ -295,8 +295,8 @@ mod tests {
             shown(&["a.rar", "b.7z"]),
             ["--extract-here", "--extract-own", "--extract", "--test", "--add", "--convert"]
         );
-        assert_eq!(shown(&["a.txt"]), ["--zip", "--7z", "--fast", "--add"]);
-        assert_eq!(shown(&["a.zip", "folder"]), ["--zip", "--7z", "--fast", "--add"]);
+        assert_eq!(shown(&["a.txt"]), ["--zip", "--7z", "--fast", "--pack", "--add"]);
+        assert_eq!(shown(&["a.zip", "folder"]), ["--zip", "--7z", "--fast", "--pack", "--add"]);
         assert!(shown(&[]).is_empty());
     }
 

@@ -1037,7 +1037,7 @@ impl Browser {
             format!("{}  ·  {}", count("{n} items selected", self.selected.len() as u64, &[]), size(self.total()))
         };
         line(ui, pos2(r.left() + 20.0, r.center().y), &text, font(12.5), theme().muted, r.width() / 2.0);
-        if self.on_disk || matches!(self.format, Format::SevenZ | Format::Iso | Format::Single(_)) {
+        if self.on_disk || matches!(self.format, Format::SevenZ | Format::Shoko | Format::Iso | Format::Single(_)) {
             return;
         }
         let current = ENCODINGS.iter().find(|e| e.0 == self.encoding).map_or("", |e| tr(e.1));

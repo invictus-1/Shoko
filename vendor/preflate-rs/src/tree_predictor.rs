@@ -106,25 +106,26 @@ pub fn recreate_tree_for_block<D: PredictionDecoder>(
 
     let mut bit_lengths = calc_bit_lengths(huffcalc, &freq.literal_codes, 15);
 
-    bit_lengths.resize(
-        codec.decode_correction_diff(
-            CodecCorrection::LiteralCountCorrection,
-            bit_lengths.len() as u32,
-        ) as usize,
-        0,
+    // Changed for Shoko: damaged data could ask for more than Deflate has, up to all of the memory.
+    let within = |n: u32, most: usize| match n as usize {
+        n if n <= most => Ok(n),
+        _ => err_exit_code(ExitCode::RecompressFailed, "Reconstruction failed"),
+    };
+    let literals = codec.decode_correction_diff(
+        CodecCorrection::LiteralCountCorrection,
+        bit_lengths.len() as u32,
     );
+    bit_lengths.resize(within(literals, 288)?, 0);
 
     result.num_literals = bit_lengths.len();
 
     let mut distance_code_lengths = calc_bit_lengths(huffcalc, &freq.distance_codes, 15);
 
-    distance_code_lengths.resize(
-        codec.decode_correction_diff(
-            CodecCorrection::DistanceCountCorrection,
-            distance_code_lengths.len() as u32,
-        ) as usize,
-        0,
+    let distances = codec.decode_correction_diff(
+        CodecCorrection::DistanceCountCorrection,
+        distance_code_lengths.len() as u32,
     );
+    distance_code_lengths.resize(within(distances, 32)?, 0);
 
     result.num_dist = distance_code_lengths.len();
 
@@ -139,10 +140,11 @@ pub fn recreate_tree_for_block<D: PredictionDecoder>(
 
     let mut tc_code_tree_len = calc_tc_lengths_without_trailing_zeros(&tc_code_tree);
 
-    tc_code_tree_len = codec.decode_correction_diff(
+    let codes = codec.decode_correction_diff(
         CodecCorrection::TreeCodeBitLengthCorrection,
         tc_code_tree_len as u32,
-    ) as usize;
+    );
+    tc_code_tree_len = within(codes, CODETREE_CODE_COUNT)?;
 
     result.num_code_lengths = tc_code_tree_len;
 
@@ -156,6 +158,7 @@ pub fn recreate_tree_for_block<D: PredictionDecoder>(
             tc_code_tree[TREE_CODE_ORDER_TABLE[i]].into(),
         ) as u8;
     }
+    result.check()?;
 
     Ok(result)
 }
@@ -289,12 +292,26 @@ fn reconstruct_ld_trees<D: PredictionDecoder>(
             ) as u8;
         }
 
+        // Changed for Shoko: only what Deflate can write.
+        let possible = match predicted_tree_code_type {
+            TreeCodeType::Code => 0..=15,
+            TreeCodeType::Repeat => 3..=6,
+            TreeCodeType::ZeroShort => 3..=10,
+            TreeCodeType::ZeroLong => 11..=138,
+        };
+        if !possible.contains(&predicted_tree_code_data) {
+            return err_exit_code(ExitCode::RecompressFailed, "Reconstruction failed");
+        }
+
         result.push((predicted_tree_code_type, predicted_tree_code_data));
 
         if predicted_tree_code_type == TreeCodeType::Code {
             symbols = &symbols[1..];
         } else {
-            symbols = &symbols[predicted_tree_code_data as usize..];
+            symbols = match symbols.get(predicted_tree_code_data as usize..) {
+                Some(rest) => rest,
+                _ => return err_exit_code(ExitCode::RecompressFailed, "Reconstruction failed"),
+            };
         }
     }
 

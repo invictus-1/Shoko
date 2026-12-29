@@ -241,7 +241,7 @@ pub(crate) fn spots(b: &[u8]) -> Vec<Spot> {
                 let from = p + if here[6] == b'\r' { 8 } else { 7 };
                 let to = find(b, from, b"endstream").unwrap_or(n);
                 if to >= from + SMALLEST {
-                    if b[from] & 15 == 8 && be(b, from, 2) % 31 == 0 {
+                    if b[from] & 15 == 8 && be(b, from, 2).is_multiple_of(31) {
                         all.push(Spot { from: from + 2, to, what: What::Deflate });
                     } else if b[from..].starts_with(JPEG) {
                         all.push(Spot { from, to, what: What::Photo });

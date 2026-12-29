@@ -32,6 +32,13 @@ for package in sorted((packages[i] for i in used if packages[i]["source"] or "ve
 out = "Shoko is built with the work of many people. Thank you.\n"
 for text, labels in sorted(texts.items(), key=lambda t: t[1][0].lower()):
     out += "\n" + "=" * 80 + "\n" + "\n".join(dict.fromkeys(labels)) + "\n" + "-" * 80 + "\n" + text + "\n"
+# Its package has no licence file, and its notice on GitHub names whose work is in it.
+out += "\n" + "=" * 80 + """
+lepton_jpeg (Apache-2.0, see its text above), Copyright (c) Microsoft Corporation. It includes parts of:
+Dropbox Lepton (Apache-2.0), https://github.com/dropbox/lepton
+libwebp (BSD-3-Clause), https://github.com/webmproject/libwebp
+uncmpJPG (BSD-2-Clause), http://packjpg.encode.su/?page_id=178
+"""
 if missing:
     out += "\n" + "=" * 80 + "\nAlso used, under the licence named beside each:\n" + "\n".join(missing) + "\n"
 (root / "assets" / "third-party.txt").write_text(out, "utf-8", newline="\n")

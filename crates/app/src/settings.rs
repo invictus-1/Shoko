@@ -13,7 +13,7 @@ use shoko_problems::{Detail, Problem, note};
 use shoko_words::{Lang, fill, key, tr};
 use std::path::{Path, PathBuf};
 
-pub const FORMATS: [&str; 3] = [key("Zip, for anyone"), key("7z, smallest"), key("Fast, for you")];
+pub const FORMATS: [&str; 4] = [key("Zip, for anyone"), key("7z, for many"), key("Fast, for you"), key("Shoko, small")];
 /// Safe for Discord and e-mail up to the USB sticks that can't hold bigger files.
 pub const PARTS: [&str; 6] = [key("One file"), key("10 MB"), key("25 MB"), key("100 MB"), key("1 GB"), key("4 GB")];
 pub const PART_MB: [u64; 6] = [0, 10, 25, 100, 1000, 4000];
@@ -268,6 +268,7 @@ pub fn effort(level: usize) -> CreateOptions {
         zip_level: [1, 6, 9][level],
         zstd_level: [1, 3, 15][level],
         lzma_level: [3, 5, 9][level],
+        strong: level == 2,
         ..Default::default()
     }
 }

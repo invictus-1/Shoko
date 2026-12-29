@@ -17,17 +17,20 @@ pub enum Pack {
     Zip,
     SevenZ,
     Fast,
+    /// Shoko's own format.
+    Shoko,
 }
 
 impl Pack {
     /// In the order the dialog shows them.
-    pub const ALL: [Pack; 3] = [Pack::Zip, Pack::SevenZ, Pack::Fast];
+    pub const ALL: [Pack; 4] = [Pack::Zip, Pack::SevenZ, Pack::Fast, Pack::Shoko];
 
     pub fn from_verb(verb: &str) -> Option<Pack> {
         match verb {
             "zip" => Some(Pack::Zip),
             "7z" => Some(Pack::SevenZ),
             "fast" => Some(Pack::Fast),
+            "pack" => Some(Pack::Shoko),
             _ => None,
         }
     }
@@ -37,6 +40,7 @@ impl Pack {
             Pack::Zip => "zip",
             Pack::SevenZ => "7z",
             Pack::Fast => "tar.zst",
+            Pack::Shoko => "shoko",
         }
     }
 }
@@ -680,6 +684,7 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                 Pack::Zip => create_zip,
                 Pack::SevenZ => create_7z,
                 Pack::Fast => create_fast,
+                Pack::Shoko => create_shoko,
             };
             let made = make(&output, &files, &options, control);
             if made.as_ref().is_ok_and(|r| !r.problems.is_empty()) {
@@ -698,7 +703,10 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
                                 "To unpack it, keep all parts in one folder and open {name}.",
                                 &[("name", &named_only(&r.output))],
                             ),
-                            tr("Without Shoko, 7-Zip and NanaZip can open it. Windows alone can't.").into(),
+                            match pack {
+                                Pack::Shoko => tr("Only Shoko can open it.").into(),
+                                _ => tr("Without Shoko, 7-Zip and NanaZip can open it. Windows alone can't.").into(),
+                            },
                         ],
                     },
                     detail: fill(

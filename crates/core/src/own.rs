@@ -41,6 +41,9 @@ pub(crate) const PIECE: usize = 64 << 20;
 /// No list and no head of a group is bigger.
 const MOST_LIST: u64 = 1 << 30;
 
+/// Checksums don't matter while the archives are damaged on purpose (see `fuzz`), or nothing behind them would be tried.
+const STRICT: bool = !cfg!(fuzzing);
+
 /// The first bytes of a SHA-256.
 pub(crate) type Sum = [u8; 8];
 
@@ -135,7 +138,7 @@ impl Start {
         if b[8] != VERSION {
             return Err(Error::Unsupported(tr("this archive needs a newer Shoko").into()));
         }
-        if crc32fast::hash(&b[..60]).to_le_bytes() != b[60..] || b[9] > 3 {
+        if STRICT && crc32fast::hash(&b[..60]).to_le_bytes() != b[60..] || b[9] > 3 {
             return Err(broken());
         }
         Ok(Start {
@@ -276,6 +279,9 @@ pub(crate) struct Own {
 
 /// Unpacked, but never more than `plain`, whatever the data says.
 fn unzstd(b: &[u8], plain: u64) -> Result<Vec<u8>> {
+    if !STRICT && !b.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        return Ok(b.to_vec());
+    }
     let mut out = Vec::new();
     zstd::stream::read::Decoder::with_buffer(b)
         .and_then(|d| d.take(plain + 1).read_to_end(&mut out))
@@ -299,7 +305,7 @@ impl Own {
             return Err(Error::Limit(tr("the file list is too big").into()));
         }
         let packed = own.load(start.list_at, start.list_packed)?;
-        if own.lock.is_none() && short(&Sha256::digest(&packed)) != start.sum {
+        if STRICT && own.lock.is_none() && short(&Sha256::digest(&packed)) != start.sum {
             return Err(broken());
         }
         let packed = own.open_up(start.list_at, &start.signed(), packed)?.ok_or(Error::Password { wrong: true })?;
@@ -310,7 +316,7 @@ impl Own {
     fn load(&self, at: u64, len: u64) -> Result<Vec<u8>> {
         // Never allocate more than the file actually holds.
         if at.checked_add(len).is_none_or(|end| end > self.file.len()) {
-            return Err(Error::corrupt(tr("it ends too early")));
+            return Err(Error::corrupt(tr("the data ends too early")));
         }
         let mut b = vec![0; len as usize];
         self.file.read_exact_at(&mut b, at).map_err(Error::corrupt)?;
@@ -530,6 +536,39 @@ mod tests {
         let mut from = Take(&b);
         assert!(all.into_iter().all(|n| from.long().unwrap() == n) && from.0.is_empty());
         assert!(from.byte().is_err() && Take(&[255; 20]).long().is_err() && Take(&[5]).count().is_err());
+    }
+
+    /// Makes the examples that are damaged on purpose: small archives whose list and heads aren't packed, so that damage
+    /// gets somewhere. `SHOKO_BARE` is a folder with a few small files.
+    #[test]
+    #[ignore]
+    fn make_bare_ones() {
+        let from = std::path::PathBuf::from(std::env::var_os("SHOKO_BARE").unwrap());
+        for strong in [false, true] {
+            let name = if strong { "bare-strong.shoko" } else { "bare-quick.shoko" };
+            let to = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/shoko").join(name);
+            let how = crate::CreateOptions { strong, ..Default::default() };
+            crate::create_shoko(&to, std::slice::from_ref(&from), &how, &crate::Control::default()).unwrap();
+            let own = Own::open(&to, None, &Limits::default()).unwrap();
+            let b = std::fs::read(&to).unwrap();
+            let mut start = Start::read(b.first_chunk().unwrap()).unwrap();
+            let (mut out, mut list) = (vec![0; START], own.list);
+            for g in &mut list.groups {
+                let head = g.at as usize..(g.at + g.packed) as usize;
+                let next = start.list_at as usize;
+                let plain = unzstd(&b[head.clone()], g.plain).unwrap();
+                (g.at, g.packed) = (out.len() as u64, g.plain);
+                out.extend(plain);
+                out.extend(&b[head.end..next]);
+            }
+            let plain = list.write();
+            (start.list_at, start.list_packed) = (out.len() as u64, plain.len() as u64);
+            start.list_plain = start.list_packed;
+            out.extend(plain);
+            out[..START].copy_from_slice(&start.write());
+            assert_eq!(list.groups.len(), 1);
+            std::fs::write(&to, out).unwrap();
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ Version 0.7.6 from crates.io. Shoko's own format keeps what this library writes,
 
 - `recreate_whole_deflate_stream_within`: an archive made to do harm could keep the original busy without end. This one stops at a given length or when asked to.
 - A block never sets aside more memory than its text can need.
+- Damaged data is refused instead of ending in a panic: impossible parameters, repeats of no length (which never ended) or beyond the end, tables bigger than Deflate has (up to all of the memory), and differences that are too big.
 
 The published crate comes without the text of its licence. The file here is the one it names.
 

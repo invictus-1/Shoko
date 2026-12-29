@@ -434,8 +434,15 @@ impl TokenPredictor {
             let new_len =
                 codec.decode_correction_diff(CodecCorrection::LenCorrection, predicted_ref.len());
 
+            // Changed for Shoko: damaged data can say anything.
+            if !(3..=258).contains(&new_len) || new_len > input.remaining() {
+                return err_exit_code(ExitCode::InvalidDeflate, "Invalid length");
+            }
+
             if new_len != predicted_ref.len() {
-                let hops = codec.decode_correction(CodecCorrection::DistAfterLenCorrection) + 1;
+                let hops = codec
+                    .decode_correction(CodecCorrection::DistAfterLenCorrection)
+                    .saturating_add(1);
 
                 predicted_ref = DeflateTokenReference::new(
                     new_len,

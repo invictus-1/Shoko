@@ -4,7 +4,7 @@
 //! Logarithms that come out the same on every computer, to the last bit. The ones of the system may not, and packing
 //! and unpacking have to make the very same guesses. Adding, multiplying and dividing always do.
 
-const LN2: f64 = 0.693_147_180_559_945_3;
+const LN2: f64 = std::f64::consts::LN_2;
 
 pub(crate) fn ln(x: f64) -> f64 {
     let bits = x.to_bits();

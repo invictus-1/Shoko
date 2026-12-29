@@ -65,8 +65,8 @@ impl X86 {
     }
 
     fn end(&mut self) {
-        let what = self.op ^ (self.modrm >> 3 & 7) << 5 ^ (self.op >> 8) * 57;
-        *self = X86 { past: self.past << 8 | what & 255, ..X86::new() };
+        let what = self.op ^ ((self.modrm >> 3 & 7) << 5) ^ ((self.op >> 8) * 57);
+        *self = X86 { past: (self.past << 8) | (what & 255), ..X86::new() };
     }
 
     fn tail(&mut self) {

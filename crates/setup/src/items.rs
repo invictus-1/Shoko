@@ -5,9 +5,9 @@
 
 use shoko_words::key;
 
-pub const EXTENSIONS: [&str; 21] = [
+pub const EXTENSIONS: [&str; 22] = [
     ".zip", ".7z", ".rar", ".iso", ".tar", ".gz", ".xz", ".bz2", ".zst", ".cab", ".lzh", ".lha", ".cbz", ".cbr",
-    ".cb7", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst", ".001",
+    ".cb7", ".tgz", ".txz", ".tbz2", ".tbz", ".tzst", ".shoko", ".001",
 ];
 
 /// Not translated yet. The last one makes no sense for files that are a 7z already.
@@ -20,9 +20,10 @@ pub const ARCHIVE_MENU: [(&str, &str); 7] = [
     (key("Add to new archive..."), "--add"),
     (key("Convert to 7z"), "--convert"),
 ];
-pub const FILE_MENU: [(&str, &str); 4] = [
+pub const FILE_MENU: [(&str, &str); 5] = [
     (key("Compress to zip"), "--zip"),
     (key("Compress to 7z"), "--7z"),
     (key("Compress (Fast)"), "--fast"),
+    (key("Compress to shoko"), "--pack"),
     (key("Add to new archive..."), "--add"),
 ];

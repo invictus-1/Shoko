@@ -341,6 +341,9 @@ pub fn recreate_whole_deflate_stream_within(
     text.append(plain_text);
     let mut input = PreflateInput::new(&text);
     let r = ReconstructionData::read(prediction_corrections)?;
+    if !r.parameters.possible() {
+        return crate::preflate_error::err_exit_code(ExitCode::InvalidDeflate, "Parameters");
+    }
     let mut predictor = TokenPredictor::new(&r.parameters);
     let mut decoder =
         PredictionDecoderCabac::new(VP8Reader::new(Cursor::new(r.corrections)).unwrap());

@@ -213,7 +213,7 @@ impl<H: HashChain + 'static> HashChainHolder for HashChainHolderImpl<H> {
             return err_exit_code(ExitCode::InvalidDeflate, "max_len < target_reference.len()");
         }
 
-        let max_chain_org = 0xffff; // max hash chain length
+        let max_chain_org = 0xffff_u32; // max hash chain length
         let mut max_chain = max_chain_org; // max hash chain length
         let best_len = target_reference.len();
         let mut hops = 0;
@@ -244,7 +244,7 @@ impl<H: HashChain + 'static> HashChainHolder for HashChainHolderImpl<H> {
                 break;
             }
 
-            max_chain -= 1;
+            max_chain = max_chain.saturating_sub(1);
         }
         self.hash.assert_dictionary_valid(*target_reference, input);
 
@@ -432,7 +432,7 @@ fn match_less3<const OFFSET: u32>(
                     break;
                 }
 
-                max_chain -= 1;
+                max_chain = max_chain.saturating_sub(1);
                 if max_chain == 0 {
                     break;
                 }
@@ -451,7 +451,7 @@ fn match_less3<const OFFSET: u32>(
             }
         }
 
-        max_chain -= 1;
+        max_chain = max_chain.saturating_sub(1);
 
         if max_chain == 0 {
             break;
@@ -500,7 +500,7 @@ fn match_4<const OFFSET: u32>(
             }
         }
 
-        max_chain -= 1;
+        max_chain = max_chain.saturating_sub(1);
 
         if max_chain == 0 {
             break;

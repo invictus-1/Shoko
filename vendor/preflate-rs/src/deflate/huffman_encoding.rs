@@ -478,6 +478,18 @@ impl HuffmanOriginalEncoding {
         (lit_code_lengths, vec![5; 32])
     }
 
+    /// Changed for Shoko: fails if no such table can have been read from a Deflate stream.
+    pub fn check(&self) -> Result<()> {
+        let sizes = (257..=288).contains(&self.num_literals)
+            && (1..=32).contains(&self.num_dist)
+            && (4..=19).contains(&self.num_code_lengths);
+        if !sizes || self.code_lengths.iter().any(|&n| n > 7) {
+            return err_exit_code(ExitCode::InvalidDeflate, "Invalid Huffman table");
+        }
+        calculate_huffman_code_tree(&self.code_lengths)?;
+        HuffmanReader::create_from_original_encoding(self).map(|_| ())
+    }
+
     /// returns the combined literal and distance lengths
     pub fn get_literal_distance_lengths(&self) -> (Vec<u8>, Vec<u8>) {
         let mut lengths = Vec::new();

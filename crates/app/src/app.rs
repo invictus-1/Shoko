@@ -503,8 +503,8 @@ impl App {
 
     fn pick_archive(&mut self, ui: &Ui, frame: &eframe::Frame) {
         let types = [
-            "zip", "7z", "rar", "iso", "tar", "gz", "xz", "bz2", "zst", "cab", "lzh", "lha", "cbz", "cbr", "cb7",
-            "tgz", "txz", "tbz2", "tbz", "tzst", "001",
+            "shoko", "zip", "7z", "rar", "iso", "tar", "gz", "xz", "bz2", "zst", "cab", "lzh", "lha", "cbz", "cbr",
+            "cb7", "tgz", "txz", "tbz2", "tbz", "tzst", "001",
         ];
         let picker = rfd::FileDialog::new()
             .set_parent(frame)
@@ -2366,10 +2366,11 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     let typed = !d.password.is_empty();
     if pack == Pack::Fast {
         let color = if typed { theme().accent_ink } else { theme().faint };
-        say(ui, pos2(x + 2.0, y + 18.0), tr("Only Zip and 7z can have a password"), font(14.0), color, w);
+        say(ui, pos2(x + 2.0, y + 18.0), tr("Fast archives can't have a password"), font(14.0), color, w);
     } else {
         password_field(ui, at(x, y, w), &mut d.password, &mut d.hidden, tr("None||no password"));
         let about = match pack {
+            Pack::Shoko if !typed => tr("Only Shoko can open it. For others, choose Zip."),
             _ if !typed => "",
             Pack::Zip => tr("No way back in without it. File names stay visible."),
             _ => tr("No way back in without it. File names are hidden too."),

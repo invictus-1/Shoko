@@ -532,7 +532,7 @@ fn rows(b: &[u8], s: usize, col: usize, said: u32, long: u32) -> [u32; VIEWS] {
     let (n, nn) = (get(b, s), get(b, 2 * s));
     let line = (2 * n).wrapping_sub(nn) & 255;
     // Numbers of four bytes, the largest byte first (see `turn`): what a straight line through the last two would give.
-    let (guess, right) = if s % 4 == 0 {
+    let (guess, right) = if s.is_multiple_of(4) {
         let at = col % 4;
         let num = |back: usize| {
             let byte = |i: usize| if back + at >= i { get(b, back + at - i) as u8 } else { 0 };

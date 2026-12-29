@@ -330,20 +330,6 @@ impl Group {
         for (b, (how, data)) in blocks.iter_mut().zip(&checked) {
             (b.how, b.packed) = (*how, data.len());
         }
-        if std::env::var_os("SHOKO_DEBUG").is_some() {
-            let mut all: BTreeMap<(Kind, u8), (usize, usize, usize)> = BTreeMap::new();
-            for b in &blocks {
-                let e = all.entry((b.kind, b.how)).or_default();
-                *e = (e.0 + 1, e.1 + b.len, e.2 + b.packed);
-            }
-            eprintln!(
-                "group {} repeats {} {}",
-                self.data.len(),
-                repeats.iter().map(|r| r.len).sum::<usize>(),
-                repeats.len()
-            );
-            all.iter().for_each(|a| eprintln!("  {a:?}"));
-        }
         let head = self.head(&repeats, &blocks);
         Ok(Packed { head, blocks: checked.into_iter().map(|c| c.1).collect() })
     }

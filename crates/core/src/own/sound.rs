@@ -58,7 +58,7 @@ const FAR: usize = 32;
 /// How loud it is, in steps of two fifths of a doubling: where each step begins.
 fn steps() -> &'static [f64; 66] {
     static STEPS: OnceLock<[f64; 66]> = OnceLock::new();
-    STEPS.get_or_init(|| std::array::from_fn(|i| exp(i as f64 * (0.693_147_180_559_945_3 / 2.5))))
+    STEPS.get_or_init(|| std::array::from_fn(|i| exp(i as f64 * (std::f64::consts::LN_2 / 2.5))))
 }
 
 /// The step of `x`, which is at least 1.

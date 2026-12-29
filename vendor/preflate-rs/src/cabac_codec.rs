@@ -26,9 +26,10 @@ pub fn encode_difference(pred_val: u32, act_val: u32) -> u32 {
 /// decodes the result of the previous calculation
 pub fn decode_difference(pred_val: u32, encoded_val: u32) -> u32 {
     if encoded_val & 1 == 0 {
-        pred_val - (encoded_val >> 1)
+        // Changed for Shoko: damaged data can say anything. Whatever comes of it is checked where it is used.
+        pred_val.wrapping_sub(encoded_val >> 1)
     } else {
-        pred_val + (encoded_val >> 1)
+        pred_val.wrapping_add(encoded_val >> 1)
     }
 }
 

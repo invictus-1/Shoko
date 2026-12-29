@@ -51,6 +51,17 @@ pub struct TokenPredictorParameters {
     pub block_type_strategy: BlockTypeStrategy,
 }
 
+impl TokenPredictorParameters {
+    /// Whether an estimate can have come to this. Damaged data can say anything.
+    pub fn possible(&self) -> bool {
+        let hash = match self.hash_algorithm {
+            HashAlgorithm::Zlib { hash_shift, .. } => hash_shift < 16,
+            _ => true,
+        };
+        hash && self.window_bits <= 15 && self.min_len <= 258
+    }
+}
+
 #[derive(Encode, Decode, Debug, Copy, Clone, Eq, PartialEq)]
 #[repr(u8)]
 pub enum BlockTypeStrategy {

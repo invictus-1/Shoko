@@ -49,6 +49,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "shoko"
+path = "fuzz_targets/shoko.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "iso"
 path = "fuzz_targets/iso.rs"
 test = false

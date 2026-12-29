@@ -42,10 +42,11 @@ with **Run as administrator**.
 | zip | yes, also with a password | yes, also splits single big files across all cores. Optional password (AES-256) |
 | 7z | yes, unpacks on all cores, also with a password | yes. Optional password (AES-256) that hides file names too |
 | tar.zst | yes | yes, with an index for instant listing and all-core unpacking |
+| shoko | yes, also with a password | yes, the smallest. Photos, PNGs, PDFs and zips get smaller too. Optional password (AES-256) that hides file names too. Only Shoko opens it: [how it works](docs/FORMAT.md) |
 | rar | yes, also in parts and with a password | |
 | tar, tar.gz, tar.xz, tar.bz2, gz, xz, bz2, zst | yes | |
 | iso, cab, lzh | yes | |
-| split archives (.7z.001, .zip.001) | yes | yes, zip, 7z and tar.zst in parts of any size |
+| split archives (.7z.001, .zip.001) | yes | yes, zip, 7z, tar.zst and shoko in parts of any size |
 
 ## Speed
 
@@ -72,6 +73,7 @@ The command-line tool (`cargo build --release -p shoko-cli`):
 shoko zip     photos.zip photos
 shoko 7z      photos.7z photos
 shoko fast    photos.tar.zst photos
+shoko pack    photos.shoko photos --strong
 shoko extract photos.zip
 shoko list    photos.zip
 shoko test    photos.zip
@@ -82,7 +84,7 @@ shoko mkdir   photos.zip photos/new
 shoko convert photos.rar photos.7z
 ```
 
-Zip, 7z and indexed `.tar.zst` archives can be changed: drop files on an open archive, rename or delete them,
+Zip, 7z, shoko and indexed `.tar.zst` archives can be changed: drop files on an open archive, rename or delete them,
 and make folders. Drag files out of the window, or copy and paste them.
 
 Space shows a picture or text file without unpacking it. Archives inside archives open with a click. Drop several

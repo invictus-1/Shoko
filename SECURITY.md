@@ -32,6 +32,13 @@ Not covered: another program on the same PC swapping folders for links while Sho
   Converting also drops Linux permissions and comments.
 - A downloaded archive keeps its "downloaded" marker.
 
+## What Shoko guarantees for its own format
+
+- While packing, every block and every photo, PNG, zip or PDF that gets opened is unpacked again and compared before it
+  counts. Whatever doesn't come back exactly the same is stored in a simpler way.
+- Every later version opens what an earlier one made. The format is written down in `docs/FORMAT.md`.
+- With a password, names, sizes and contents are encrypted (AES-256), and any change is noticed.
+
 ## The Recycle Bin
 
 Off unless you turn it on. An archive only goes there after everything in it was unpacked without a problem, and never
@@ -40,7 +47,7 @@ if files were skipped. On drives without a Recycle Bin it stays where it is.
 ## Copies
 
 Opening, dragging or copying a file out of an archive puts a normal, unencrypted copy in Windows' temporary folder.
-Opening an archive inside another one does too, until you leave it. Changing a locked 7z, or converting any archive,
+Opening an archive inside another one does too, until you leave it. Changing a locked 7z or shoko, or converting any archive,
 does the same beside the archive while it works. Quick look only uses memory. Copies are deleted when the change is
 done, when a drag is cancelled or its question isn't answered, or by Shoko the next time it starts after one day (opened
 files: one week). Uninstalling removes them too, except those another program still has open. After a crash or a power
