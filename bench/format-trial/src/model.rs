@@ -1,6 +1,6 @@
 //! The strongest way to pack: guesses every bit from many points of view at once, and weighs them by how right they have been.
 //! Unpacking makes the same guesses, so it takes as long as packing.
-use crate::Kind;
+use crate::{Kind, x86::X86};
 
 pub struct Tables { stretch: Vec<i16>, squash: Vec<u16>, share: [i32; 1024] }
 impl Tables {
@@ -49,7 +49,7 @@ pub struct Model<'a> {
     t: &'a Tables, kind: Kind, n: usize, slots: Vec<Slot>, mask: usize, hash: [u32; VIEWS], base: [usize; VIEWS], limit: u32,
     x: [i32; INPUTS], first: Mixer, second: Mixer, third: Mixer, top: Mixer, topx: [i32; INPUTS], a1: Apm, a2: Apm, p: u32,
     c0: usize, bits: u32, seen: Vec<u32>, m_at: usize, m_len: usize, m_table: Vec<[u32; 2]>, m_ctx: usize, m_side: i32,
-    word: u32, before: u32, field: u32, field_no: u32, line: usize, above: usize, col: usize, word_for_top: usize,
+    word: u32, before: u32, field: u32, field_no: u32, line: usize, above: usize, col: usize, word_for_top: usize, x86: X86,
 }
 
 #[inline(always)] fn mixh(a: u32, b: u32) -> u32 { (a ^ b.wrapping_mul(0x9E37_79B1)).rotate_left(13).wrapping_mul(0x85EB_CA6B) }
@@ -58,13 +58,13 @@ pub struct Model<'a> {
 
 impl<'a> Model<'a> {
     pub fn new(t: &'a Tables, kind: Kind, len: usize) -> Self {
-        let n = match kind { Kind::Text => 11, Kind::Exe => 10, Kind::Dxt(_) => 10, Kind::Picture(_) => 10, Kind::Rows(_) => 10, _ => 9 };
+        let n = match kind { Kind::Text | Kind::Exe => 11, Kind::Dxt(_) => 10, Kind::Picture(_) => 10, Kind::Rows(_) => 10, _ => 9 };
         let want = (len * n / 6).next_power_of_two().clamp(1 << 12, 1 << 21);
         Model {
             t, kind, n, slots: vec![Slot([1 << 31; 16]); want], mask: want - 1, hash: [0; VIEWS], base: [0; VIEWS], limit: if matches!(kind, Kind::Text | Kind::Exe) { 255 } else { 400 },
             x: [0; INPUTS], first: Mixer::new(256, 65536 / 5), second: Mixer::new(2048, 65536 / 5), third: Mixer::new(256 * 9, 65536 / 5), top: Mixer::new(256, 0), topx: [0; INPUTS], a1: Apm::new(256 * 256, t), a2: Apm::new(65536, t), p: 32768,
             c0: 1, bits: 0, seen: Vec::new(), m_at: 0, m_len: 0, m_table: vec![[1 << 31, 1 << 31]; 64], m_ctx: 0, m_side: 0,
-            word: 0, before: 0, field: 0, field_no: 0, line: 0, above: 0, col: 0, word_for_top: 0,
+            word: 0, before: 0, field: 0, field_no: 0, line: 0, above: 0, col: 0, word_for_top: 0, x86: X86::new(),
         }.ready()
     }
     fn ready(mut self) -> Self { for s in self.top.w.chunks_mut(INPUTS) { s[0] = 65536 / 3; s[1] = 65536 / 3; s[2] = 65536 / 3; } self.seen = vec![0; 1 << 20]; self }
@@ -110,7 +110,8 @@ impl<'a> Model<'a> {
             }
             Kind::Exe => {
                 let o4 = b1 | b2 << 8 | b3 << 16 | b4 << 24; let o6 = mixh(o4, g(5) | g(6) << 8);
-                *k = [h2(1, b1), h2(2, b1 | b2 << 8), h2(3, o4 & 0xff_ffff), h2(4, o4), h2(5, o6), h2(6, b2 | b3 << 8), h3(7, b4 | g(8) << 8, i as u32 & 3), h3(8, b1 | b4 << 8, g(8)), h3(9, b2 | b3 << 8 | b4 << 16, 0), h3(10, said, long as u32), 0];
+                if i > 0 { self.x86.feed(b1 as u8); } let x = &self.x86; self.col = x.stage(); let at = x.place();
+                *k = [h3(1, b1, at & 7), h2(2, b1 | b2 << 8), h2(3, o4 & 0xff_ffff), h2(4, o4), h2(5, o6), h2(6, at), h3(7, x.own, x.stage() as u32), h3(8, x.own, x.past & 255), h3(9, x.own, x.past & 0xff_ffff), h3(10, at, x.past & 0xffff), h3(11, said, long as u32)];
             }
             Kind::Dxt(s) => {
                 let (s, c) = (s as usize, col as u32); let (w, u, uw) = (g(s), if row > 0 { g(row) } else { 0 }, if row > 0 { g(row + s) } else { 0 }); let part = col % 8; let mut own = part as u32; for j in 1..=part { own = mixh(own, g(j)); }

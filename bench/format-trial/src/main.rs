@@ -1,6 +1,6 @@
 //! A trial of an archive format that knows what it packs. Not for real archives: it reads everything into memory at once.
 //!     format-trial a <2 quick | 3 strong> <archive> <folder>        format-trial x <archive> <folder>
-mod model; mod sound;
+mod model; mod sound; mod x86;
 use model::{Part, Tables}; use rayon::prelude::*; use std::{collections::{BTreeMap, HashMap}, fs, io::{Read, Write}, path::{Path, PathBuf}, time::Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -41,21 +41,24 @@ fn look(b: &[u8], at: usize, out: &mut Vec<Seg>) {
     }
     if n > 18 && b[1] == 0 && b[2] == 2 && matches!(b[16], 24 | 32) { let (w, h, s) = (le(b, 12, 2), le(b, 14, 2), b[16] as usize / 8); let l = w * h * s; if l > 0 && 18 + b[0] as usize + l <= n && n < 18 + b[0] as usize + l + 100 { let p = 18 + b[0] as usize; put(0, p, Kind::Other, 0); put(p, p + l, Kind::Picture(s as u8), w * s); put(p + l, n, Kind::Other, 0); return; } }
     if b.starts_with(&[0xff, 0xd8, 0xff]) || b.starts_with(b"\x89PNG") { put(0, n, Kind::Packed, 0); return; }
-    if b.starts_with(b"MZ") { put(0, n, Kind::Exe, 0); return; }
+    if b.starts_with(b"MZ") && let Some(v) = x86::sections(b) {
+        // What runs, and everything else, each by what it is.
+        let mut done = 0; for (from, len, va, runs) in v { if from > done { guess(&b[done..from], at + done, out); } if runs { out.push(Seg { at: at + from, len, kind: Kind::Exe, row: va }); } else { guess(&b[from..from + len], at + from, out); } done = from + len; }
+        if n > done { guess(&b[done..], at + done, out); } return;
+    }
+    guess(b, at, out);
+}
+fn guess(b: &[u8], at: usize, out: &mut Vec<Seg>) {
+    let n = b.len(); let mut put = |from: usize, to: usize, kind, row| if to > from { out.push(Seg { at: at + from, len: to - from, kind, row }) };
     let mut p = 0; let mut last: Option<(usize, Kind)> = None;
     while p < n { let e = if n - p < 1 << 17 { n } else { p + (1 << 16) }; let k = feel(&b[p..e]); if let Some((f, l)) = last { if l != k { put(f, p, l, 0); last = Some((p, k)); } } else { last = Some((p, k)); } p = e; }
     if let Some((f, l)) = last { put(f, n, l, 0); }
 }
 
-/// Jumps in programs say how far, not where to. Where to is the same each time, so it packs better.
-fn jumps(b: &mut [u8], back: bool) {
-    let n = b.len() as i64; let mut i = 0; while i + 5 <= b.len() { if b[i] & 0xfe == 0xe8 { let v = i32::from_le_bytes(b[i + 1..i + 5].try_into().unwrap()) as i64; let c = i as i64;
-        let to = if back { if v >= -c && v < 0 { Some(v + n) } else if v >= 0 && v < n { Some(v - c) } else { None } } else if v >= -c && v < n { Some(if v < n - c { v + c } else { v - n }) } else { None };
-        if let Some(t) = to { b[i + 1..i + 5].copy_from_slice(&(t as i32).to_le_bytes()); } i += 5; } else { i += 1; } }
-}
 /// Numbers of four bytes with the largest byte first.
 fn turn(b: &mut [u8]) { for w in b.chunks_exact_mut(4) { w.reverse(); } }
-fn shape(b: &mut [u8], k: Kind, back: bool) { match k { Kind::Exe => jumps(b, back), Kind::Rows(s) if s % 4 == 0 => turn(b), _ => {} } }
+/// `from`: where in its stretch this piece begins, `row`: that of the stretch.
+fn shape(b: &mut [u8], k: Kind, from: usize, row: usize, back: bool) { match k { Kind::Exe => x86::places(b, row + from, back), Kind::Rows(s) if s % 4 == 0 => { let skip = ((4 - from % 4) % 4).min(b.len()); turn(&mut b[skip..]) } _ => {} } }
 
 /// What repeats anywhere in the whole archive: (where, from where, how long), in order.
 fn repeats(g: &[u8], segs: &[Seg]) -> Vec<(usize, usize, usize)> {
@@ -69,6 +72,14 @@ fn repeats(g: &[u8], segs: &[Seg]) -> Vec<(usize, usize, usize)> {
             if l >= 700 && (!whole || l == s.len) { out.push((a, f, l)); done = a + l; } continue; } }
         seen.insert(h, at); } }
     out
+}
+
+/// Shapes everything that isn't a repeat, or gives it back its own shape.
+fn each_piece(g: &mut [u8], segs: &[Seg], again: &[(usize, usize, usize)], back: bool) {
+    let mut each = vec![]; let (mut rest, mut at, mut r) = (g, 0, 0);
+    for s in segs { let (mut p, e) = (s.at, s.at + s.len); while p < e { while r < again.len() && again[r].0 + again[r].2 <= p { r += 1; } let (stop, skip) = if r < again.len() && again[r].0 < e { (again[r].0, again[r].0 + again[r].2) } else { (e, e) };
+        if stop > p && matches!(s.kind, Kind::Exe | Kind::Rows(_)) { let (_, b) = rest.split_at_mut(p - at); let (a, b) = b.split_at_mut(stop - p); each.push((a, s.kind, p - s.at, s.row)); rest = b; at = stop; } p = skip.max(stop); } }
+    each.into_par_iter().for_each(|(b, k, f, row)| shape(b, k, f, row, back));
 }
 
 struct Block { kind: Kind, parts: Vec<Part>, len: usize, how: u8, data: Vec<u8> }
@@ -93,7 +104,7 @@ fn pack(t: &Tables, k: Kind, parts: &[Part], b: &[u8], strong: bool) -> (u8, Vec
         Kind::Sound(a, w) => all.push((2, sound::run(Some(b), None, b.len(), a as usize, w as usize))),
         _ if strong => all.push((3, model::pack(t, k, parts, b))),
         Kind::Text => all.push((4, ppmd(b))),
-        Kind::Exe => all.push((5, lzma(b, 3, 2))),
+        Kind::Exe => all.push((5, lzma(b, 3, 0))),
         Kind::Dxt(_) | Kind::Rows(_) | Kind::Picture(_) => {
             // Which way of laying out the columns is best shows on a sample.
             let s = k.stride(); let row = parts[0].1 as usize; let some = &b[..b.len().min(1 << 18)]; let ways = [(5, 0, 0), (6, s, 0), (7, s, s), (8, s, row)]; let try_ = |b: &[u8], w: (u8, usize, usize)| if w.1 == 0 { b.to_vec() } else { column(b, w.1, w.2, false) };
@@ -118,14 +129,14 @@ fn create(strong: bool, to: &str, from: &Path) {
     let clock = Instant::now(); let mut files = vec![]; walk(from, &mut files); files.sort_by_cached_key(|p| (p.extension().map(|e| e.to_ascii_lowercase()), p.clone()));
     let read: Vec<Vec<u8>> = files.par_iter().map(|p| fs::read(p).unwrap()).collect(); let mut starts = vec![0]; for r in &read { starts.push(starts.last().unwrap() + r.len()); } let mut g = Vec::with_capacity(*starts.last().unwrap()); for r in &read { g.extend_from_slice(r); }
     let segs: Vec<Seg> = read.par_iter().enumerate().flat_map_iter(|(i, r)| { let mut v = vec![]; look(r, starts[i], &mut v); v }).collect(); drop(read);
-    { let mut rest = &mut g[..]; let mut each = vec![]; for s in &segs { let (a, b) = rest.split_at_mut(s.len); each.push((a, s.kind)); rest = b; } each.into_par_iter().for_each(|(b, k)| shape(b, k, false)); }
     let t1 = clock.elapsed(); let again = repeats(&g, &segs); let t2 = clock.elapsed();
     // What is left, by kind, cut into blocks that are packed side by side.
     let mut kinds: BTreeMap<Kind, Vec<(usize, usize, Part)>> = BTreeMap::new(); let mut r = 0;
     for s in &segs { let (mut p, e) = (s.at, s.at + s.len); while p < e { while r < again.len() && again[r].0 + again[r].2 <= p { r += 1; } let (stop, skip) = if r < again.len() && again[r].0 < e { (again[r].0, again[r].0 + again[r].2) } else { (e, e) };
         if stop > p { kinds.entry(s.kind).or_default().push((p, stop - p, ((stop - p) as u32, s.row as u32, ((p - s.at) % s.kind.stride()) as u32))); } p = skip.max(stop); } }
-    let mut jobs: Vec<(Kind, Vec<Part>, Vec<u8>)> = vec![];
-    for (k, list) in &kinds { let whole: usize = list.iter().map(|x| x.1).sum(); let most = (whole / rayon::current_num_threads()).clamp(if strong { 4 << 20 } else { 8 << 20 }, 16 << 20); let (mut parts, mut data): (Vec<Part>, Vec<u8>) = (vec![], vec![]);
+    // Only what is left gets its shape: a copy is found by its bytes, wherever it has moved to.
+    each_piece(&mut g, &segs, &again, false); let mut jobs: Vec<(Kind, Vec<Part>, Vec<u8>)> = vec![];
+    for (k, list) in &kinds { let whole: usize = list.iter().map(|x| x.1).sum(); let most = (whole / rayon::current_num_threads()).clamp(if strong { 4 << 20 } else { 8 << 20 }, 16 << 20).max(std::env::var("BLOCK").map_or(0, |b| b.parse::<usize>().unwrap() << 20)); let (mut parts, mut data): (Vec<Part>, Vec<u8>) = (vec![], vec![]);
         for &(at, len, p) in list { let mut done = 0; while done < len { let n = if matches!(k, Kind::Sound(..)) { len } else { (len - done).min(most - data.len()) }; let col = (p.2 as usize + done) % k.stride(); parts.push((n as u32, p.1, col as u32)); data.extend_from_slice(&g[at + done..at + done + n]); done += n; if data.len() >= most || matches!(k, Kind::Sound(..)) { jobs.push((*k, std::mem::take(&mut parts), std::mem::take(&mut data))); } } }
         if !data.is_empty() { jobs.push((*k, parts, data)); } }
     let t = Tables::new(); let blocks: Vec<Block> = jobs.par_iter().with_max_len(1).map(|(k, p, d)| { let (how, data) = pack(&t, *k, p, d, strong); Block { kind: *k, parts: p.clone(), len: d.len(), how, data } }).collect();
@@ -148,9 +159,9 @@ fn extract(from: &str, to: &Path) {
     let mut g = vec![0u8; pos]; let mut r = 0;
     for s in &segs { let (mut p, e) = (s.at, s.at + s.len); while p < e { while r < again.len() && again[r].0 + again[r].2 <= p { r += 1; } let (stop, skip) = if r < again.len() && again[r].0 < e { (again[r].0, again[r].0 + again[r].2) } else { (e, e) };
         while p < stop { let q = kinds.get_mut(&s.kind).unwrap(); if q.2 == q.0[q.1].len() { q.1 += 1; q.2 = 0; } let n = (stop - p).min(q.0[q.1].len() - q.2); g[p..p + n].copy_from_slice(&q.0[q.1][q.2..q.2 + n]); q.2 += n; p += n; } p = skip.max(stop); } }
+    each_piece(&mut g, &segs, &again, true);
     // Where a repeat runs into itself, its beginning has to be there before its end can be copied.
     for &(a, f, l) in &again { if f + l <= a { g.copy_within(f..f + l, a); } else { for i in 0..l { g[a + i] = g[f + i]; } } }
-    { let mut rest = &mut g[..]; let mut each = vec![]; for s in &segs { let (a, b) = rest.split_at_mut(s.len); each.push((a, s.kind)); rest = b; } each.into_par_iter().for_each(|(b, k)| shape(b, k, true)); }
     let mut p = 0; let jobs: Vec<(&PathBuf, &[u8])> = files.iter().map(|(f, n)| { p += n; (f, &g[p - n..p]) }).collect(); jobs.par_iter().for_each(|(f, d)| { fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, d).unwrap(); });
 }
 
