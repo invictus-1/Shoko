@@ -10,7 +10,8 @@ use crate::sanitize::sanitize;
 use crate::secret::Password;
 use crate::tidy::Unfinished;
 use crate::{
-    Clash, Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, rar::Rar, sevenz::SevenZ, zip::Zip,
+    Clash, Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, own::Own, rar::Rar, sevenz::SevenZ,
+    zip::Zip,
 };
 use crate::{platform, tarball};
 use shoko_words::{fill, tr};
@@ -106,6 +107,7 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
         Format::Iso => (true, Iso::open(archive, options.encoding, limits, control)?.list()),
         Format::Cab => (true, Cab::open(archive, options.encoding, limits)?.list()),
         Format::Lzh => (true, Lzh::open(archive, options.encoding, limits)?.list()),
+        Format::Shoko => (true, Own::open(archive, options.password.as_ref(), limits)?.list()),
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((_, index)) => (true, index.items.iter().map(EntryInfo::from).collect()),
             None => {
@@ -121,7 +123,7 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
     };
     let editable = !Format::is_cut(archive)
         && match format {
-            Format::Zip | Format::SevenZ => true,
+            Format::Zip | Format::SevenZ | Format::Shoko => true,
             // Only the kind Shoko makes: it has an index.
             Format::Tar(_) => instant,
             _ => false,
@@ -254,6 +256,7 @@ fn read_into(out: &Output, archive: &Path, format: Format, options: &ExtractOpti
         Format::Iso => Iso::open(archive, options.encoding, limits, out.control)?.extract(out)?,
         Format::Cab => Cab::open(archive, options.encoding, limits)?.extract(out)?,
         Format::Lzh => Lzh::open(archive, options.encoding, limits)?.extract(out)?,
+        Format::Shoko => Own::open(archive, options.password.as_ref(), limits)?.extract(out)?,
         Format::Tar(c) => match tarball::open_index(archive, c, limits) {
             Some((file, index)) => tarball::extract_indexed(&file, &index, out)?,
             None => tarball::extract_stream(archive, c, options.encoding, limits, out)?,

@@ -1,1 +1,2 @@
 * text=auto
+crates/core/tests/files/shoko/* -text

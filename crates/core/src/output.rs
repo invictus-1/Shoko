@@ -101,6 +101,8 @@ pub(crate) struct Output<'a> {
     archive_size: u64,
     produced: AtomicU64,
     skipped: AtomicU64,
+    /// Bytes that already show as done, although their files are only being made.
+    ahead: AtomicU64,
     files: AtomicU64,
     folders: AtomicU64,
     dirs: Mutex<HashMap<PathBuf, crate::HeldDirectory>>,
@@ -146,6 +148,7 @@ impl<'a> Output<'a> {
             archive_size,
             produced: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
+            ahead: AtomicU64::new(0),
             files: AtomicU64::new(0),
             folders: AtomicU64::new(0),
             dirs: Mutex::default(),
@@ -392,13 +395,20 @@ impl<'a> Output<'a> {
         file.finish(modified)
     }
 
+    /// Shows `n` bytes as done before they are written, for formats that take much longer to unpack than to write.
+    pub fn early(&self, n: u64) {
+        self.ahead.fetch_add(n, Relaxed);
+        self.control.bytes_done.fetch_add(n, Relaxed);
+    }
+
     /// Counts real output against the zip-bomb limits.
     fn count(&self, n: usize) -> Result<()> {
         self.control.check()?;
         if let Some(note) = self.note {
             note.alive();
         }
-        self.control.bytes_done.fetch_add(n as u64, Relaxed);
+        let ahead = self.ahead.try_update(Relaxed, Relaxed, |a| Some(a.saturating_sub(n as u64))).unwrap_or(0);
+        self.control.bytes_done.fetch_add((n as u64).saturating_sub(ahead), Relaxed);
         let total = self.produced.fetch_add(n as u64, Relaxed) + n as u64;
         self.check_total(total + self.skipped.load(Relaxed))
     }

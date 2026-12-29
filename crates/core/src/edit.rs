@@ -5,12 +5,13 @@
 //! a failure at any point leaves the original as it was.
 
 use crate::extract::{make_dir, unpack, web_mark};
+use crate::own::Own;
 use crate::parts::Parts;
 use crate::sanitize::sanitize;
 use crate::tidy::{Unfinished, turn};
 use crate::zip::{Entry, Zip};
 use crate::{Control, CreateOptions, CreateReport, Error, ExtractOptions, Format, Password, Result};
-use crate::{create_7z, create_fast, create_zip, list, names, parts, platform, tarball};
+use crate::{create_7z, create_fast, create_shoko, create_zip, list, names, parts, platform, tarball};
 use shoko_words::{fill, tr};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -146,10 +147,14 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         change.add.push(empty);
     }
     let change = &change;
-    let create = CreateOptions { folder, ..Default::default() };
+    let mut create = CreateOptions { folder, ..Default::default() };
     let report = match format {
         Format::Zip => edit_zip(&real, &output, &work, change, create, options, control)?,
         Format::SevenZ => repack(&real, &output, &work, change, create, options, control, create_7z)?,
+        Format::Shoko => {
+            create.strong = Own::open(&real, options.password.as_ref(), &options.limits)?.strong;
+            repack(&real, &output, &work, change, create, options, control, create_shoko)?
+        }
         // Other programs' tar files carry owners and permissions that repacking would lose.
         Format::Tar(c) if tarball::open_index(&real, c, &options.limits).is_some() => {
             repack(&real, &output, &work, change, create, options, control, create_fast)?

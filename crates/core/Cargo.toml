@@ -21,9 +21,13 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 getrandom = "0.4"
 hmac = "0.13"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+# Pinned: archives keep what it writes.
+lepton_jpeg = { version = "=0.5.9", default-features = false }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["encoder", "std", "xz"] }
 lzxd = "0.2.7"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+ppmd-rust = "1.6.0"
+preflate-rs = { path = "../../vendor/preflate-rs" }
 # Pinned: uses a part of it that is not promised to stay the same.
 rars = { version = "=0.13.6", default-features = false, features = ["encryption", "parallel"] }
 rawzip = "0.5.3"

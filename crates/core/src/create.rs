@@ -22,7 +22,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+mod own;
 mod sevenz;
+pub use own::create_shoko;
 pub use sevenz::create_7z;
 
 /// Independent zstd blocks. Bigger compresses slightly better; smaller uses less memory.
@@ -38,7 +40,9 @@ pub struct CreateOptions {
     pub zstd_level: i32,
     /// For .7z, 1 to 9.
     pub lzma_level: u32,
-    /// AES-256. For .zip and .7z only; .7z also hides the file names.
+    /// For .shoko: as small as possible. Packing and unpacking both take several times longer.
+    pub strong: bool,
+    /// AES-256. For .zip, .7z and .shoko only; the last two also hide the file names.
     pub password: Option<Password>,
     /// Puts everything inside this folder of the archive. Forward slashes, empty for none.
     pub folder: String,
@@ -57,6 +61,7 @@ impl Default for CreateOptions {
             zip_level: 6,
             zstd_level: 3,
             lzma_level: 5,
+            strong: false,
             password: None,
             folder: String::new(),
             split: None,

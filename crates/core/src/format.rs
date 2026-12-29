@@ -25,6 +25,8 @@ pub enum Format {
     Iso,
     Cab,
     Lzh,
+    /// Shoko's own.
+    Shoko,
     Tar(Compression),
     /// One compressed file with no archive around it.
     Single(Compression),
@@ -40,6 +42,7 @@ impl std::fmt::Display for Format {
             Format::Iso => "ISO",
             Format::Cab => "CAB",
             Format::Lzh => "LZH",
+            Format::Shoko => "SHOKO",
             Format::Tar(None) => "TAR",
             Format::Tar(Gzip) => "TAR.GZ",
             Format::Tar(Zstd) => "TAR.ZST",
@@ -65,6 +68,7 @@ const EXTENSIONS: &[(&str, Format)] = &[
     (".cab", Format::Cab),
     (".lzh", Format::Lzh),
     (".lha", Format::Lzh),
+    (".shoko", Format::Shoko),
     (".tar.zst", Format::Tar(Compression::Zstd)),
     (".tzst", Format::Tar(Compression::Zstd)),
     (".tar.gz", Format::Tar(Compression::Gzip)),
@@ -195,6 +199,7 @@ impl Format {
             Format::Iso => matches!(head.get(1..6), Some(b"CD001" | b"BEA01")),
             Format::Cab => head.starts_with(b"MSCF\0\0\0\0"),
             Format::Lzh => matches!(head.get(2..7), Some([b'-', b'l' | b'p', _, _, b'-'])),
+            Format::Shoko => head.starts_with(crate::own::MAGIC),
             Format::Tar(Compression::None) => head.len() == 512,
             Format::Tar(c) | Format::Single(c) => match c {
                 Compression::Gzip => head.starts_with(&[0x1F, 0x8B]),

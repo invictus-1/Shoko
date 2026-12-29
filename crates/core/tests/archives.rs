@@ -98,6 +98,11 @@ fn a_7z_round_trips() {
 }
 
 #[test]
+fn a_shoko_round_trips() {
+    round_trips("a.shoko", create_shoko);
+}
+
+#[test]
 fn a_tar_zst_round_trips() {
     let (t, root) = round_trips("a.tar.zst", create_fast);
     let want = tree(&root);
@@ -368,16 +373,17 @@ fn passwords() {
     let want = tree(&root);
     let key = Password::new("パス word");
     let options = |password| ExtractOptions { password, ..Default::default() };
-    for (name, make) in [("p.zip", create_zip as fn(&_, &_, &_, &_) -> Result<_>), ("p.7z", create_7z)] {
+    let makers: [(&str, Make); 3] = [("p.zip", create_zip), ("p.7z", create_7z), ("p.shoko", create_shoko)];
+    for (name, make) in makers {
         let archive = t.join(name);
         let how = CreateOptions { lzma_level: 1, password: key.clone(), ..Default::default() };
         make(&archive, std::slice::from_ref(&root), &how, &Control::default()).unwrap();
         let raw = fs::read(&archive).unwrap();
         let has = |text: &[u8]| raw.windows(text.len()).any(|w| w == text);
         assert!(!has(marker), "{name} contains readable data");
-        if name == "p.7z" {
+        if name != "p.zip" {
             let wide: Vec<u8> = "private-name".encode_utf16().flat_map(u16::to_le_bytes).collect();
-            assert!(!has(b"private-name") && !has(&wide), "7z hides names");
+            assert!(!has(b"private-name") && !has(&wide), "{name} hides names");
             let none = list(&archive, &options(None), &Control::default());
             assert!(matches!(none, Err(Error::Password { wrong: false })));
         }
@@ -601,6 +607,16 @@ fn more_random_damage_to_a_tar_zst() {
 }
 
 #[test]
+fn random_damage_to_a_shoko() {
+    random_damage_never_goes_unnoticed("a.shoko", create_shoko, 0..75);
+}
+
+#[test]
+fn more_random_damage_to_a_shoko() {
+    random_damage_never_goes_unnoticed("a.shoko", create_shoko, 75..150);
+}
+
+#[test]
 fn archives_can_be_changed() {
     let t = Temp::new();
     let root = t.join("写真 v1");
@@ -615,12 +631,14 @@ fn archives_can_be_changed() {
     let control = Control::default();
     let first = fs::read_dir(&root).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_file()).unwrap();
     let gone = format!("{top}/{}", first.file_name().unwrap().to_str().unwrap());
-    let all: [(&str, Make, bool); 5] = [
+    let all: [(&str, Make, bool); 7] = [
         ("a.zip", create_zip, false),
         ("b.zip", create_zip, true),
         ("a.7z", create_7z, false),
         ("b.7z", create_7z, true),
         ("a.tar.zst", create_fast, false),
+        ("a.shoko", create_shoko, false),
+        ("b.shoko", create_shoko, true),
     ];
     for (name, make, locked) in all {
         let password = if locked { Password::new("pw") } else { None };
@@ -748,12 +766,14 @@ fn renames_and_new_folders() {
     fs::write(files.join("deep/er/ソフト.txt"), noise(5000, 2)).unwrap();
     fs::write(files.join("big.bin"), noise(3 << 20, 4)).unwrap();
     let options = ExtractOptions { password: Password::new("pw"), ..direct() };
-    let makers: [(&str, Make, bool); 5] = [
+    let makers: [(&str, Make, bool); 7] = [
         ("a.zip", create_zip, false),
         ("b.7z", create_7z, false),
         ("c.tar.zst", create_fast, false),
         ("d.zip", create_zip, true),
         ("e.7z", create_7z, true),
+        ("f.shoko", create_shoko, false),
+        ("g.shoko", create_shoko, true),
     ];
     for (name, make, locked) in makers {
         let archive = t.join(name);
@@ -795,7 +815,8 @@ fn archives_in_parts() {
     fs::write(files.join("noise.bin"), noise(700_000, 5)).unwrap();
     fs::write(files.join("small.txt"), "small").unwrap();
     let create = CreateOptions { split: Some(100_000), ..Default::default() };
-    let makers: [(&str, Make); 3] = [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast)];
+    let makers: [(&str, Make); 4] =
+        [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast), ("d.shoko", create_shoko)];
     for (name, make) in makers {
         let report = make(&t.join(name), std::slice::from_ref(&files), &create, &Control::default()).unwrap();
         assert_eq!(report.output, t.join(&format!("{name}.001")));
@@ -833,9 +854,9 @@ fn converts_and_peeks() {
     assert!(go(&options).is_err(), "must not replace a file");
 
     fs::write(t.join("text.txt"), "0123456789").unwrap();
-    for (name, make) in
-        [("p.zip", create_zip as fn(&_, &_, &_, &_) -> _), ("p.7z", create_7z), ("p.tar.zst", create_fast)]
-    {
+    let makers: [(&str, Make); 4] =
+        [("p.zip", create_zip), ("p.7z", create_7z), ("p.tar.zst", create_fast), ("p.shoko", create_shoko)];
+    for (name, make) in makers {
         let _: CreateReport =
             make(&t.join(name), &[t.join("text.txt")], &Default::default(), &Control::default()).unwrap();
         let names = ["text.txt".to_owned()].into();
@@ -949,7 +970,8 @@ fn one_file_of_many_blocks_comes_out() {
 fn changes_at_once_all_count() {
     let t = Temp::new();
     fs::write(t.join("first.txt"), "first").unwrap();
-    let makers: [(&str, Make); 3] = [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast)];
+    let makers: [(&str, Make); 4] =
+        [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast), ("d.shoko", create_shoko)];
     for (name, make) in makers {
         let archive = t.join(name);
         make(&archive, &[t.join("first.txt")], &Default::default(), &Control::default()).unwrap();
@@ -1488,7 +1510,8 @@ fn files_of_the_same_name_get_a_number() {
     let inputs = ["a/notes.txt", "b/Notes.txt", "c/notes (2).txt", "a/v1.2", "b/v1.2"].map(|n| t.join(n));
     let old = ["c/notes (2).txt"].map(|n| t.join(n));
     let text = |s: &str| Some(s.as_bytes().to_vec());
-    let makers: [(&str, Make); 3] = [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast)];
+    let makers: [(&str, Make); 4] =
+        [("a.zip", create_zip), ("b.7z", create_7z), ("c.tar.zst", create_fast), ("d.shoko", create_shoko)];
     for (name, make) in makers {
         let made = make(&t.join(name), &inputs, &Default::default(), &Control::default()).unwrap();
         assert_eq!((made.notes.len(), made.problems.len()), (2, 0), "{name}: {made:?}");

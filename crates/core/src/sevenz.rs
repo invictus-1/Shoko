@@ -47,20 +47,28 @@ pub fn set_free_memory(bytes: u64) {
 
 /// Like `workers_for`, for packing.
 pub(crate) fn packers_for(each: u64) -> usize {
-    let budget = match ROOM.load(Relaxed) {
+    ((pack_budget() / each.max(1)) as usize).clamp(1, pipeline::threads())
+}
+
+/// Memory all packers together may take.
+pub(crate) fn pack_budget() -> u64 {
+    match ROOM.load(Relaxed) {
         0 => memory_budget(),
         room => room,
-    };
-    ((budget / each.max(1)) as usize).clamp(1, pipeline::threads())
+    }
 }
 
 /// How many jobs of `each` bytes may run at once.
 pub(crate) fn workers_for(each: u64) -> usize {
-    let budget = match ROOM.load(Relaxed) {
+    ((unpack_budget() / each.max(1)) as usize).clamp(1, pipeline::threads())
+}
+
+/// Memory all of them together may take while unpacking.
+pub(crate) fn unpack_budget() -> u64 {
+    match ROOM.load(Relaxed) {
         0 => memory_budget(),
         room => memory_budget().min(room),
-    };
-    ((budget / each.max(1)) as usize).clamp(1, pipeline::threads())
+    }
 }
 
 pub(crate) struct SevenZ {

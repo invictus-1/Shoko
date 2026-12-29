@@ -1,0 +1,20 @@
+[package]
+name = "preflate-rs"
+version = "0.7.6"
+edition = "2024"
+authors = ["Kristof Roomp <kristofr@microsoft.com>"]
+license = "Apache-2.0"
+repository = "https://github.com/microsoft/preflate-rs"
+publish = false
+description = "Opens DEFLATE streams so that they can be closed again exactly as they were."
+
+# Pinned: archives keep what these two write, so an update must not change it.
+[dependencies]
+bitcode = "=0.6.9"
+cabac = "=0.15.0"
+byteorder = "1.4"
+default-boxed = "0.2"
+deranged = "0.5"
+
+[lib]
+name = "preflate_rs"

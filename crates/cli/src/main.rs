@@ -16,12 +16,13 @@ shoko test    <archive>                   check it without unpacking
 shoko extract <archive> [--to DIR]        unpack (makes a folder unless the archive has one)
 shoko zip     <output.zip> <files...>     compress for sharing
 shoko 7z      <output.7z> <files...>      compress as small as possible, slow
+shoko pack    <output.shoko> <files...>   compress in Shoko's own format, for Shoko only
 shoko fast    <output.tar.zst> <files...> compress for yourself, fast
 shoko add     <archive> <files...>        put files in, replacing ones with the same name
 shoko delete  <archive> <names...>        take files out
 shoko rename  <archive> <path> <new path> give a file or folder another name
 shoko mkdir   <archive> <path>            make an empty folder
-shoko convert <archive> <output>          pack it again as .zip, .7z or .tar.zst
+shoko convert <archive> <output>          pack it again as .zip, .7z, .tar.zst or .shoko
 
 Options:
   --direct                        unpack straight into the folder
@@ -29,6 +30,7 @@ Options:
   --on-conflict rename|skip|overwrite
   --names auto|utf8|sjis|cp437    encoding of old filenames
   --level N                       compression level (zip and 7z 1-9, fast 1-19)
+  --strong                        for .shoko: as small as possible, much slower
   --password                      ask for a password (or read it from a pipe)
   --big                           allow archives that unpack to far more than their size
   --split MB                      cut a new archive into parts
@@ -106,6 +108,7 @@ fn run() -> std::result::Result<bool, String> {
                     _ => return Err(USAGE.into()),
                 }
             }
+            Some("--strong") => create.strong = true,
             Some("--level") => {
                 let level = value()?.to_str().and_then(|v| v.parse::<u8>().ok()).ok_or(USAGE)?;
                 create = CreateOptions {
@@ -184,6 +187,7 @@ fn run() -> std::result::Result<bool, String> {
                 _ if name.ends_with(".zip") => create_zip,
                 _ if name.ends_with(".7z") => create_7z,
                 _ if name.ends_with(".tar.zst") => create_fast,
+                _ if name.ends_with(".shoko") => create_shoko,
                 _ => return Err(USAGE.into()),
             };
             let report = watch(&control, quiet, || convert(first, output, make, create, &options, &control));
@@ -192,10 +196,11 @@ fn run() -> std::result::Result<bool, String> {
             summary(&format!("created {}", report.output.display()), report.files, report.bytes_in, started);
             Ok(problems(&report.problems))
         }
-        "zip" | "7z" | "fast" if !rest.is_empty() => {
+        "zip" | "7z" | "fast" | "pack" if !rest.is_empty() => {
             let make = match command.as_str() {
                 "zip" => create_zip,
                 "7z" => create_7z,
+                "pack" => create_shoko,
                 _ => create_fast,
             };
             let report = watch(&control, quiet, || make(first, rest, &create, &control)).map_err(why)?;

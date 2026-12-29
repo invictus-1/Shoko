@@ -18,6 +18,7 @@ mod iso;
 mod lzh;
 pub mod names;
 mod output;
+mod own;
 mod parts;
 mod pipeline;
 mod platform;
@@ -33,7 +34,7 @@ mod zip;
 
 pub use checksum::{Checksums, checksums};
 pub use control::{Clash, Control, Limits};
-pub use create::{CreateOptions, CreateReport, create_7z, create_fast, create_zip};
+pub use create::{CreateOptions, CreateReport, create_7z, create_fast, create_shoko, create_zip};
 pub use edit::{Change, convert, edit};
 pub use error::{Error, Result};
 pub use extract::{Destination, EntryInfo, ExtractOptions, Listing, extract, list, peek, test};
