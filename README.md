@@ -42,7 +42,7 @@ with **Run as administrator**.
 | zip | yes, also with a password | yes, also splits single big files across all cores. Optional password (AES-256) |
 | 7z | yes, unpacks on all cores, also with a password | yes. Optional password (AES-256) that hides file names too |
 | tar.zst | yes | yes, with an index for instant listing and all-core unpacking |
-| shoko | yes, also with a password | yes, the smallest. Photos, PNGs, PDFs and zips get smaller too. Optional password (AES-256) that hides file names too. Only Shoko opens it: [how it works](docs/FORMAT.md) |
+| shoko | yes, also with a password | yes, for the smallest archives. Photos, PNGs, PDFs and zips get smaller too. Optional password (AES-256) that hides file names too. Only Shoko opens it: [how it works](docs/FORMAT.md) |
 | rar | yes, also in parts and with a password | |
 | tar, tar.gz, tar.xz, tar.bz2, gz, xz, bz2, zst | yes | |
 | iso, cab, lzh | yes | |
