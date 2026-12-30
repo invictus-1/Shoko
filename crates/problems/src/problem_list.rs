@@ -15,8 +15,8 @@ pub const FILES: &[&str] = &[
     "app.rs", "app_test.rs", "band.rs", "blocks.rs", "browse.rs", "cab.rs", "checksum.rs", "control.rs", "copies.rs", "create.rs", "edit.rs",
     "error.rs", "extract.rs", "fits.rs", "format.rs", "group.rs", "guard.rs", "index.rs", "iso.rs", "jobs.rs", "late.rs", "lib.rs", "look.rs",
     "lzh.rs", "main.rs", "maths.rs", "model.rs", "names.rs", "open.rs", "output.rs", "own.rs", "parts.rs", "pipeline.rs", "platform.rs", "preview.rs",
-    "problem_list.rs", "problem_page.rs", "problems.rs", "problems_test.rs", "programs.rs", "rar.rs", "robot.rs", "sanitize.rs", "scene.rs",
-    "seal.rs", "secret.rs", "settings.rs", "sevenz.rs", "sound.rs", "spool.rs", "stream.rs", "tarball.rs", "team.rs", "tidy.rs", "udf.rs",
+    "problem_list.rs", "problem_page.rs", "problems.rs", "problems_test.rs", "programs.rs", "rar.rs", "repair.rs", "robot.rs", "sanitize.rs", "scene.rs",
+    "seal.rs", "secret.rs", "settings.rs", "sevenz.rs", "sound.rs", "spool.rs", "stream.rs", "tarball.rs", "team.rs", "tidy.rs", "together.rs", "udf.rs",
     "updates.rs", "voice.rs", "voice_test.rs", "words_test.rs", "x86.rs", "zip.rs",
 ];
 #[cfg(test)]
