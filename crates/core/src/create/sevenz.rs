@@ -4,7 +4,8 @@
 //! 7z writing.
 
 use super::{CreateOptions, CreateReport, Problems, Source, looks_compressible, note, read_small, write_output};
-use crate::sevenz::packers_for;
+use crate::own::team::Team;
+use crate::sevenz::{pack_budget, packers_for};
 use crate::{Control, Error, Result, pipeline};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options, PpmdOptions};
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
@@ -18,10 +19,12 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, SystemTime};
 
 mod programs;
+mod together;
 
 enum Packed {
     Plain(PreparedBlock),
-    Program(programs::Block, Vec<Source>),
+    /// Described by us, see `programs`.
+    Own(programs::Block, Vec<Source>),
 }
 
 /// Files compressed together, so they can share what they have in common.
@@ -161,7 +164,14 @@ pub fn create_7z(
     };
     let store = || vec![EncoderConfiguration::new(EncoderMethod::COPY)];
 
-    let solid = |buf: &mut Vec<u8>, group: Solid, problems: &Problems| -> Result<(Option<Packed>, _)> {
+    // The memory was shared out before.
+    let team = Team::new(control, u64::MAX);
+    let solid = |buf: &mut Vec<u8>,
+                 group: Solid,
+                 problems: &Problems,
+                 cores: usize,
+                 memory: u64|
+     -> Result<(Option<Packed>, _)> {
         let (mut sources, mut files, mut empty) = (Vec::new(), Vec::new(), Vec::new());
         for source in group.sources {
             control.check()?;
@@ -189,12 +199,34 @@ pub fn create_7z(
             let readers = readers.map(|(f, s)| Counted { count, ..Counted::new(f.as_slice(), &s.name, control) });
             prepare_block(Arc::new(lock(methods)), entries, readers.map(SourceReader::new).collect()).map_err(failed)
         };
-        // The better filter for programs is written by hand, without encryption.
+        // What is written by hand is written without encryption. Below level 5 LZMA looks for repeats in a simpler way,
+        // with smaller blocks, which keep all cores busy as they are.
+        let dictionary = fitting(size, dictionary);
+        let cores = match key.is_none() && level >= 5 && !pointless {
+            true => together::cores(size as usize, dictionary as usize, cores, memory),
+            false => 0,
+        };
+        // The better filter for programs is one of these.
         if group.kind == Kind::Program && key.is_none() {
-            let block = programs::pack(&files, level, fitting(size, dictionary), control)?;
-            return Ok((Some(Packed::Program(block, sources)), empty));
+            let block = programs::pack(&files, level, dictionary, cores, &team)?;
+            return Ok((Some(Packed::Own(block, sources)), empty));
         }
+        let together = || {
+            control.set_current(sources.first().map_or("", |s| &s.name));
+            let mut lzma = lzma_rust2::LzmaOptions::with_preset(level);
+            lzma.dict_size = dictionary;
+            if level == 9 {
+                lzma.nice_len = 273;
+            }
+            programs::plain(&files, &lzma, cores, &team, &|n| {
+                control.bytes_done.fetch_add(n, Relaxed);
+            })
+        };
         if level < 9 || group.kind != Kind::Text {
+            if cores > 0 {
+                let block = together()?;
+                return Ok((Some(Packed::Own(block, sources)), empty));
+            }
             return Ok((Some(Packed::Plain(pack(methods, true)?)), empty));
         }
         // PPMd often beats LZMA on text, but not always. With time to spare, try both.
@@ -202,13 +234,19 @@ pub fn create_7z(
         let ppmd = |order| pack(vec![PpmdOptions::from_order_memory_size(order, memory).into()], false);
         let tries = std::thread::scope(|scope| {
             let others = [8, 24].map(|order| scope.spawn(move || ppmd(order)));
-            let mut tries = vec![pack(methods, true)];
-            tries.extend(others.map(|t| t.join().unwrap_or_else(|_| Err(Error::corrupt(tr("PPMd failed"))))));
-            tries
+            let first = if cores > 0 { together().map(Err) } else { pack(methods, true).map(Ok) };
+            let others = others.map(|t| t.join().unwrap_or_else(|_| Err(Error::corrupt(tr("PPMd failed")))));
+            first.and_then(|first| Ok((first, others.into_iter().collect::<Result<Vec<_>>>()?)))
         });
-        let tries = tries.into_iter().collect::<Result<Vec<_>>>()?;
-        let best = tries.into_iter().min_by_key(PreparedBlock::compressed_len).map(Packed::Plain);
-        Ok((best, empty))
+        let (first, others) = tries?;
+        let best = others.into_iter().min_by_key(PreparedBlock::compressed_len);
+        let best = match (first, best) {
+            (Err(own), Some(other)) if other.compressed_len() < own.packed => Packed::Plain(other),
+            (Err(own), _) => Packed::Own(own, sources),
+            (Ok(first), Some(other)) if other.compressed_len() < first.compressed_len() => Packed::Plain(other),
+            (Ok(first), _) => Packed::Plain(first),
+        };
+        Ok((Some(best), empty))
     };
 
     write_output(output, inputs, options, control, |sources, writer, problems| {
@@ -218,14 +256,30 @@ pub fn create_7z(
         // Smaller blocks keep more cores busy. Below three dictionaries the archive starts to grow.
         let total: u64 = small.iter().map(|s| s.size).sum();
         let solid_size = (total / workers as u64).clamp(block.min(u64::from(dictionary) * 3), block);
+        let mut groups = Vec::new();
+        group_7z(small, solid_size, &mut |group| {
+            groups.push(group);
+            Ok(())
+        })?;
+        // Many blocks keep all cores busy by themselves. Of a few, each gets cores by its size.
+        let workers = workers.min(groups.len()).max(1);
+        let memory = pack_budget() / workers as u64;
+        let at_once = total.min(solid_size * workers as u64).max(1);
+        let cores = |group: &Solid| {
+            let size: u64 = group.sources.iter().map(|s| s.size).sum();
+            (pipeline::threads() as u64 * size).div_ceil(at_once) as usize
+        };
         let mut files = 0;
         let mut archive = ArchiveWriter::new(writer).map_err(failed)?;
         pipeline::run(
             workers,
             true,
-            |send| group_7z(small, solid_size, send),
+            |send| groups.into_iter().try_for_each(send),
             Vec::new,
-            |buf, group| solid(buf, group, problems),
+            |buf, group| {
+                let cores = cores(&group);
+                solid(buf, group, problems, cores, memory)
+            },
             |next| {
                 while let Some((block, empty)) = next()? {
                     for entry in empty {
@@ -237,7 +291,7 @@ pub fn create_7z(
                             files += block.len() as u64;
                             archive.push_prepared_block(block).map_err(failed)?;
                         }
-                        Some(Packed::Program(block, sources)) => {
+                        Some(Packed::Own(block, sources)) => {
                             files += sources.len() as u64;
                             block.add_to(&mut archive, &sources).map_err(failed)?;
                         }

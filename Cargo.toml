@@ -12,6 +12,7 @@ publish = false
 # Says which program each element belongs to, or a screen reader says typed letters twice. See its README.md.
 [patch.crates-io]
 accesskit_windows = { path = "vendor/accesskit_windows" }
+lzma-rust2 = { path = "vendor/lzma-rust2" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
