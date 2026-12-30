@@ -255,6 +255,55 @@ fn a_folder_shows_the_new_archive() {
     assert_eq!(d.names(), ["a.txt", "away.zip", "into"]);
 }
 
+/// It is offered where the damage is found: when an archive doesn't open, and when some of it is wrong.
+#[test]
+fn a_damaged_archive_can_be_repaired() {
+    let mut d = Desk::new(false);
+    let archive = d.dir.join("made up.shoko");
+    let how = CreateOptions { repair: true, ..Default::default() };
+    shoko_core::create_shoko(&archive, &[d.file("a.txt")], &how, &Control::default()).unwrap();
+    let whole = std::fs::read(&archive).unwrap();
+    let copy = d.dir.join("made up (repaired).shoko");
+    let spoil = |at: usize| {
+        let mut b = whole.clone();
+        b[at] ^= 1;
+        std::fs::write(&archive, b).unwrap();
+    };
+
+    spoil(5);
+    let ctx = d.ctx.clone();
+    d.app.load(archive.clone(), NameEncoding::Auto, None, &ctx);
+    d.until("the question", |app| matches!(app.dialog, Some(Dialog::Ask(_))));
+    assert!(!copy.exists());
+    d.key(Key::Enter);
+    d.until("the repair", |app| app.outcome.is_some());
+    let outcome = d.app.outcome.as_ref().unwrap().0.clone();
+    assert_eq!((outcome.title.as_str(), outcome.result.as_ref()), ("Repaired made up.shoko", Some(&copy)));
+    assert!(outcome.problems.is_empty() && outcome.notes.len() == 1 && std::fs::read(&copy).unwrap() == whole);
+    std::fs::remove_file(&copy).unwrap();
+    d.key(Key::Enter);
+
+    let work = |d: &mut Desk, task: Task| {
+        d.app.start(task);
+        d.until("the job", |app| app.outcome.is_some());
+        d.app.outcome.take().unwrap().0
+    };
+    let check = Task::Test { archives: vec![archive.clone()], options: Default::default() };
+    // In the repair data, so all files are fine.
+    spoil(whole.len() - 100);
+    let outcome = work(&mut d, check.clone());
+    assert_eq!((outcome.repairable.as_slice(), outcome.problems.len()), ([archive.clone()].as_slice(), 1));
+    std::fs::write(&archive, &whole).unwrap();
+    assert!(work(&mut d, check).repairable.is_empty());
+    let outcome = work(&mut d, Task::Repair { archives: vec![archive.clone()] });
+    assert_eq!((outcome.title.as_str(), outcome.problems.len()), ("Nothing is damaged", 0));
+    // All of it is too much. Nothing new is left, and nothing offers to try again.
+    std::fs::write(&archive, [&whole[..64], &vec![0; whole.len() - 128], &whole[whole.len() - 64..]].concat()).unwrap();
+    let outcome = work(&mut d, Task::Repair { archives: vec![archive] });
+    assert_eq!((outcome.title.as_str(), outcome.problems.len()), ("The archive was not repaired", 1));
+    assert!(outcome.repairable.is_empty() && !copy.exists());
+}
+
 #[test]
 fn a_cancelled_question_leaves_no_answers() {
     let mut d = Desk::new(false);

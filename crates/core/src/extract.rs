@@ -10,8 +10,8 @@ use crate::sanitize::sanitize;
 use crate::secret::Password;
 use crate::tidy::Unfinished;
 use crate::{
-    Clash, Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, own::Own, rar::Rar, sevenz::SevenZ,
-    zip::Zip,
+    Clash, Control, Error, Format, Limits, Result, cab::Cab, iso::Iso, lzh::Lzh, own::Own, own::repair, rar::Rar,
+    sevenz::SevenZ, zip::Zip,
 };
 use crate::{platform, tarball};
 use shoko_words::{fill, tr};
@@ -134,7 +134,14 @@ fn read_list(archive: &Path, options: &ExtractOptions, control: &Control) -> Res
 /// Reads and verifies everything without writing anything.
 pub fn test(archive: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {
     let archive = &Format::first_part(archive);
-    unpack(archive, Format::detect(archive)?, None, None, options, control).map(|(report, _)| report)
+    let format = Format::detect(archive)?;
+    let (mut report, _) = unpack(archive, format, None, None, options, control)?;
+    // Nobody would notice that the repair data is damaged before it is needed.
+    if format == Format::Shoko && report.problems.is_empty() && repair::is_whole(archive, control)? == Some(false) {
+        report.repairable = true;
+        report.problems.push(tr("The files are fine, but the repair data is damaged. Repairing makes it new.").into());
+    }
+    Ok(report)
 }
 
 pub fn extract(archive: &Path, into: &Path, options: &ExtractOptions, control: &Control) -> Result<Report> {

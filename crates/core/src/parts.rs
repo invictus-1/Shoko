@@ -58,6 +58,27 @@ impl Parts {
         Ok(Parts { files, at: 0 })
     }
 
+    /// The same, but a piece that a broken copy cut short still takes its whole place, so that everything behind it is
+    /// found. Reading fails where there is nothing.
+    pub fn padded(path: &Path) -> Result<Parts> {
+        let mut parts = Parts::open(path)?;
+        let last = parts.files.len() - 1;
+        let sizes: Vec<u64> =
+            (0..=last).map(|i| parts.files[i].1 - if i == 0 { 0 } else { parts.files[i - 1].1 }).collect();
+        let whole = sizes.iter().copied().max().unwrap_or(0);
+        let mut end = 0u64;
+        for (i, (file, size)) in parts.files.iter_mut().zip(sizes).enumerate() {
+            end = end.saturating_add(if i < last { whole } else { size });
+            file.1 = end;
+        }
+        Ok(parts)
+    }
+
+    /// How big each piece is, if there are several.
+    pub fn part(&self) -> Option<u64> {
+        (self.files.len() > 1).then(|| self.files[0].1)
+    }
+
     pub fn len(&self) -> u64 {
         self.files.last().map_or(0, |f| f.1)
     }

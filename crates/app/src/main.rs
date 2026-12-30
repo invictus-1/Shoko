@@ -12,6 +12,7 @@
 //!     Shoko --extract A...         ask where
 //!     Shoko --convert A...         pack again as 7z, beside the archive
 //!     Shoko --test A...            check
+//!     Shoko --repair A...          write a repaired copy beside a damaged .shoko with repair data
 //!     Shoko --zip F...             compress beside the files, also --7z and --fast
 //!     Shoko --add F...             ask for name and format
 //!
@@ -129,6 +130,7 @@ fn run() -> eframe::Result {
             job(Task::Convert { archives: args, into: None, options: Default::default(), create })
         }
         Some("test") => job(Task::Test { archives: args, options: Default::default() }),
+        Some("repair") if !args.is_empty() => job(Task::Repair { archives: args }),
         Some("add") => app::Start::AskCreate(args),
         Some("settings") => app::Start::Settings,
         Some(verb) if let Some(question) = late::Question::from_verb(verb) => {
@@ -153,9 +155,9 @@ fn run() -> eframe::Result {
             None => args.into_iter().next().map_or(app::Start::Home, app::Start::Browse),
         },
     };
-    // Checking exists to show its answer, so that one always opens a window.
+    // Checking exists to show its answer, so that one always opens a window. So does repairing.
     if let app::Start::Job(job) = &start
-        && !matches!(job.task, Task::Test { .. } | Task::Convert { .. })
+        && !matches!(job.task, Task::Test { .. } | Task::Convert { .. } | Task::Repair { .. })
         && job.finishes_cleanly_within(PATIENCE)
         && job.outcome().is_some_and(|o| o.notes.is_empty())
     {

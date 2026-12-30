@@ -255,6 +255,21 @@ fn old_archives_open_for_ever() {
     for name in ["first-quick.shoko", "first-strong.shoko", "first-locked.shoko"] {
         check(&stored(name), &files, &ExtractOptions { password: Password::new("password"), ..Default::default() }, &t);
     }
+    // Version 2, with repair data. A damaged one is repaired for ever as well, to the same bytes.
+    for name in ["second-quick.shoko", "second-locked.shoko"] {
+        check(&stored(name), &files, &ExtractOptions { password: Password::new("password"), ..Default::default() }, &t);
+        let whole = fs::read(stored(name)).unwrap();
+        assert_eq!(whole[8], 2);
+        let damaged = t.0.join(name);
+        for at in [0, whole.len() / 2, whole.len() - 1000] {
+            let mut b = whole.clone();
+            b[at..at + 1000].fill(0xee);
+            fs::write(&damaged, b).unwrap();
+            let new = repair(&damaged, &Control::default()).unwrap().output.unwrap();
+            assert!(fs::read(&new).unwrap() == whole, "{name} at {at}");
+            fs::remove_file(new).unwrap();
+        }
+    }
 }
 
 /// Makes those archives. Only for a new version of the format, and then with a new name.
@@ -267,6 +282,20 @@ fn make_the_first_archives() {
         let how =
             CreateOptions { strong, password: Password::new("password").filter(|_| locked), ..Default::default() };
         let to = stored(&format!("first-{name}.shoko"));
+        create_shoko(&to, std::slice::from_ref(&root), &how, &Control::default()).unwrap();
+    }
+}
+
+/// The same for version 2.
+#[test]
+#[ignore]
+fn make_the_second_archives() {
+    let t = Temp::new();
+    let root = write(&every_kind(20), &t.0);
+    for (name, locked) in [("quick", false), ("locked", true)] {
+        let password = Password::new("password").filter(|_| locked);
+        let how = CreateOptions { repair: true, password, ..Default::default() };
+        let to = stored(&format!("second-{name}.shoko"));
         create_shoko(&to, std::slice::from_ref(&root), &how, &Control::default()).unwrap();
     }
 }
@@ -375,7 +404,7 @@ fn one_file_comes_out_alone() {
 fn a_newer_one_says_so() {
     let t = Temp::new();
     let mut b = fs::read(stored("first-quick.shoko")).unwrap();
-    b[8] = 2;
+    b[8] = 3;
     let archive = t.0.join("new.shoko");
     fs::write(&archive, b).unwrap();
     let e = list(&archive, &Default::default(), &Control::default()).unwrap_err();
@@ -398,4 +427,428 @@ fn stopping_leaves_nothing() {
     });
     let left: Vec<_> = fs::read_dir(&t.0).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["files"]);
+}
+
+// ---------------------------------------------------------------- repair data
+
+/// What the record at the end says, read as docs/FORMAT.md describes it.
+struct Record {
+    body: usize,
+    shard: usize,
+    sets: usize,
+    spare: usize,
+}
+
+impl Record {
+    fn read(b: &[u8]) -> Record {
+        let r = &b[b.len() - 64..];
+        assert_eq!(r[..8], *b"\x93SHOKR\r\n");
+        let body = u64::from_le_bytes(r[16..24].try_into().unwrap()) as usize;
+        let sets = u32::from_le_bytes(r[12..16].try_into().unwrap()) as usize;
+        Record { body, shard: 1 << r[8], sets, spare: r[9].into() }
+    }
+    fn shards(&self) -> usize {
+        self.body.div_ceil(self.shard)
+    }
+    fn all(&self) -> usize {
+        self.shards() + self.sets * self.spare
+    }
+    /// The longest stretch that can always be repaired.
+    fn allowance(&self) -> usize {
+        (self.sets * self.spare - 1) * self.shard
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut all: Vec<String> =
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    all.sort();
+    all
+}
+
+/// An archive with repair data in a folder of its own.
+struct Guarded {
+    t: Temp,
+    files: Files,
+    root: PathBuf,
+    archive: PathBuf,
+    whole: Vec<u8>,
+    options: ExtractOptions,
+}
+
+impl Guarded {
+    fn new(files: Files, password: Option<&str>) -> Guarded {
+        let t = Temp::new();
+        let root = write(&files, &t.0);
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(t.0.join("a")).unwrap();
+        let archive = t.0.join("a/holiday.shoko");
+        let password = password.and_then(Password::new);
+        let how = CreateOptions { repair: true, password: password.clone(), ..Default::default() };
+        let control = Control::default();
+        create_shoko(&archive, std::slice::from_ref(&root), &how, &control).unwrap();
+        assert_eq!(control.bytes_done.load(Relaxed), control.bytes_total.load(Relaxed), "all of it shows as done");
+        let whole = fs::read(&archive).unwrap();
+        Guarded { t, files, root, archive, whole, options: ExtractOptions { password, ..Default::default() } }
+    }
+
+    fn damage(&self, how: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let mut b = self.whole.clone();
+        how(&mut b);
+        assert!(b != self.whole);
+        fs::write(&self.archive, &b).unwrap();
+        b
+    }
+
+    /// It comes out as it was, beside the damaged one, which stays as it is.
+    fn comes_back(&self, what: &str, how: impl FnOnce(&mut Vec<u8>)) {
+        let damaged = self.damage(how);
+        let control = Control::default();
+        let done = repair(&self.archive, &control).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let new = done.output.unwrap();
+        assert_eq!(new.file_name().unwrap(), "holiday (repaired).shoko");
+        assert!(fs::read(&new).unwrap() == self.whole, "{what}");
+        assert!(fs::read(&self.archive).unwrap() == damaged, "{what}");
+        assert_eq!(control.bytes_done.load(Relaxed), control.bytes_total.load(Relaxed));
+        fs::remove_file(new).unwrap();
+        assert_eq!(names(&self.t.0.join("a")), ["holiday.shoko"], "{what}");
+    }
+
+    /// It says why, and leaves nothing.
+    fn is_lost(&self, what: &str, how: impl FnOnce(&mut Vec<u8>)) -> String {
+        let damaged = self.damage(how);
+        let e = repair(&self.archive, &Control::default()).map(|r| r.output).expect_err(what).to_string();
+        assert!(fs::read(&self.archive).unwrap() == damaged, "{what}");
+        assert_eq!(names(&self.t.0.join("a")), ["holiday.shoko"], "{what}");
+        e
+    }
+}
+
+fn noise(size: usize) -> Files {
+    vec![("noise.bin".into(), Dice(11).bytes(size)), ("words.txt".into(), b"some words ".repeat(999))]
+}
+
+fn spoil(b: &mut [u8], seed: u64) {
+    let mut d = Dice(seed);
+    b.iter_mut().for_each(|b| *b ^= d.roll(255) as u8 + 1);
+}
+
+#[test]
+fn damage_is_repaired_wherever_it_is() {
+    let g = Guarded::new(noise(1_500_000), None);
+    let r = Record::read(&g.whole);
+    let extra = g.whole.len() - r.body;
+    assert!(extra * 100 < r.body * 9 && r.allowance() * 100 > r.body * 4, "{extra} for {}", r.body);
+    check(&g.archive, &g.files, &g.options, &g.t);
+
+    let end = g.whole.len();
+    let table = r.all() * 8;
+    // One byte: in the mark, the version, where the list is, the middle, the list, and each part of the repair data.
+    for at in [0, 8, 30, 63, r.body / 2, r.body - 5, r.body, r.body + 70, r.body + 64 + table + 9, end - 70, end - 1] {
+        g.comes_back(&format!("byte {at}"), |b| b[at] ^= 1);
+    }
+    let long = r.allowance();
+    for at in [0, 1, r.body / 3, r.body - long, r.body - long / 2, r.body - 1, r.body + 64, end - long] {
+        g.comes_back(&format!("{long} from {at}"), |b| spoil(&mut b[at..at + long], at as u64 + 1));
+        g.comes_back(&format!("64 KB from {at}"), |b| b[at..(at + 65536).min(end)].fill(0));
+    }
+    // A few places at once, and both the start and one of the records.
+    g.comes_back("many places", |b| {
+        let mut d = Dice(77);
+        for _ in 0..12 {
+            let at = d.roll(r.body as u64) as usize;
+            b[at] ^= 0x40;
+        }
+    });
+    g.comes_back("both starts", |b| {
+        b[..64].fill(0);
+        b[r.body..r.body + 64].fill(0);
+    });
+    // Something put behind it is left out.
+    g.comes_back("longer", |b| b.extend([0; 5000]));
+
+    let e = g.is_lost("too long", |b| spoil(&mut b[r.shard..][..long + 2 * r.shard], 5));
+    assert!(e.contains("can't be saved"), "{e}");
+    let e = g.is_lost("half of it", |b| b[r.body / 4..r.body / 4 * 3].fill(0));
+    assert!(e.contains("can't be saved"), "{e}");
+}
+
+/// The bytes are what docs/FORMAT.md says, worked out here in the plainest way.
+#[test]
+fn repair_data_is_what_the_page_says() {
+    use sha2::{Digest, Sha256};
+    fn times(mut a: u8, mut b: u8) -> u8 {
+        let mut sum = 0;
+        while b > 0 {
+            sum ^= if b & 1 == 1 { a } else { 0 };
+            a = (a << 1) ^ if a > 127 { 0x1d } else { 0 };
+            b >>= 1;
+        }
+        sum
+    }
+    let g = Guarded::new(noise(300_000), None);
+    let (b, r) = (&g.whole, Record::read(&g.whole));
+    assert!(r.sets > 1);
+    let table = r.all() * 8;
+    let from = r.body + 64 + table;
+    assert_eq!(b.len(), from + r.sets * r.spare * r.shard + table + 64);
+    assert_eq!(b[r.body..r.body + 64], b[b.len() - 64..]);
+    assert_eq!(b[r.body + 64..from], b[b.len() - 64 - table..b.len() - 64]);
+    assert_eq!(b[r.body + 24..r.body + 56], Sha256::digest(&b[r.body + 64..from])[..]);
+    let shard = |n: usize| -> Vec<u8> {
+        let mut s = match n.checked_sub(r.shards()) {
+            None => b[n * r.shard..((n + 1) * r.shard).min(r.body)].to_vec(),
+            Some(n) => b[from + n * r.shard..][..r.shard].to_vec(),
+        };
+        assert_eq!(b[r.body + 64 + n * 8..][..8], Sha256::digest(&s)[..8], "{n}");
+        s.resize(r.shard, 0);
+        s
+    };
+    for n in r.shards()..r.all() {
+        let mut sum = vec![0; r.shard];
+        for other in (n % r.sets..r.shards()).step_by(r.sets) {
+            let by = (n / r.sets) as u8 ^ (other / r.sets) as u8;
+            let by = (1..=255).find(|v| times(*v, by) == 1).unwrap();
+            sum.iter_mut().zip(shard(other)).for_each(|(s, v)| *s ^= times(v, by));
+        }
+        assert!(sum == shard(n), "{n}");
+    }
+}
+
+/// Without repair data nothing changes, and with it only the version and what comes behind.
+#[test]
+fn without_repair_data_it_stays_version_1() {
+    let g = Guarded::new(every_kind(40), None);
+    let plain = g.t.0.join("plain.shoko");
+    create_shoko(&plain, std::slice::from_ref(&g.root), &Default::default(), &Control::default()).unwrap();
+    let plain = fs::read(plain).unwrap();
+    assert_eq!((plain[8], g.whole[8], Record::read(&g.whole).body), (1, 2, plain.len()));
+    assert!(plain[..8] == g.whole[..8] && plain[9..60] == g.whole[9..60] && plain[64..] == g.whole[64..plain.len()]);
+    // And there is nothing to repair it with.
+    let g = Guarded { whole: plain, ..g };
+    let e = g.is_lost("version 1", |b| b[100] ^= 1);
+    assert!(e.contains("without repair data"), "{e}");
+}
+
+#[test]
+fn a_cut_off_end_is_made_again() {
+    let g = Guarded::new(noise(400_000), None);
+    let r = Record::read(&g.whole);
+    let sums = r.body + 64 + r.all() * 8;
+    for left in [g.whole.len() - 1, g.whole.len() - 70, (r.body + g.whole.len()) / 2, sums] {
+        g.comes_back(&format!("{left} left"), |b| b.truncate(left));
+        // Until then it opens as always.
+        check(&g.archive, &g.files, &g.options, &g.t);
+        fs::remove_dir_all(g.t.0.join("out")).unwrap();
+        let found = test(&g.archive, &g.options, &Control::default()).unwrap();
+        assert!(found.repairable && found.problems.len() == 1, "{left}: {found:?}");
+    }
+    // Nothing says any more what is right. The files still come out.
+    let e = g.is_lost("no sums", |b| b.truncate(r.body + 64));
+    assert!(e.contains("the repair data with it"), "{e}");
+    check(&g.archive, &g.files, &g.options, &g.t);
+    for left in [r.body, r.body - 1, r.body / 2, 64, 10, 0] {
+        g.is_lost(&format!("{left} left"), |b| b.truncate(left));
+    }
+}
+
+#[test]
+fn damage_says_that_it_can_be_repaired() {
+    for password in [None, Some("made up")] {
+        let g = Guarded::new(noise(400_000), password);
+        let r = Record::read(&g.whole);
+        assert!(test(&g.archive, &g.options, &Control::default()).unwrap().problems.is_empty());
+        assert!(repair(&g.archive, &Control::default()).unwrap().output.is_none(), "nothing to do");
+        assert_eq!(names(&g.t.0.join("a")), ["holiday.shoko"]);
+        // The start, its version, and the list: it doesn't even open.
+        for at in [3, 8, 20, 33, r.body - 9] {
+            g.damage(|b| b[at] ^= 0x10);
+            let e = list(&g.archive, &g.options, &Control::default()).unwrap_err();
+            assert!(matches!(e, Error::Repairable(_)) && e.to_string().contains("repair data"), "{at}: {e}");
+            assert!(matches!(test(&g.archive, &g.options, &Control::default()), Err(Error::Repairable(_))));
+        }
+        g.damage(|b| b[r.body / 2] ^= 1);
+        let found = test(&g.archive, &g.options, &Control::default()).unwrap();
+        assert!(found.repairable && found.problems.last().unwrap().contains("repair data"), "{found:?}");
+        let out = extract(&g.archive, &g.t.0.join("some"), &g.options, &Control::default()).unwrap();
+        assert!(out.repairable && out.files > 0, "{out:?}");
+        // The repair data itself. Unpacking doesn't need it.
+        g.damage(|b| b[r.body + 64 + r.all() * 8 + 5] ^= 1);
+        let found = test(&g.archive, &g.options, &Control::default()).unwrap();
+        assert!(found.repairable && found.problems.len() == 1, "{found:?}");
+        assert!(!extract(&g.archive, &g.t.0.join("all"), &g.options, &Control::default()).unwrap().repairable);
+    }
+}
+
+/// Repairing needs no password. A wrong one is still a wrong one.
+#[test]
+fn locked_ones_are_repaired_without_the_password() {
+    let g = Guarded::new(noise(400_000), Some("made up"));
+    let r = Record::read(&g.whole);
+    let wrong = ExtractOptions { password: Password::new("other"), ..Default::default() };
+    for options in [wrong, ExtractOptions::default()] {
+        let e = list(&g.archive, &options, &Control::default()).unwrap_err();
+        assert!(matches!(e, Error::Password { wrong } if wrong == options.password.is_some()), "{e}");
+    }
+    for at in [0, r.body / 2, r.body - 3000] {
+        g.comes_back(&format!("locked, {at}"), |b| spoil(&mut b[at..at + 3000], 3));
+    }
+    fs::write(&g.archive, &g.whole).unwrap();
+    check(&g.archive, &g.files, &g.options, &g.t);
+}
+
+#[test]
+fn archives_in_parts_are_repaired_in_parts() {
+    let t = Temp::new();
+    let files = noise(700_000);
+    let root = write(&files, &t.0);
+    let dir = t.0.join("a");
+    fs::create_dir(&dir).unwrap();
+    let how = CreateOptions { repair: true, split: Some(100_000), ..Default::default() };
+    let made = create_shoko(&dir.join("a.shoko"), &[root], &how, &Control::default()).unwrap();
+    assert!(made.parts > 6);
+    check(&made.output, &files, &Default::default(), &t);
+    let part = |n: usize| dir.join(format!("a.shoko.{n:03}"));
+    let whole: Vec<Vec<u8>> = (1..=made.parts).map(|n| fs::read(part(n)).unwrap()).collect();
+    let comes_back = |what: &str| {
+        // Any part will do.
+        let new = repair(&part(2), &Control::default()).unwrap_or_else(|e| panic!("{what}: {e}")).output.unwrap();
+        assert_eq!(new, dir.join("a (repaired).shoko.001"));
+        for (i, whole) in whole.iter().enumerate() {
+            let one = dir.join(format!("a (repaired).shoko.{:03}", i + 1));
+            assert!(fs::read(&one).unwrap() == *whole, "{what}, part {}", i + 1);
+            fs::remove_file(one).unwrap();
+        }
+        assert_eq!(names(&dir).len(), made.parts, "{what}");
+        whole.iter().enumerate().for_each(|(i, b)| fs::write(part(i + 1), b).unwrap());
+    };
+    for n in [1, 3, made.parts] {
+        let mut b = whole[n - 1].clone();
+        let from = b.len() / 2;
+        spoil(&mut b[from..(from + 9000).min(whole[n - 1].len())], 9);
+        fs::write(part(n), b).unwrap();
+        comes_back(&format!("damage in part {n}"));
+    }
+    // What is behind a part that is too short is still found.
+    fs::write(part(2), &whole[1][..90_000]).unwrap();
+    comes_back("a short part");
+    // A whole one is too much.
+    fs::rename(part(3), t.0.join("away")).unwrap();
+    let e = repair(&part(1), &Control::default()).unwrap_err();
+    assert!(matches!(&e, Error::Missing(name) if name == "a.shoko.003"), "{e}");
+    assert_eq!(names(&dir).len(), made.parts - 1);
+}
+
+#[test]
+fn tiny_ones_are_repaired() {
+    for files in [vec![], vec![("one".into(), vec![7])], vec![("empty".into(), vec![])]] {
+        let g = Guarded::new(files, None);
+        let r = Record::read(&g.whole);
+        assert!(g.whole.len() < 4000, "{}", g.whole.len());
+        for at in 0..g.whole.len() {
+            if at % 97 == 0 || at < 70 || at.abs_diff(r.body) < 3 {
+                g.comes_back(&format!("tiny, {at}"), |b| b[at] ^= 0x81);
+            }
+        }
+        g.comes_back("all of it but the repair data", |b| b[..r.body].fill(0));
+        g.is_lost("nothing left", |b| b.fill(0));
+    }
+}
+
+/// Changing an archive makes its repair data again.
+#[test]
+fn a_changed_archive_keeps_its_repair_data() {
+    let g = Guarded::new(noise(200_000), None);
+    let new = g.t.0.join("new.txt");
+    fs::write(&new, "new").unwrap();
+    let change = Change { add: vec![new], ..Default::default() };
+    edit(&g.archive, &change, &g.options, &Control::default()).unwrap();
+    let whole = fs::read(&g.archive).unwrap();
+    assert!(whole[8] == 2 && whole != g.whole);
+    let found = test(&g.archive, &g.options, &Control::default()).unwrap();
+    assert!(found.problems.is_empty() && found.files as usize == g.files.len() + 1, "{found:?}");
+    let g = Guarded { whole, ..g };
+    g.comes_back("changed", |b| b[5000..9000].fill(1));
+    // A damaged one can't be changed, and stays.
+    let damaged = g.damage(|b| b[5000..9000].fill(1));
+    let change = Change { remove: ["new.txt".into()].into(), ..Default::default() };
+    assert!(edit(&g.archive, &change, &g.options, &Control::default()).is_err());
+    assert!(fs::read(&g.archive).unwrap() == damaged);
+}
+
+/// Records that were made to do harm, with the right checksum.
+#[test]
+fn harmful_records_do_nothing() {
+    let g = Guarded::new(noise(100_000), None);
+    let r = Record::read(&g.whole);
+    let end = g.whole.len();
+    let with = |b: &mut Vec<u8>, change: &dyn Fn(&mut [u8])| {
+        for at in [r.body, end - 64] {
+            let record = &mut b[at..at + 64];
+            change(record);
+            let sum = crc32fast::hash(&record[..60]);
+            record[60..].copy_from_slice(&sum.to_le_bytes());
+        }
+        b[r.body / 2] ^= 1;
+    };
+    let long = |at: usize, n: u64| move |b: &mut [u8]| b[at..at + 8].copy_from_slice(&n.to_le_bytes());
+    type Change = Box<dyn Fn(&mut [u8])>;
+    let changes: Vec<Change> = vec![
+        Box::new(|b| b[8] = 20),
+        Box::new(|b| b[8] = 64),
+        Box::new(|b| b[9] = 0),
+        Box::new(|b| b[9] = 255),
+        Box::new(|b| b[12..16].fill(0)),
+        Box::new(|b| b[12..16].fill(255)),
+        Box::new(|b| b[12] = 50),
+        Box::new(long(16, 0)),
+        Box::new(long(16, u64::MAX)),
+        Box::new(long(16, 1 << 43)),
+        Box::new(long(16, r.body as u64 - 1)),
+        Box::new(long(16, r.body as u64 + 1)),
+        // The numbers fit, but the sum of the sums doesn't.
+        Box::new(|b| b[30] ^= 1),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        g.is_lost(&format!("change {i}"), |b| with(b, change));
+        let _ = list(&g.archive, &g.options, &Control::default());
+        let _ = test(&g.archive, &g.options, &Control::default());
+    }
+    // An archive in another one has records too, but not at the end of the file.
+    let mut two = fs::read(stored("first-quick.shoko")).unwrap();
+    two.extend(&g.whole);
+    fs::write(&g.archive, two).unwrap();
+    assert!(repair(&g.archive, &Control::default()).is_err());
+}
+
+#[test]
+fn stopping_a_repair_leaves_nothing() {
+    let g = Guarded::new(noise(3_000_000), None);
+    g.damage(|b| b[1_000_000..1_050_000].fill(9));
+    for after in [0, 20, 60, 120] {
+        let control = Control::default();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(after));
+                control.cancel();
+            });
+            match repair(&g.archive, &control) {
+                Err(Error::Cancelled) => {}
+                Ok(done) => fs::remove_file(done.output.unwrap()).unwrap(),
+                Err(e) => panic!("{e}"),
+            }
+        });
+        assert_eq!(names(&g.t.0.join("a")), ["holiday.shoko"]);
+    }
+}
+
+#[test]
+fn a_new_one_never_replaces_another() {
+    let g = Guarded::new(noise(50_000), None);
+    g.damage(|b| b[99] ^= 1);
+    fs::write(g.t.0.join("a/holiday (repaired).shoko"), "mine").unwrap();
+    let new = repair(&g.archive, &Control::default()).unwrap().output.unwrap();
+    assert_eq!(new.file_name().unwrap(), "holiday (repaired) (2).shoko");
+    assert_eq!(fs::read(g.t.0.join("a/holiday (repaired).shoko")).unwrap(), b"mine");
+    assert!(repair(&stored("photo.jpg"), &Control::default()).is_err());
 }

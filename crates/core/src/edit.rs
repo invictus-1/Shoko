@@ -152,7 +152,10 @@ pub fn edit(archive: &Path, change: &Change, options: &ExtractOptions, control: 
         Format::Zip => edit_zip(&real, &output, &work, change, create, options, control)?,
         Format::SevenZ => repack(&real, &output, &work, change, create, options, control, create_7z)?,
         Format::Shoko => {
-            create.strong = Own::open(&real, options.password.as_ref(), &options.limits)?.strong;
+            // Its repair data is made again as well, because the old one fits nothing any more.
+            let own = Own::open(&real, options.password.as_ref(), &options.limits)?;
+            (create.strong, create.repair) = (own.strong, own.repair);
+            drop(own);
             repack(&real, &output, &work, change, create, options, control, create_shoko)?
         }
         // Other programs' tar files carry owners and permissions that repacking would lose.

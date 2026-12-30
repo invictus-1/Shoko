@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use shoko_words::tr;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 use team::Team;
 
@@ -28,13 +29,15 @@ pub(crate) mod look;
 mod maths;
 mod model;
 pub(crate) mod open;
+pub(crate) mod repair;
 pub(crate) mod seal;
 mod sound;
 pub(crate) mod team;
 mod x86;
 
 pub(crate) const MAGIC: &[u8; 8] = b"\x93SHOKO\r\n";
-const VERSION: u8 = 1;
+/// Archives with repair data say 2, so that an older Shoko doesn't change them. Everything else in them is the same.
+const VERSIONS: [u8; 2] = [1, 2];
 pub(crate) const START: usize = 64;
 /// Big files are cut into pieces of this size, each packed for itself.
 pub(crate) const PIECE: usize = 64 << 20;
@@ -105,8 +108,12 @@ impl<'a> Take<'a> {
     }
 }
 
+fn broken_text() -> String {
+    tr("the file list is damaged").into()
+}
+
 fn broken() -> Error {
-    Error::corrupt(tr("the file list is damaged"))
+    Error::Corrupt(broken_text())
 }
 
 fn wrong_sum() -> Error {
@@ -119,6 +126,8 @@ fn wrong_sum() -> Error {
 pub(crate) struct Start {
     pub locked: bool,
     pub strong: bool,
+    /// There is repair data behind the list, see `repair.rs`.
+    pub repair: bool,
     pub salt: [u8; SALT],
     pub list_at: u64,
     pub list_packed: u64,
@@ -130,7 +139,7 @@ impl Start {
     pub fn write(&self) -> [u8; START] {
         let mut b = Vec::with_capacity(START);
         b.extend(MAGIC);
-        b.extend([VERSION, u8::from(self.locked) | u8::from(self.strong) << 1, 0, 0]);
+        b.extend([VERSIONS[usize::from(self.repair)], u8::from(self.locked) | u8::from(self.strong) << 1, 0, 0]);
         b.extend(self.salt);
         [self.list_at, self.list_packed, self.list_plain].into_iter().for_each(|n| b.extend(n.to_le_bytes()));
         b.extend(self.sum);
@@ -144,7 +153,7 @@ impl Start {
             return Err(broken());
         }
         // Comes first: a later version may have anything behind it.
-        if b[8] != VERSION {
+        if !VERSIONS.contains(&b[8]) {
             return Err(Error::Unsupported(tr("this archive needs a newer Shoko").into()));
         }
         if STRICT && crc32fast::hash(&b[..60]).to_le_bytes() != b[60..] || b[9] > 3 || b[10..12] != [0; 2] {
@@ -153,6 +162,7 @@ impl Start {
         Ok(Start {
             locked: b[9] & 1 != 0,
             strong: b[9] & 2 != 0,
+            repair: b[8] == VERSIONS[1],
             salt: std::array::from_fn(|i| b[12 + i]),
             list_at: long(28),
             list_packed: long(36),
@@ -163,7 +173,7 @@ impl Start {
 
     /// What nobody may change in a locked archive.
     pub fn signed(&self) -> Vec<u8> {
-        let mut b = vec![VERSION, self.strong.into()];
+        let mut b = vec![VERSIONS[usize::from(self.repair)], self.strong.into()];
         b.extend(self.list_plain.to_le_bytes());
         b
     }
@@ -291,10 +301,13 @@ impl List {
 }
 
 pub(crate) struct Own {
+    path: PathBuf,
     file: Parts,
     lock: Option<Lock>,
     /// Made as small as possible, so a changed one should be as well.
     pub strong: bool,
+    /// Has repair data.
+    pub repair: bool,
     list: List,
 }
 
@@ -312,6 +325,18 @@ fn unzstd(b: &[u8], plain: u64) -> Result<Vec<u8>> {
 
 impl Own {
     pub fn open(path: &Path, password: Option<&Password>, limits: &Limits) -> Result<Own> {
+        Own::read(path, password, limits).map_err(|e| {
+            let what = match &e {
+                Error::Corrupt(what) => what.clone(),
+                Error::Password { wrong: true } | Error::Unsupported(_) => broken_text(),
+                _ => return e,
+            };
+            // A wrong password and a newer Shoko's archive look like damage.
+            if repair::is_the_reason(path) { Error::Repairable(what) } else { e }
+        })
+    }
+
+    fn read(path: &Path, password: Option<&Password>, limits: &Limits) -> Result<Own> {
         let file = Parts::open(path)?;
         let mut start = [0; START];
         file.read_exact_at(&mut start, 0).map_err(Error::corrupt)?;
@@ -321,7 +346,8 @@ impl Own {
             (true, None) => return Err(Error::Password { wrong: false }),
             (false, _) => None,
         };
-        let mut own = Own { file, lock, strong: start.strong, list: List::default() };
+        let (strong, repair) = (start.strong, start.repair);
+        let mut own = Own { path: path.to_owned(), file, lock, strong, repair, list: List::default() };
         if start.list_plain > MOST_LIST {
             return Err(Error::Limit(tr("the file list is too big").into()));
         }
@@ -407,7 +433,9 @@ impl Own {
             }
             first = mine.end;
         }
-        let mut writer = Writer { list, paths: &paths, out, open: HashMap::new(), bad: HashSet::new() };
+        let damaged = AtomicBool::new(false);
+        let mut writer =
+            Writer { list, paths: &paths, out, open: HashMap::new(), bad: HashSet::new(), damaged: &damaged };
         pipeline::run(
             1,
             true,
@@ -429,7 +457,11 @@ impl Own {
                 }
                 Ok(())
             },
-        )
+        )?;
+        if self.repair && damaged.load(Relaxed) && repair::has_data(&self.path) {
+            out.repairable();
+        }
+        Ok(())
     }
 
     fn unpack(
@@ -467,6 +499,8 @@ struct Writer<'a> {
     /// Big files that are not complete yet, and how many of their pieces are.
     open: HashMap<u32, (OutFile<'a>, usize)>,
     bad: HashSet<u32>,
+    /// Something in the archive wasn't what it should be.
+    damaged: &'a AtomicBool,
 }
 
 impl Writer<'_> {
@@ -476,6 +510,7 @@ impl Writer<'_> {
         let got = match got {
             Ok(got) => got,
             Err(e) => {
+                self.damaged.store(true, Relaxed);
                 let why = e.to_string();
                 for &(_, i) in users {
                     self.fail(i, &why);
@@ -497,6 +532,9 @@ impl Writer<'_> {
                     p.iter().for_each(|p| hash.update(got.bytes(p)));
                     p.iter().map(|p| got.bytes(p).len()).sum::<usize>() == len && short(&hash.finalize()) == sum
                 });
+                if whole.is_none() {
+                    self.damaged.store(true, Relaxed);
+                }
                 let mut later = Vec::new();
                 for entry in mine {
                     let e = &list.entries[entry as usize];

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
-use shoko_words::{count, fill, tr};
+use shoko_words::{count, fill, key, tr};
 use std::{fmt, io, path::Path};
+
+/// Said wherever damage is found and there is repair data.
+pub(crate) const CAN_REPAIR: &str = key("The archive has repair data, so Shoko can probably repair it.");
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -13,6 +16,8 @@ pub enum Error {
     Unsupported(String),
     /// Damaged, truncated or deliberately malformed archive.
     Corrupt(String),
+    /// The same, but it has repair data, so `repair` may put it right.
+    Repairable(String),
     Password {
         /// False when none was given.
         wrong: bool,
@@ -58,6 +63,10 @@ impl fmt::Display for Error {
             Error::Cancelled => f.write_str(tr("cancelled")),
             Error::Unsupported(m) => f.write_str(&fill("not supported: {what}", &[("what", m)])),
             Error::Corrupt(m) => f.write_str(&fill("damaged archive: {what}", &[("what", m)])),
+            Error::Repairable(m) => {
+                write!(f, "{}", fill("damaged archive: {what}", &[("what", m)]))?;
+                write!(f, ". {}", tr(CAN_REPAIR))
+            }
             Error::Password { wrong: false } => f.write_str(tr("needs a password")),
             Error::Password { wrong: true } => f.write_str(tr("wrong password, or the archive is damaged")),
             Error::Missing(m) => f.write_str(&fill("{name} is missing", &[("name", m)])),

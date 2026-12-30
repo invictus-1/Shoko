@@ -9,7 +9,7 @@ use crate::own::look::{Span, clip, spans};
 use crate::own::open::{self, Left, Opened, Spot, assemble};
 use crate::own::seal::{Lock, new_salt};
 use crate::own::team::Team;
-use crate::own::{self, Content, Entry, List, PIECE, START, Start, short};
+use crate::own::{self, Content, Entry, List, PIECE, START, Start, repair, short};
 use crate::platform::read_exact_at;
 use crate::{Control, Error, Limits, Result, pipeline, sevenz};
 use sha2::{Digest, Sha256};
@@ -73,7 +73,8 @@ pub fn create_shoko(
         // No other program could open it if Shoko can't.
         let limits = Limits::default();
         limits.check_entries(sources.len() as u64)?;
-        let mut start = Start { strong: options.strong, locked: options.password.is_some(), ..Default::default() };
+        let (strong, locked, repair) = (options.strong, options.password.is_some(), options.repair);
+        let mut start = Start { strong, locked, repair, ..Default::default() };
         let mut lock = None;
         if let Some(password) = &options.password {
             start.salt = new_salt()?;
@@ -167,6 +168,10 @@ pub fn create_shoko(
         (start.list_at, start.list_packed) = put(&mut *writer, &start.signed(), packed)?;
         writer.seek(SeekFrom::Start(0)).map_err(|e| Error::io(output, e))?;
         writer.write_all(&start.write()).map_err(|e| Error::io(output, e))?;
+        if options.repair {
+            writer.flush().map_err(|e| Error::io(output, e))?;
+            repair::protect(writer.get_mut(), start.list_at + start.list_packed, output, control)?;
+        }
         let size = |e: &Entry| e.contents.iter().map(|&c| list.contents[c as usize].len as u64).sum::<u64>();
         let files = list.entries.iter().filter(|e| !e.is_dir);
         Ok((files.clone().count() as u64, files.map(size).sum()))

@@ -205,6 +205,7 @@ fn dialogs(l: &mut Look) {
         l.dialog(Dialog::password(locked_title(&zip), wrong, Then::Tell), "password");
     }
     l.dialog(Dialog::question(Question::Anyway, &zip), "anyway");
+    l.dialog(Dialog::damaged(zip), "damaged");
 }
 
 #[test]
@@ -251,6 +252,8 @@ fn small_windows_have_room() {
                         let Dialog::Create(new) = &mut dialog else { panic!() };
                         new.password = "made up".into();
                         new.taken.exists = |_| false;
+                        // The window grows for the switch that only this format has.
+                        l.d.size = if Pack::ALL[pack] == Pack::Shoko { size + REPAIR_ROW } else { size };
                         l.dialog(dialog, "create");
                     }
                 }
@@ -292,6 +295,8 @@ fn work_and_what_came_of_it_have_room() {
                 },
                 Task::Create { files: vec![], output: one.clone(), pack: Pack::Zip, options: Default::default() },
                 Task::Bin { files: vec![one.clone(), two.clone()], open: false },
+                Task::Repair { archives: vec![one.clone()] },
+                Task::Repair { archives: vec![one.clone(), two.clone()] },
             ];
             for task in tasks {
                 for paused in [false, true] {
@@ -313,7 +318,12 @@ fn work_and_what_came_of_it_have_room() {
                     &["If you know where the archive comes from, you can go on anyway."],
                 ),
                 outcome(tr("The archive was not created").into(), &["this is a 7z already"]),
+                outcome(
+                    tr("The archive was not repaired").into(),
+                    &["The archive has repair data, so Shoko can probably repair it."],
+                ),
             ];
+            (ends[4].result, ends[4].repairable) = (Some(one.clone()), vec![one.clone()]);
             (ends[0].result, ends[1].result, ends[2].swollen) = (Some(one.clone()), Some(one.clone()), true);
             for end in ends {
                 let task = Task::Test { archives: vec![one.clone()], options: options() };

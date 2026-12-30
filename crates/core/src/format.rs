@@ -199,7 +199,8 @@ impl Format {
             Format::Iso => matches!(head.get(1..6), Some(b"CD001" | b"BEA01")),
             Format::Cab => head.starts_with(b"MSCF\0\0\0\0"),
             Format::Lzh => matches!(head.get(2..7), Some([b'-', b'l' | b'p', _, _, b'-'])),
-            Format::Shoko => head.starts_with(crate::own::MAGIC),
+            // One whose start is damaged can still be repaired.
+            Format::Shoko => head.starts_with(crate::own::MAGIC) || crate::own::repair::has_data(path),
             Format::Tar(Compression::None) => head.len() == 512,
             Format::Tar(c) | Format::Single(c) => match c {
                 Compression::Gzip => head.starts_with(&[0x1F, 0x8B]),

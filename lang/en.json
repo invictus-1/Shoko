@@ -67,6 +67,14 @@
     "Opened {n} file",
     "Opened {n} files"
   ],
+  "Repaired {n} archives": [
+    "Repaired {n} archive",
+    "Repaired {n} archives"
+  ],
+  "Repairing {n} archives": [
+    "Repairing {n} archive",
+    "Repairing {n} archives"
+  ],
   "Unpack {n} archives?": [
     "Unpack {n} archive?",
     "Unpack {n} archives?"

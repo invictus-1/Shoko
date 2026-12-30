@@ -42,6 +42,7 @@ pub use format::Format;
 pub use guard::{guard, guarded};
 pub use names::NameEncoding;
 pub use output::{Conflict, Report, Selection};
+pub use own::repair::{Repaired, repair};
 pub use platform::{HeldDirectory, hold_folders, is_link};
 pub use secret::Password;
 pub use sevenz::set_free_memory;

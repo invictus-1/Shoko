@@ -74,6 +74,8 @@ shoko zip     photos.zip photos
 shoko 7z      photos.7z photos
 shoko fast    photos.tar.zst photos
 shoko pack    photos.shoko photos --strong
+shoko pack    photos.shoko photos --repair-data
+shoko repair  photos.shoko
 shoko extract photos.zip
 shoko list    photos.zip
 shoko test    photos.zip

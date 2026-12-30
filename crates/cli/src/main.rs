@@ -23,6 +23,7 @@ shoko delete  <archive> <names...>        take files out
 shoko rename  <archive> <path> <new path> give a file or folder another name
 shoko mkdir   <archive> <path>            make an empty folder
 shoko convert <archive> <output>          pack it again as .zip, .7z, .tar.zst or .shoko
+shoko repair  <archive>                   write a repaired copy beside a damaged .shoko
 
 Options:
   --direct                        unpack straight into the folder
@@ -31,6 +32,7 @@ Options:
   --names auto|utf8|sjis|cp437    encoding of old filenames
   --level N                       compression level (zip and 7z 1-9, fast 1-19)
   --strong                        for .shoko: as small as possible, much slower
+  --repair-data                   for .shoko: about 5 % bigger, so that damage can be repaired
   --password                      ask for a password (or read it from a pipe)
   --big                           allow archives that unpack to far more than their size
   --split MB                      cut a new archive into parts
@@ -109,6 +111,7 @@ fn run() -> std::result::Result<bool, String> {
                 }
             }
             Some("--strong") => create.strong = true,
+            Some("--repair-data") => create.repair = true,
             Some("--level") => {
                 let level = value()?.to_str().and_then(|v| v.parse::<u8>().ok()).ok_or(USAGE)?;
                 create = CreateOptions {
@@ -180,6 +183,14 @@ fn run() -> std::result::Result<bool, String> {
             let report = watch(&control, quiet, || edit(first, &change, &options, &control)).map_err(why)?;
             say!("changed {}", report.output.display());
             Ok(problems(&report.problems))
+        }
+        "repair" if rest.is_empty() => {
+            let done = watch(&control, quiet, || repair(first, &control)).map_err(why)?;
+            match done.output {
+                Some(copy) => summary(&format!("repaired as {}", copy.display()), 1, done.bytes, started),
+                None => say!("nothing is damaged"),
+            }
+            Ok(true)
         }
         "convert" if let [output] = rest => {
             let name = output.to_string_lossy().to_lowercase();

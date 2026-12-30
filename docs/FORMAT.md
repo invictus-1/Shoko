@@ -1,11 +1,14 @@
-# The .shoko format, version 1
+# The .shoko format, versions 1 and 2
 
 What a `.shoko` archive looks like inside, so that it can still be opened if Shoko is ever gone. The code that reads it
 is `crates/core/src/own.rs` and the folder `own` beside it. Where this page and the code differ, the code is right.
 
-**The promise:** every later Shoko opens every archive an earlier one made. Three archives from the first day are in
-`crates/core/tests/files/shoko`, and a test opens them before each release. Anything that changes what the bytes mean
+**The promise:** every later Shoko opens every archive an earlier one made. Archives from the first day of each version
+are in `crates/core/tests/files/shoko`, and a test opens them before each release. Anything that changes what the bytes mean
 gets a new version number, and the reader for the old one stays.
+
+**Version 2** is version 1 with *repair data* behind the list, for archives that were made with it. Everything else is
+the same, so all of this page is about both. Without repair data an archive still says 1, and any Shoko opens it.
 
 ## Numbers
 
@@ -14,11 +17,12 @@ byte. *Sum* is the first 8 bytes of a SHA-256.
 
 ## The file
 
-1. **The start**, 64 bytes: `93 'S' 'H' 'O' 'K' 'O' 0D 0A`, the version (1), flags (1: locked, 2: strong), two zero
+1. **The start**, 64 bytes: `93 'S' 'H' 'O' 'K' 'O' 0D 0A`, the version (1 or 2), flags (1: locked, 2: strong), two zero
    bytes (anything else is refused), 16 bytes of salt, where the list is, its length packed, its length unpacked (three longs), the sum of the
    packed list (zero if locked), and the CRC-32 of those 60 bytes.
 2. **Groups**, one after another. Each is a *head* packed with Zstandard and then its *blocks*.
-3. **The list**, packed with Zstandard, at the end.
+3. **The list**, packed with Zstandard.
+4. In version 2, **the repair data**. A reader that only unpacks doesn't need it.
 
 Split archives are this file cut into `.001`, `.002` and so on.
 
@@ -93,6 +97,46 @@ upper half of the counter (highest byte first), so nothing is encrypted twice al
 
 Names, sizes and contents are hidden. The size of the whole archive isn't, nor how long the list is, which tells about
 how many files there are.
+
+## Repair data
+
+The *body* is everything in front of the repair data, from the first byte of the start to the last of the list. For a
+locked archive those are the encrypted bytes, so repairing needs no password and the repair data tells nothing.
+
+The body is cut into *shards* of one size, a power of two from 1 KB to 1 MB. The last one may be shorter, and counts as
+filled up with zeroes when spare shards are worked out. Shards are numbered from 0: first the N shards of the body, then
+the spare ones. With S sets and M spare shards in each, there are G = N + S * M in all.
+
+**Shard g belongs to set g mod S, and is number g div S in it.** So each set has its shards of the body first and then
+exactly M spare ones, and shards side by side are in different sets: S * M shards in a row are M from each set,
+wherever they lie. So damage in one piece that is a shard shorter than that can always be repaired.
+
+The repair data, without gaps:
+
+1. **The record**, 64 bytes: `93 'S' 'H' 'O' 'K' 'R' 0D 0A`, the size of a shard as a power of two (1 byte, 10 to 20), M
+   (1 byte), two zero bytes, S (4 bytes, lowest first), the length of the body (long), the SHA-256 of the table (32
+   bytes), four zero bytes, and the CRC-32 of those 60 bytes.
+2. **The table**: the sum of each of the G shards, 8 bytes each. A short last shard is summed up as short as it is.
+3. **The spare shards**, all in full size.
+4. The table again.
+5. The record again. These are the last bytes of the file.
+
+A record is found at the end of the file, or, if that is damaged, where the start says that the list ends. It only
+counts if its numbers fit the place where it stands.
+
+**Spare shards** are Reed-Solomon with a Cauchy matrix, over the field of 256 numbers with the polynomial
+x^8 + x^4 + x^3 + x^2 + 1 (0x11D). Adding is XOR. Byte i of the spare shard with number r in its set is the sum, over all
+shards of the body in that set, of their byte i divided by (r XOR k), where k is the number of that shard in the set.
+r and k are never the same, and at most 255.
+
+**To repair:** a shard is right if its sum is in one of the two tables. Any other is taken as gone. A set can lose as many
+shards as it has spare ones left: these give as many equations as there are unknown shards, and they always have one
+solution. Then the spare shards and the table are made again from the new body. It is only right if the SHA-256 of
+that table is the one in the record.
+
+A reader checks the record before it takes memory: 1 <= S <= N, M >= 1, S * M <= N (or 2, if N is 1), G <= 16,777,216,
+and no set with more than 256 shards. What Shoko chooses is not part of the format: about 240 shards of the body in each
+set and one spare one for every 20, but at least 2; shards of 1 KB for up to 2 MB, 64 KB from 64 MB to 64 GB.
 
 ## What a reader must not believe
 

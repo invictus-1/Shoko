@@ -86,6 +86,10 @@ pub enum Task {
         archives: Vec<PathBuf>,
         options: ExtractOptions,
     },
+    /// Write a repaired copy beside each damaged archive.
+    Repair {
+        archives: Vec<PathBuf>,
+    },
     /// Unpack to a temporary folder for dragging or copying to another program.
     Take {
         archive: PathBuf,
@@ -114,6 +118,7 @@ impl Task {
             Task::ExtractHere { archives, .. }
             | Task::Extract { archives, .. }
             | Task::Test { archives, .. }
+            | Task::Repair { archives }
             | Task::Convert { archives, .. } => Some(archives),
             _ => None,
         }
@@ -152,7 +157,7 @@ impl Task {
             | Task::Peek { options, .. }
             | Task::Take { options, .. }
             | Task::Edit { options, .. } => Some(options),
-            Task::Create { .. } | Task::Bin { .. } => None,
+            Task::Create { .. } | Task::Repair { .. } | Task::Bin { .. } => None,
         }
     }
 }
@@ -166,12 +171,13 @@ enum Verb {
     Converted,
     Opened,
     Checked,
+    Repaired,
 }
 
 impl Verb {
     fn files(self, n: u64) -> String {
         match self {
-            Verb::None => count("{n} files", n, &[]),
+            Verb::None | Verb::Repaired => count("{n} files", n, &[]),
             Verb::Unpacked => count("Unpacked {n} files", n, &[]),
             Verb::Converted => count("Converted {n} files", n, &[]),
             Verb::Opened => count("Opened {n} files", n, &[]),
@@ -186,6 +192,7 @@ impl Verb {
             Verb::Converted => count("Converted {n} archives", n, &[]),
             Verb::Opened => count("Opened {n} archives", n, &[]),
             Verb::Checked => count("Checked {n} archives", n, &[]),
+            Verb::Repaired => count("Repaired {n} archives", n, &[]),
         }
     }
 }
@@ -208,6 +215,8 @@ pub struct Outcome {
     pub wrong_password: bool,
     /// It stopped because too much came out. The user may know better.
     pub swollen: bool,
+    /// Damaged archives with repair data.
+    pub repairable: Vec<PathBuf>,
     /// Windows' marker for files from the internet got lost.
     pub unmarked: bool,
     verb: Verb,
@@ -231,7 +240,7 @@ impl Outcome {
         };
         let time = duration(self.seconds);
         self.detail = fill("{size} in {time}", &[("size", &size(self.bytes)), ("time", &time)]);
-        if self.archives > 1 && self.verb != Verb::Checked {
+        if self.archives > 1 && !matches!(self.verb, Verb::Checked | Verb::Repaired) {
             self.detail = format!("{}  ·  {}", Verb::None.files(self.files), self.detail);
         }
         let bin = match self.binned {
@@ -275,6 +284,7 @@ impl Outcome {
         earlier.problems.append(&mut self.problems);
         earlier.notes.append(&mut self.notes);
         earlier.result = self.result.or(earlier.result);
+        earlier.repairable.append(&mut self.repairable);
         earlier.stopped |= self.stopped;
         earlier.worked += self.worked;
         earlier.binned += self.binned;
@@ -473,6 +483,8 @@ impl Job {
             Task::Create { output, .. } => fill("Creating {name}", &[("name", &named_only(output))]),
             Task::Test { archives, .. } if archives.len() > 1 => count("Checking {n} archives", several(archives), &[]),
             Task::Test { archives, .. } => fill("Checking {name}", &[("name", &named_only(&archives[0]))]),
+            Task::Repair { archives } if archives.len() > 1 => count("Repairing {n} archives", several(archives), &[]),
+            Task::Repair { archives } => fill("Repairing {name}", &[("name", &named_only(&archives[0]))]),
             Task::Take { archive, .. } => fill("Unpacking from {name}", &[("name", &named_only(archive))]),
             Task::Convert { archives, .. } if archives.len() > 1 => {
                 count("Converting {n} archives to 7z", several(archives), &[])
@@ -699,6 +711,32 @@ fn run(task: Task, batch: &Batch, control: &Control) -> Outcome {
             outcome.result = None;
             outcome
         }
+        Task::Repair { archives } => {
+            let mut title = None;
+            let mut outcome = many(&archives, Verb::Repaired, started, batch, control, |a| {
+                let done = repair(a, control).inspect_err(|e| trouble(Problem::Create, e))?;
+                let (said, note) = match &done.output {
+                    None => (tr("Nothing is damaged").to_owned(), None),
+                    Some(copy) => {
+                        let with: [(&str, &dyn std::fmt::Display); 2] =
+                            [("size", &size(done.damaged)), ("name", &named_only(copy))];
+                        let text =
+                            key("{size} were damaged. The repaired copy is {name}, and the damaged archive stays \
+                                    where it is.");
+                        (fill("Repaired {name}", &[("name", &named_only(a))]), Some(fill(text, &with)))
+                    }
+                };
+                title = Some(said);
+                let output = done.output.unwrap_or_else(|| a.to_owned());
+                Ok(Report { bytes: done.bytes, output, notes: note.into_iter().collect(), ..Default::default() })
+            });
+            match title {
+                _ if outcome.failed => outcome.title = tr("The archive was not repaired").into(),
+                Some(title) if archives.len() == 1 => outcome.title = title,
+                _ => {}
+            }
+            outcome
+        }
         Task::Create { files, output, pack, options } => {
             let make = match pack {
                 Pack::Zip => create_zip,
@@ -767,7 +805,7 @@ pub fn trouble(writing: Problem, e: &Error) {
         Error::Cancelled | Error::Password { .. } | Error::Bomb(_) => return,
         // No archive is read here, so this is a crash, which is noted already.
         Error::Corrupt(_) if writing == Problem::Create => return,
-        Error::Corrupt(_) => (Problem::Damaged, Detail::None),
+        Error::Corrupt(_) | Error::Repairable(_) => (Problem::Damaged, Detail::None),
         Error::Unsupported(_) => (Problem::Unsupported, Detail::None),
         Error::Missing(_) => (Problem::PartMissing, Detail::None),
         Error::Limit(_) => (Problem::TooBig, Detail::None),
@@ -793,7 +831,7 @@ fn many(
     started: Instant,
     batch: &Batch,
     control: &Control,
-    each: impl Fn(&Path) -> Result<Report>,
+    mut each: impl FnMut(&Path) -> Result<Report>,
 ) -> Outcome {
     let mut all = Outcome { verb, archives: archives.len() as u64, ..Default::default() };
     for (i, archive) in archives.iter().enumerate() {
@@ -810,6 +848,9 @@ fn many(
                 _ => Stage::Bad,
             },
         );
+        if matches!(&result, Ok(Report { repairable: true, .. }) | Err(Error::Repairable(_))) {
+            all.repairable.push(archive.clone());
+        }
         match result {
             Ok(r) => {
                 all.worked += 1;
@@ -826,7 +867,8 @@ fn many(
                 all.wrong_password |= wrong;
             }
             Err(e) if archives.len() == 1 => {
-                return Outcome { failed: true, ..failed(e, tr("That didn't work")) };
+                let repairable = all.repairable;
+                return Outcome { failed: true, repairable, ..failed(e, tr("That didn't work")) };
             }
             Err(Error::Cancelled) if all.worked == 0 && all.problems.is_empty() && all.locked.is_empty() => {
                 return failed(Error::Cancelled, "");

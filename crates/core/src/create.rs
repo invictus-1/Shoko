@@ -42,6 +42,8 @@ pub struct CreateOptions {
     pub lzma_level: u32,
     /// For .shoko: as small as possible. Packing and unpacking both take several times longer.
     pub strong: bool,
+    /// For .shoko: about 5 % more, which `repair` needs to put a damaged archive right.
+    pub repair: bool,
     /// AES-256. For .zip, .7z and .shoko only; the last two also hide the file names.
     pub password: Option<Password>,
     /// Puts everything inside this folder of the archive. Forward slashes, empty for none.
@@ -62,6 +64,7 @@ impl Default for CreateOptions {
             zstd_level: 3,
             lzma_level: 5,
             strong: false,
+            repair: false,
             password: None,
             folder: String::new(),
             split: None,
@@ -316,7 +319,7 @@ fn read_small(source: &Source, buf: &mut Vec<u8>) -> std::io::Result<()> {
 
 /// The archive being written, whole or in parts. Everything has a temporary name until it is complete,
 /// and is deleted if it never is.
-struct Sink<'a> {
+pub(crate) struct Sink<'a> {
     dir: &'a Path,
     name: &'a str,
     part: u64,
@@ -327,7 +330,7 @@ struct Sink<'a> {
 }
 
 impl<'a> Sink<'a> {
-    fn new(dir: &'a Path, name: &'a str, split: Option<u64>) -> Result<Sink<'a>> {
+    pub(crate) fn new(dir: &'a Path, name: &'a str, split: Option<u64>) -> Result<Sink<'a>> {
         let part = split.map_or(u64::MAX, |s| s.max(64 << 10));
         let mut sink = Sink { dir, name, part, files: Vec::new(), notes: Vec::new(), at: 0, len: 0 };
         sink.add_part()?;
@@ -341,8 +344,25 @@ impl<'a> Sink<'a> {
         Ok(())
     }
 
+    pub(crate) fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+        while !buf.is_empty() {
+            let (i, at) = ((offset / self.part) as usize, offset % self.part);
+            let (now, rest) = buf.split_at_mut((self.part - at).min(buf.len() as u64) as usize);
+            let (_, file) = self.files.get(i).ok_or(io::ErrorKind::UnexpectedEof)?;
+            read_exact_at(file, now, at)?;
+            offset += now.len() as u64;
+            buf = rest;
+        }
+        Ok(())
+    }
+
+    /// The names its files have until it is complete.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().map(|f| f.0.as_path())
+    }
+
     /// Gives every part its real name and returns the first.
-    fn finish(mut self) -> Result<(PathBuf, usize)> {
+    pub(crate) fn finish(mut self) -> Result<(PathBuf, usize)> {
         let files = std::mem::take(&mut self.files);
         let count = files.len();
         let name = |i: usize| match count {

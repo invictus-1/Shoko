@@ -32,6 +32,8 @@ mod tests;
 
 pub const EXTRACT_SIZE: egui::Vec2 = vec2(580.0, 326.0);
 pub const CREATE_SIZE: egui::Vec2 = vec2(520.0, 492.0);
+/// How much higher it is for Shoko's own format, which can have repair data.
+pub const REPAIR_ROW: egui::Vec2 = vec2(0.0, 38.0);
 pub const QUESTION_SIZE: egui::Vec2 = vec2(460.0, 250.0);
 
 pub fn job_size(job: &Job) -> egui::Vec2 {
@@ -75,6 +77,8 @@ struct CreateDialog {
     level: usize,
     /// Place in `settings::PARTS`.
     parts: usize,
+    /// Only for Shoko's own format.
+    repair: bool,
     password: String,
     /// Off at first: seeing the text is what stops a typo from locking the files away.
     hidden: bool,
@@ -248,6 +252,7 @@ impl Dialog {
             pack: s.pack,
             level: s.level,
             parts: 0,
+            repair: false,
             password: String::new(),
             hidden: false,
             taken: Taken { asked: None, answer: None, found: None, exists: Path::exists },
@@ -266,6 +271,15 @@ impl Dialog {
                     where it comes from, you can go on.");
         let (title, text) = (fill("Unpack {name} anyway?", &[("name", &name)]), text.into());
         Dialog::Ask(Box::new(AskDialog { title, text, go: tr("Go on"), task: None, other: None }))
+    }
+    /// It has repair data.
+    fn damaged(archive: PathBuf) -> Dialog {
+        let name = archive.file_name().unwrap_or_default().to_string_lossy();
+        let title = fill("{name} is damaged", &[("name", &name)]);
+        let text = tr("But it has repair data, so Shoko can probably repair it. That makes a new archive beside it, \
+                       and the damaged one stays as it is.");
+        let (go, task) = (tr("Repair"), Some(Task::Repair { archives: vec![archive] }));
+        Dialog::Ask(Box::new(AskDialog { title, text: text.into(), go, task, other: None }))
     }
     fn password(title: String, wrong: bool, then: Then) -> Dialog {
         Dialog::Password(PasswordDialog { title, wrong, text: String::new(), hidden: true, fresh: true, then })
@@ -1215,7 +1229,11 @@ impl App {
                         return self.close_job(ctx);
                     }
                 }
-                Task::Extract { .. } | Task::ExtractHere { .. } | Task::Convert { .. } | Task::Create { .. } => {
+                Task::Extract { .. }
+                | Task::ExtractHere { .. }
+                | Task::Convert { .. }
+                | Task::Create { .. }
+                | Task::Repair { .. } => {
                     match &self.browser {
                         // A folder shows the new files, and no archive that is in the Recycle Bin now.
                         Some(b) if b.on_disk => self.load(b.path.clone(), NameEncoding::Auto, None, ctx),
@@ -1226,6 +1244,8 @@ impl App {
                 }
                 _ => {}
             }
+            // The copy of one that came out of another archive would be gone with its folder.
+            outcome.repairable.retain(|p| !p.starts_with(peek_dir()));
             let peek = matches!(job.task, Task::Peek { .. });
             if outcome.cancelled || (peek && outcome.problems.is_empty()) {
                 return self.close_job(ctx);
@@ -1251,7 +1271,10 @@ impl App {
 
     /// Checking exists to show its answer, so that one stays.
     fn closes_itself(&self) -> bool {
-        let checking = self.job.as_ref().is_some_and(|j| matches!(j.task, Task::Test { .. } | Task::Convert { .. }));
+        let checking = self
+            .job
+            .as_ref()
+            .is_some_and(|j| matches!(j.task, Task::Test { .. } | Task::Convert { .. } | Task::Repair { .. }));
         let clean = self.outcome.as_ref().is_some_and(|(o, _)| o.problems.is_empty() && o.notes.is_empty());
         self.small && clean && !checking
     }
@@ -1314,6 +1337,7 @@ impl App {
             None => self.job = Some(job),
             Some(Finish::Close) => self.close_job(ui.ctx()),
             Some(Finish::Again) => self.start(job.task.clone().trust()),
+            Some(Finish::Repair) => self.start(Task::Repair { archives: outcome.repairable }),
         }
     }
 
@@ -1345,6 +1369,7 @@ impl App {
             }
             Dialog::Extract(d) if d.bin.is_none() => EXTRACT_SIZE - vec2(0.0, 36.0),
             Dialog::Extract(_) => EXTRACT_SIZE,
+            Dialog::Create(d) if Pack::ALL[d.pack] == Pack::Shoko => CREATE_SIZE + REPAIR_ROW,
             Dialog::Create(_) => CREATE_SIZE,
             Dialog::Name(_) => vec2(460.0, 210.0),
             Dialog::Password(_) => QUESTION_SIZE,
@@ -1486,6 +1511,10 @@ impl eframe::App for App {
                 }
                 Err(Error::Password { wrong }) => {
                     self.dialog = Some(Dialog::password(locked_title(&path), wrong, Then::Load(path, encoding, nest)));
+                }
+                Err(e @ Error::Repairable(_)) if !path.starts_with(peek_dir()) => {
+                    jobs::trouble(Problem::Read, &e);
+                    self.dialog = Some(Dialog::damaged(path));
                 }
                 Err(e) => {
                     jobs::trouble(Problem::Read, &e);
@@ -1994,6 +2023,8 @@ enum Finish {
     Close,
     /// Even though it unpacks to so much.
     Again,
+    /// The damaged archives.
+    Repair,
 }
 
 fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32) -> Option<Finish> {
@@ -2049,6 +2080,12 @@ fn finished(ui: &mut Ui, r: Rect, outcome: &Outcome, lines: &[&String], age: f32
         let left = beside(room(ui, tr("Go on anyway"), 142.0));
         if button_at(ui, left, tr("Go on anyway"), Kind::Plain, true, 1.0) {
             return Some(Finish::Again);
+        }
+    }
+    if !outcome.repairable.is_empty() {
+        let rect = Rect::from_min_size(pos2(r.left(), right.top()), vec2(room(ui, tr("Repair"), 102.0), 38.0));
+        if button_at(ui, rect, tr("Repair"), Kind::Plain, true, 1.0) {
+            return Some(Finish::Repair);
         }
     }
     close.then_some(Finish::Close)
@@ -2342,7 +2379,8 @@ fn extract_ui(ui: &mut Ui, r: Rect, d: &mut ExtractDialog, frame: &eframe::Frame
 fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) -> Option<Answer> {
     line(ui, pos2(r.left(), r.top() + 10.0), tr("New archive"), bold(18.0), theme().ink, r.width());
     let names = [tr("Contents"), tr("Name"), tr("Save in"), tr("Format"), tr("Aim for"), tr("Parts"), tr("Password")];
-    let side = column(ui, &names, 92.0);
+    let own = Pack::ALL[d.pack] == Pack::Shoko;
+    let side = column(ui, &names, 92.0).max(if own { column(ui, &[tr("Repair data")], 92.0) } else { 0.0 });
     let (x, w) = (r.left() + side, r.width() - side);
     let mut y = r.top() + 38.0;
     let at = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, 36.0));
@@ -2404,6 +2442,12 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
         };
         say(ui, pos2(x + 2.0, y + 50.0), about, font(12.5), theme().muted, w);
     }
+    if pack == Pack::Shoko {
+        y += 46.0 + 20.0;
+        label(ui, r, x, y + 16.0, tr("Repair data"));
+        let row = Rect::from_min_size(pos2(x + 2.0, y), vec2(w - 2.0, 32.0));
+        toggle_at(ui, row, tr("About 5 % bigger, but repairable"), &mut d.repair, 1.0);
+    }
 
     let objection = match Path::new(d.folder.trim()).is_absolute() {
         false if !d.files.is_empty() => Some(tr("Choose a folder to save in").into()),
@@ -2418,6 +2462,7 @@ fn create_ui(ui: &mut Ui, r: Rect, d: &mut CreateDialog, frame: &eframe::Frame) 
     }
     let options = CreateOptions {
         split: Some(settings::PART_MB[d.parts] * 1_000_000).filter(|&n| n > 0),
+        repair: d.repair && pack == Pack::Shoko,
         password: if pack == Pack::Fast { None } else { Password::new(&d.password) },
         ..settings::effort(d.level)
     };

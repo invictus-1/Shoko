@@ -3,6 +3,7 @@
 
 //! The only code that creates files during extraction.
 
+use crate::error::CAN_REPAIR;
 use crate::platform::write_web_mark;
 use crate::sanitize::{PathProblem, SafePath, sanitize};
 use crate::tidy::Unfinished;
@@ -63,6 +64,8 @@ pub struct Report {
     pub problems: Vec<String>,
     /// Harmless changes, such as a name Windows does not allow being adjusted.
     pub notes: Vec<String>,
+    /// Something in the archive is damaged, and it has repair data. See `repair`.
+    pub repairable: bool,
     /// Someone chose to leave some files in the archive.
     pub skipped: bool,
     /// Windows won't warn about these files: the archive has its marker for files from the internet, but the drive
@@ -95,6 +98,7 @@ pub(crate) struct Output<'a> {
     web_mark: Option<Vec<u8>>,
     write_mark: fn(&Path, &[u8]) -> io::Result<()>,
     unmarked: AtomicBool,
+    repairable: AtomicBool,
     selection: Option<&'a Selection>,
     limits: &'a Limits,
     pub control: &'a Control,
@@ -142,6 +146,7 @@ impl<'a> Output<'a> {
             web_mark,
             write_mark: write_web_mark,
             unmarked: AtomicBool::new(false),
+            repairable: AtomicBool::new(false),
             selection: options.selection.as_ref(),
             limits: &options.limits,
             control,
@@ -182,6 +187,12 @@ impl<'a> Output<'a> {
 
     pub fn problem(&self, name: &str, why: impl std::fmt::Display) {
         lock(&self.problems).push(format!("{}: {why}", printable(name)));
+    }
+
+    /// Said once, after everything that is damaged.
+    pub fn repairable(&self) {
+        self.repairable.store(true, Relaxed);
+        lock(&self.problems).push(tr(CAN_REPAIR).into());
     }
 
     pub fn first_problem(&self) -> Option<String> {
@@ -453,6 +464,7 @@ impl<'a> Output<'a> {
             notes: self.notes.into_inner().unwrap_or_else(PoisonError::into_inner),
             skipped: false,
             unmarked: self.unmarked.into_inner(),
+            repairable: self.repairable.into_inner(),
             created: self.created.into_inner().unwrap_or_else(PoisonError::into_inner),
         };
         (report, self.made.into_inner().unwrap_or_else(PoisonError::into_inner))
@@ -555,7 +567,8 @@ pub(crate) fn fill(from: &mut (impl Read + ?Sized), buf: &mut [u8]) -> io::Resul
 
 /// `create_new` never follows a link and never truncates an existing file.
 fn create_new(path: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
+    // Reading as well: repair data is made from the archive that was just written.
+    OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
 /// `numbered("a.txt", 2)` is `a (2).txt`; 1 leaves the name alone.
