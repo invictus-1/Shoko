@@ -16,6 +16,7 @@
 //!     Shoko --add F...             ask for name and format
 //!
 //!     Shoko --ask-password A       for a Shoko that is busy with a drop, also --ask-again and --ask-anyway
+//!     Shoko --show-progress A      the same, shows how far it is
 //!
 //! The right-click menu uses the `--` forms. They show a small progress card, or nothing at all
 //! if the job finishes before a window would be worth opening.
@@ -56,7 +57,7 @@ const MENU: [&str; 10] =
 
 fn how_to_refuse(verb: Option<&str>) -> Refusal {
     match verb {
-        Some(v) if late::Question::from_verb(v).is_some() => Refusal::Silent,
+        Some(v) if late::is_helper(v) => Refusal::Silent,
         Some(_) => Refusal::Once,
         _ => Refusal::Message,
     }
@@ -65,7 +66,7 @@ fn how_to_refuse(verb: Option<&str>) -> Refusal {
 #[test]
 fn a_refusal_is_said_once_and_never_by_a_helper() {
     let how = |verbs: &[&str]| verbs.iter().map(|v| how_to_refuse(Some(v))).collect::<Vec<_>>();
-    assert_eq!(how(&["ask-password", "ask-again", "ask-anyway"]), [Refusal::Silent; 3]);
+    assert_eq!(how(&["ask-password", "ask-again", "ask-anyway", "show-progress"]), [Refusal::Silent; 4]);
     assert_eq!(how(&MENU), [Refusal::Once; 10]);
     assert_eq!(how(&["extract-into"]), [Refusal::Once]);
     assert_eq!(how_to_refuse(None), Refusal::Message);
@@ -76,8 +77,8 @@ fn run() -> eframe::Result {
     words::speak(None);
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let verb = args.first().and_then(|a| a.to_str()).and_then(|a| a.strip_prefix("--")).map(str::to_owned);
-    // The second Shoko in a drop only asks, and the first one waits for its answer.
-    let asks = verb.as_deref().is_some_and(|v| late::Question::from_verb(v).is_some());
+    // The second Shoko in a drop only asks or shows something, for the first one.
+    let helps = verb.as_deref().is_some_and(late::is_helper);
     if let Some(code) = shoko_shell::refused(how_to_refuse(verb.as_deref())) {
         std::process::exit(code);
     }
@@ -104,7 +105,7 @@ fn run() -> eframe::Result {
             return Ok(());
         }
     }
-    let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !asks);
+    let folder = spool::data_dir("LOCALAPPDATA").filter(|_| !helps);
     let crashed = folder.is_some_and(|dir| shoko_problems::start(&dir, shoko_core::guarded));
     let settings = settings::Shared::load();
     words::speak(settings.language);
@@ -134,6 +135,15 @@ fn run() -> eframe::Result {
             late::follow();
             app::Start::Question(question, args.into_iter().next().unwrap_or_default())
         }
+        Some(late::PROGRESS) => {
+            // The first Shoko waited a little before it started this one.
+            let running = late::SOON + shoko_shell::running_for();
+            let job = Job::elsewhere(args.into_iter().next().unwrap_or_default(), running);
+            if !late::follow_work(&job.control) {
+                return Ok(());
+            }
+            app::Start::Elsewhere(Box::new(job))
+        }
         Some("extract") if !args.is_empty() => app::Start::AskExtract(args),
         verb => match verb.and_then(Pack::from_verb) {
             Some(pack) => {
@@ -154,15 +164,16 @@ fn run() -> eframe::Result {
     }
 
     let size = match &start {
-        app::Start::Job(job) => app::job_size(job).into(),
+        app::Start::Job(job) | app::Start::Elsewhere(job) => app::job_size(job).into(),
         app::Start::AskExtract(_) => app::EXTRACT_SIZE.into(),
         app::Start::AskCreate(_) => app::CREATE_SIZE.into(),
         app::Start::Question(..) => app::QUESTION_SIZE.into(),
         _ => [1040.0, 680.0],
     };
     let small = size[0] < 600.0;
+    let shows = matches!(start, app::Start::Elsewhere(_));
     // The window it belongs to can't give it the keyboard, so at least it is seen.
-    let on_top = matches!(start, app::Start::Question(..));
+    let on_top = shows || matches!(start, app::Start::Question(..));
     let icon = include_bytes!("../../../assets/icon/64.rgba").to_vec();
     let viewport = egui::ViewportBuilder::default()
         .with_title("Shoko")
@@ -171,6 +182,8 @@ fn run() -> eframe::Result {
         .with_resizable(!small)
         .with_maximize_button(!small)
         .with_drag_and_drop(true)
+        // The drop is still going on in another program, which keeps the keyboard.
+        .with_active(!shows)
         .with_window_level(if on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal })
         .with_icon(egui::IconData { rgba: icon, width: 64, height: 64 });
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
@@ -180,7 +193,10 @@ fn run() -> eframe::Result {
     };
     let app = move |cc: &eframe::CreationContext| app::App::new(cc, start, settings, small, crashed);
     let result = eframe::run_native("Shoko", options, Box::new(|cc| Ok(Box::new(app(cc)))));
-    if let Err(e) = &result {
+    // Without that window, the first Shoko lets Windows show how far it is.
+    if let Err(e) = &result
+        && !shows
+    {
         shoko_problems::note(shoko_problems::Problem::Page, shoko_problems::Detail::None);
         // Work that was already going on gets finished.
         let done = ending.map(|wait| wait());

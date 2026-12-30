@@ -41,6 +41,9 @@ impl Control {
     pub fn cancel(&self) {
         self.cancel.store(true, Relaxed);
     }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Relaxed)
+    }
     pub fn set_paused(&self, paused: bool) {
         self.pause.store(paused, Relaxed);
     }
@@ -86,7 +89,7 @@ impl Control {
             std::thread::sleep(Duration::from_millis(15));
         }
     }
-    pub(crate) fn set_current(&self, name: &str) {
+    pub fn set_current(&self, name: &str) {
         // Only for display: skip it rather than make workers wait for each other.
         if let Ok(mut current) = self.current.try_lock() {
             name.clone_into(&mut current);

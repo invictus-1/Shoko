@@ -6,16 +6,34 @@
 //! Windows keeps Shoko's window busy until the drop is over, so that window can't ask for a password.
 //! A second Shoko does, with nothing but the question, and passes the answer back through a pipe. The
 //! drop waits for it, so one drag is enough.
+//!
+//! The same goes for how far it is: another second Shoko shows that (`Card`). It hears about the work on its
+//! stdin and says on its stdout what was pressed. The work never waits for it.
 
-use crate::jobs::{Job, Task};
-use shoko_core::Password;
+use crate::jobs::{Job, Outcome, Task};
+use shoko_core::{Control, Password};
 use shoko_problems::{Problem, note};
 use shoko_words::key;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering::Relaxed;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+
+/// Shows how far the work of another Shoko is.
+pub const PROGRESS: &str = "show-progress";
+/// Work that is over by then needs no window.
+pub const SOON: Duration = Duration::from_millis(600);
+/// How long the second Shoko may take to show something, and to hear about the work.
+const STUCK: Duration = Duration::from_secs(5);
+/// Neither of the two writes longer lines, in bytes.
+const LINE: usize = 4096;
+
+/// Started by another Shoko that is in the middle of a drop.
+pub fn is_helper(verb: &str) -> bool {
+    verb == PROGRESS || Question::from_verb(verb).is_some()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Question {
@@ -44,6 +62,8 @@ pub fn ask(question: Question, archive: &Path) -> io::Result<Option<String>> {
     shoko_shell::keep_still();
     let mut run = Command::new(std::env::current_exe()?);
     run.arg(format!("--{}", question.verb())).arg(archive);
+    #[cfg(debug_assertions)]
+    crate::robot::pass_on(&mut run, "ASK");
     answer(run.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()))
 }
 
@@ -71,6 +91,179 @@ pub fn follow() {
         let _ = io::stdin().read_to_end(&mut Vec::new());
         std::process::exit(0);
     });
+}
+
+/// Every whole line that comes in, until nothing more can. Too long ones and those that aren't text are left out.
+fn lines(mut from: impl Read, mut each: impl FnMut(&str)) {
+    let (mut line, mut part, mut fits) = (Vec::new(), [0; 512], true);
+    loop {
+        let n = match from.read(&mut part) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        for &byte in &part[..n] {
+            if byte == b'\n' {
+                if let (true, Ok(text)) = (fits, str::from_utf8(&line)) {
+                    each(text);
+                }
+                (line, fits) = (Vec::new(), true);
+            } else if line.len() < LINE {
+                line.push(byte);
+            } else {
+                fits = false;
+            }
+        }
+    }
+}
+
+/// How far the work is, as one line.
+fn state(control: &Control) -> String {
+    let (done, total) = (control.bytes_done.load(Relaxed), control.bytes_total.load(Relaxed));
+    // The name comes from the archive, so anything can be in it. More than this never fits in the window.
+    let name = control.current().chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect::<String>();
+    format!("{done} {total} {name}\n")
+}
+
+/// The other way round. False if it isn't such a line.
+fn heard(line: &str, control: &Control) -> bool {
+    let mut parts = line.splitn(3, ' ');
+    let mut next = || parts.next();
+    let (Some(done), Some(total), Some(name)) = (next(), next(), next()) else { return false };
+    let (Ok(done), Ok(total)) = (done.parse(), total.parse()) else { return false };
+    control.bytes_done.store(done, Relaxed);
+    control.bytes_total.store(total, Relaxed);
+    control.set_current(name);
+    true
+}
+
+/// The second Shoko that shows the work, seen from the first one. It goes away with this.
+struct Card {
+    other: Child,
+    news: mpsc::SyncSender<String>,
+    said: Arc<Said>,
+    since: Instant,
+    sent: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Said {
+    /// It has a window.
+    shown: AtomicBool,
+    /// Nothing more comes from it.
+    ended: AtomicBool,
+}
+
+impl Card {
+    fn open(archive: &Path, control: &Arc<Control>) -> io::Result<Card> {
+        shoko_shell::keep_still();
+        let mut run = Command::new(std::env::current_exe()?);
+        run.arg(format!("--{PROGRESS}")).arg(archive);
+        #[cfg(debug_assertions)]
+        crate::robot::pass_on(&mut run, "CARD");
+        Card::start(&mut run, control)
+    }
+
+    fn start(run: &mut Command, control: &Arc<Control>) -> io::Result<Card> {
+        run.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut other = shoko_shell::quietly(|| run.spawn())?;
+        let (to, from) = (other.stdin.take(), other.stdout.take());
+        // Writing blocks for as long as the other one doesn't read, so that has a thread of its own. Only one line
+        // waits for it, and what comes meanwhile is dropped.
+        let (news, line) = mpsc::sync_channel::<String>(1);
+        std::thread::spawn(move || {
+            let Some(mut to) = to else { return };
+            while let Ok(line) = line.recv()
+                && to.write_all(line.as_bytes()).is_ok()
+            {}
+        });
+        let said = Arc::new(Said::default());
+        let (told, work) = (said.clone(), control.clone());
+        std::thread::spawn(move || {
+            if let Some(from) = from {
+                lines(from, |line| match line {
+                    "shown" => told.shown.store(true, Relaxed),
+                    "pause" => work.set_paused(true),
+                    "resume" => work.set_paused(false),
+                    "cancel" => work.cancel(),
+                    _ => {}
+                });
+            }
+            // Without its button nobody could let the work go on.
+            work.set_paused(false);
+            told.ended.store(true, std::sync::atomic::Ordering::Release);
+        });
+        Ok(Card { other, news, said, since: Instant::now(), sent: None })
+    }
+
+    /// Tells it how far the work is, and never waits for it. False once it is of no use any more.
+    fn update(&mut self, control: &Control) -> bool {
+        if self.sent.is_none_or(|t| t.elapsed() > Duration::from_millis(100)) {
+            self.sent = Some(Instant::now());
+            let _ = self.news.try_send(state(control));
+        }
+        let ended = self.said.ended.load(std::sync::atomic::Ordering::Acquire);
+        !ended && (self.said.shown.load(Relaxed) || self.since.elapsed() < STUCK)
+    }
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        // It has nothing to save, and might not listen any more.
+        let _ = self.other.kill();
+        // A question may come next, and only one of the two should be on screen.
+        for _ in 0..100 {
+            if !matches!(self.other.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// In the second Shoko: `control` follows the work of the first one, and this program ends with it.
+/// False if nothing comes in.
+pub fn follow_work(control: &Arc<Control>) -> bool {
+    let (first, came) = mpsc::sync_channel(1);
+    let control = control.clone();
+    std::thread::spawn(move || {
+        lines(io::stdin().lock(), |line| {
+            if heard(line, &control) {
+                let _ = first.try_send(());
+            }
+        });
+        std::process::exit(0);
+    });
+    came.recv_timeout(STUCK).is_ok()
+}
+
+/// In the second Shoko: what the first one was already told about the window.
+#[derive(Default)]
+pub struct Link {
+    shown: bool,
+    paused: bool,
+    cancelled: bool,
+}
+
+impl Link {
+    /// Passes on what is new. True once it was cancelled, and the window can go.
+    pub fn tell(&mut self, control: &Control, shown: bool, mut to: impl Write) -> bool {
+        let mut say = |line: &[u8]| {
+            let _ = to.write_all(line).and_then(|()| to.flush());
+        };
+        if shown && !std::mem::replace(&mut self.shown, true) {
+            say(b"shown\n");
+        }
+        let paused = control.is_paused();
+        if paused != std::mem::replace(&mut self.paused, paused) {
+            say(if paused { b"pause\n" } else { b"resume\n" });
+        }
+        if control.is_cancelled() && !std::mem::replace(&mut self.cancelled, true) {
+            say(b"cancel\n");
+        }
+        self.cancelled
+    }
 }
 
 pub enum End {
@@ -234,21 +427,50 @@ fn same(into: &Path, files: &[PathBuf]) -> bool {
     there == wanted
 }
 
-/// Waits with Windows' own progress window, which still works during a drop.
-fn wait(job: &Job) -> crate::jobs::Outcome {
+/// Waits with a window that still works during a drop: a second Shoko's, or else Windows' own.
+fn wait(job: &Job) -> Outcome {
+    let archive = if let Task::Take { archive, .. } = &job.task { archive.as_path() } else { Path::new("") };
+    // On a busy PC the tests take that long too, and nobody asked them for a window.
+    let soon = if cfg!(test) { Duration::MAX } else { SOON };
     let mut window = None;
+    watch(
+        job,
+        soon,
+        || Card::open(archive, &job.control),
+        |done, total| {
+            let window = window.get_or_insert_with(|| shoko_shell::Progress::new(&job.title()));
+            window.as_ref().is_none_or(|w| w.update(done, total))
+        },
+    )
+}
+
+/// `instead` is there when the card isn't, and gets how far it is. It says no if that window was cancelled.
+fn watch(
+    job: &Job,
+    soon: Duration,
+    open: impl FnOnce() -> io::Result<Card>,
+    mut instead: impl FnMut(u64, u64) -> bool,
+) -> Outcome {
+    let (mut open, mut card) = (Some(open), None);
     loop {
         if let Some(outcome) = job.outcome() {
             return outcome;
         }
         std::thread::sleep(Duration::from_millis(5));
-        // On a busy PC the tests take that long too, and nobody asked them for a window.
-        if !cfg!(test) && window.is_none() && job.started.elapsed() > Duration::from_millis(600) {
-            window = shoko_shell::Progress::new(&job.title());
+        if job.started.elapsed() > soon
+            && let Some(open) = open.take()
+        {
+            card = open().ok();
         }
-        let (done, total) = (job.control.bytes_done.load(Relaxed), job.control.bytes_total.load(Relaxed));
-        if window.as_ref().is_some_and(|w| !w.update(done, total)) {
-            job.control.cancel();
+        if card.as_mut().is_some_and(|c| !c.update(&job.control)) {
+            card = None;
+        }
+        // After Cancel the work only cleans up, and that needs no other window.
+        if open.is_none() && card.is_none() && !job.control.is_cancelled() {
+            let (done, total) = (job.control.bytes_done.load(Relaxed), job.control.bytes_total.load(Relaxed));
+            if !instead(done, total) {
+                job.control.cancel();
+            }
         }
     }
 }
@@ -451,6 +673,163 @@ mod tests {
             assert_eq!((question.verb(), Question::from_verb(verb)), (verb, Some(question)));
         }
         assert_eq!(Question::from_verb("settings"), None);
+    }
+
+    #[test]
+    fn how_far_it_is_comes_through_the_pipe() {
+        let (here, there) = (Control::default(), Control::default());
+        here.bytes_done.store(1_234, Relaxed);
+        here.bytes_total.store(u64::MAX, Relaxed);
+        for (name, shown) in
+            [("a/b c.txt", "a/b c.txt"), ("", ""), ("5 6 x\n7 8 y\r\t", "5 6 x 7 8 y  "), ("写真 é", "写真 é")]
+        {
+            here.set_current(name);
+            let mut n = 0;
+            lines(state(&here).as_bytes(), |line| n += usize::from(heard(line, &there)));
+            assert_eq!((n, there.current().as_str()), (1, shown));
+            assert_eq!((there.bytes_done.load(Relaxed), there.bytes_total.load(Relaxed)), (1_234, u64::MAX));
+        }
+        here.set_current(&"\u{10FFFF}".repeat(5000));
+        assert!(state(&here).len() < LINE);
+        let mut n = 0;
+        lines(state(&here).as_bytes(), |line| n += usize::from(heard(line, &there)));
+        assert_eq!((n, there.current().chars().count()), (1, 300));
+    }
+
+    #[test]
+    fn rubbish_in_the_pipe_is_ignored() {
+        let control = Control::default();
+        let long = format!("7 7 {}\n", "x".repeat(LINE));
+        let bad = ["\n", "7\n", "7 7\n", "-7 7 x\n", "7 seven x\n", "99999999999999999999 7 x\n", &long, "7 7 no end"];
+        let mut all = b"7 7 \xff\xfe\n".to_vec();
+        bad.iter().for_each(|b| all.extend(b.as_bytes()));
+        lines(&all[..], |line| assert!(!heard(line, &control), "{line}"));
+        assert_eq!((control.bytes_done.load(Relaxed), control.current().as_str()), (0, ""));
+        // And what comes after it still counts.
+        let mut n = 0;
+        lines(format!("{long}1 2 a\n").as_bytes(), |line| n += usize::from(heard(line, &control)));
+        assert_eq!((n, control.bytes_done.load(Relaxed)), (1, 1));
+    }
+
+    #[test]
+    fn every_button_is_told_once() {
+        let (control, mut link, mut out) = (Control::default(), Link::default(), Vec::new());
+        assert!(!link.tell(&control, false, &mut out) && out.is_empty(), "nothing is on screen yet");
+        for paused in [false, false, true, true, false] {
+            control.set_paused(paused);
+            assert!(!link.tell(&control, true, &mut out));
+        }
+        control.cancel();
+        assert!(link.tell(&control, true, &mut out) && link.tell(&control, true, &mut out));
+        assert_eq!(out, b"shown\npause\nresume\ncancel\n");
+    }
+
+    /// Not a test of its own: the second Shoko of those below. Ends by itself, whatever happens.
+    #[test]
+    #[ignore = "started by the tests below"]
+    fn a_second_shoko() {
+        let Ok(does) = std::env::var("SHOKO_TEST_CARD") else { return };
+        let say = |text: &str| io::stdout().lock().write_all(format!("\n{text}\n").as_bytes()).unwrap();
+        match does.as_str() {
+            "follows" => {
+                let control = Arc::default();
+                assert!(follow_work(&control));
+                say(&format!("shown\n{}", control.current()));
+            }
+            "cancels" => return say("shown\ncancel"),
+            "dies" => return say("shown\npause"),
+            "hangs" => say("shown"),
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_secs(20));
+    }
+
+    fn second(does: &str) -> Command {
+        let mut run = Command::new(std::env::current_exe().unwrap());
+        run.args(["--ignored", "--exact", "late::tests::a_second_shoko"]).env("SHOKO_TEST_CARD", does);
+        run
+    }
+
+    fn until(what: &str, mut ready: impl FnMut() -> bool) {
+        let since = Instant::now();
+        while !ready() {
+            assert!(since.elapsed() < Duration::from_secs(15), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_second_one_ends_with_the_first() {
+        let mut other = second("follows").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut to = other.stdin.take().unwrap();
+        to.write_all(b"nonsense\n1 2 made up.txt\n").unwrap();
+        let (tell, told) = mpsc::channel();
+        let from = other.stdout.take().unwrap();
+        std::thread::spawn(move || lines(from, |line| drop(tell.send(line.to_owned()))));
+        until("it says what it heard", || told.try_recv().is_ok_and(|line| line == "made up.txt"));
+        assert!(other.try_wait().unwrap().is_none());
+        drop(to);
+        let since = Instant::now();
+        assert!(other.wait().unwrap().success() && since.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cancel_arrives_and_needs_no_other_window() {
+        let job = Job::made_up(Task::Bin { files: vec![], open: false });
+        job.ends_in(Duration::from_secs(4));
+        watch(&job, Duration::ZERO, || Card::start(&mut second("cancels"), &job.control), |_, _| panic!("no window"));
+        assert!(job.control.is_cancelled());
+    }
+
+    #[test]
+    fn windows_own_window_takes_over() {
+        // The second Shoko is gone, and once it couldn't even start.
+        for starts in [true, false] {
+            let job = Job::made_up(Task::Bin { files: vec![], open: false });
+            job.ends_in(Duration::from_secs(4));
+            job.control.bytes_total.store(9, Relaxed);
+            let open = || match starts {
+                true => Card::start(&mut second("dies"), &job.control),
+                false => Err(io::ErrorKind::NotFound.into()),
+            };
+            let mut seen = 0;
+            watch(&job, Duration::ZERO, open, |_, total| {
+                assert_eq!((total, job.control.is_paused()), (9, false), "nobody could let it go on");
+                seen += 1;
+                true
+            });
+            assert!(seen > 0 && !job.control.is_cancelled());
+        }
+    }
+
+    #[test]
+    fn the_work_never_waits_for_a_stuck_one() {
+        let control = Arc::new(Control::default());
+        control.set_current(&"x".repeat(300));
+        let mut card = Card::start(&mut second("hangs"), &control).unwrap();
+        until("it says it is there", || card.said.shown.load(Relaxed));
+        let since = Instant::now();
+        // Far more than fits in a pipe.
+        for _ in 0..2000 {
+            card.sent = None;
+            assert!(card.update(&control));
+            std::thread::yield_now();
+        }
+        assert!(since.elapsed() < Duration::from_secs(2), "{:?}", since.elapsed());
+        let since = Instant::now();
+        let said = card.said.clone();
+        drop(card);
+        assert!(since.elapsed() < Duration::from_millis(900), "it is gone at once");
+        until("its pipe closes", || said.ended.load(Relaxed));
+    }
+
+    #[test]
+    fn one_that_shows_nothing_is_given_up() {
+        let control = Arc::new(Control::default());
+        let mut card = Card::start(&mut second("shows nothing"), &control).unwrap();
+        assert!(card.update(&control));
+        card.since = Instant::now().checked_sub(STUCK).unwrap();
+        assert!(!card.update(&control));
     }
 
     #[test]

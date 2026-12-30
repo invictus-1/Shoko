@@ -376,3 +376,30 @@ fn a_file_that_is_there_twice_is_not_guessed() {
     out.textures_delta.clear();
     assert!(app.job.is_none() && app.message.as_ref().is_some_and(|m| m.0 == TWICE));
 }
+
+/// The window for the work of a Shoko that is in the middle of a drop.
+#[test]
+fn work_elsewhere_can_be_cancelled_and_needs_no_waiting() {
+    for close in [false, true] {
+        let mut d = Desk::new(true);
+        let job = Job::elsewhere("C:\\made up\\big.zip".into(), Duration::from_secs(1));
+        let control = job.control.clone();
+        (d.app.job, d.app.link) = (Some(job), Some(Default::default()));
+        d.draw(vec![]);
+        assert!(!control.is_cancelled() && d.unseen().is_empty());
+        if close {
+            let mut input = d.input(true);
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.events.push(egui::ViewportEvent::Close);
+            let _ = d.ctx.run_logic(&input, |ctx| d.app.logic(ctx, &mut d.frame));
+        } else {
+            d.key(Key::Escape);
+        }
+        assert!(control.is_cancelled());
+        assert!(d.unseen().contains(&ViewportCommand::Close));
+        // The job here never ends, so waiting for it would take three seconds.
+        let since = Instant::now();
+        d.app.on_exit(None);
+        assert!(since.elapsed() < Duration::from_secs(1));
+    }
+}

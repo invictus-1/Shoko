@@ -404,6 +404,16 @@ impl Job {
         Job { task, batch, control, started: now, done, speed: 0.0, sample: (now, 0) }
     }
 
+    /// Unpacking that another Shoko does, for a window that shows it. `running`: for how long already.
+    pub fn elsewhere(archive: PathBuf, running: Duration) -> Job {
+        let task = Task::Take { archive, into: PathBuf::new(), options: Default::default() };
+        let now = Instant::now();
+        // What is done by now took all that time, or the first speed on screen would be far too high.
+        let started = now.checked_sub(running).unwrap_or(now);
+        let (batch, control, done) = (Arc::new(Batch::new(&[])), Default::default(), Default::default());
+        Job { task, batch, control, started, done, speed: 0.0, sample: (started, 0) }
+    }
+
     /// Never does anything.
     #[cfg(test)]
     pub fn made_up(mut task: Task) -> Job {
@@ -411,6 +421,16 @@ impl Job {
         let now = Instant::now();
         let (control, done) = (Default::default(), Default::default());
         Job { task, batch, control, started: now, done, speed: 0.0, sample: (now, 0) }
+    }
+
+    /// For one that never does anything.
+    #[cfg(test)]
+    pub fn ends_in(&self, time: Duration) {
+        let done = self.done.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(time);
+            *done.outcome.lock().unwrap() = Some(Outcome::default());
+        });
     }
 
     pub fn outcome(&self) -> Option<Outcome> {

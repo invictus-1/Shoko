@@ -3,6 +3,9 @@
 
 //! Debug builds only: plays keys and clicks, then saves a picture of the window and quits.
 //!
+//! `late:A|D|NAME...` unpacks archive A into the empty folder D, as a drop of NAME... would, with this window stuck
+//! meanwhile. What SHOKO_CARD_SHOT, SHOKO_CARD_DO, SHOKO_ASK_SHOT and SHOKO_ASK_DO say is for the second Shoko then.
+//!
 //!     SHOKO_SHOT=out.bmp  SHOKO_DO="down,shift+down,ctrl+E,click:300:200,rclick:300:200,press:9:9,move:9:90,release,hold:ctrl,drop:file|file,scroll:-300,text:abc,wait"
 
 use egui::{Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2};
@@ -21,6 +24,35 @@ impl Default for Robot {
         let steps = steps.split(',').filter(|s| !s.is_empty()).rev().map(str::to_owned).collect();
         Robot { shot: std::env::var_os("SHOKO_SHOT").map(Into::into), steps, next: 1.0, held: Modifiers::NONE }
     }
+}
+
+/// The second Shoko gets a robot of its own, or none.
+pub fn pass_on(run: &mut std::process::Command, who: &str) {
+    for what in ["SHOT", "DO"] {
+        match std::env::var_os(format!("SHOKO_{who}_{what}")) {
+            Some(value) => run.env(format!("SHOKO_{what}"), value),
+            None => run.env_remove(format!("SHOKO_{what}")),
+        };
+    }
+}
+
+fn late(what: &str) {
+    use crate::late::{End, ask, fill};
+    let mut parts = what.split('|').map(std::path::PathBuf::from);
+    let (archive, into) = (parts.next().expect("an archive"), parts.next().expect("a folder"));
+    let files: Vec<_> = parts.map(|name| into.join(name)).collect();
+    let destination = shoko_core::Destination::Direct;
+    let options = shoko_core::ExtractOptions { destination, ..Default::default() };
+    let task = crate::jobs::Task::Take { archive, into: into.clone(), options };
+    let start = std::time::Instant::now();
+    let end = match fill(task, &into, &files, &[], ask) {
+        End::Ready(_) => "ready",
+        End::Unmarked(_) => "unmarked",
+        End::Cancelled => "cancelled",
+        End::Failed(_) => "failed",
+        End::Refused(why) => why,
+    };
+    println!("late: {end} after {:.1} s", start.elapsed().as_secs_f32());
 }
 
 impl Robot {
@@ -46,6 +78,8 @@ impl Robot {
         };
         if step == "wait" {
             self.next = time + 1.0;
+        } else if let Some(what) = step.strip_prefix("late:") {
+            late(what);
         } else if let Some(text) = step.strip_prefix("text:") {
             input.events.push(Event::Text(text.into()));
         } else if let Some(by) = step.strip_prefix("scroll:") {

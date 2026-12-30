@@ -47,6 +47,8 @@ pub enum Start {
     /// For the Shoko in the middle of a drop.
     Question(Question, PathBuf),
     Job(Box<Job>),
+    /// Also for that one, which does the work.
+    Elsewhere(Box<Job>),
 }
 
 struct ExtractDialog {
@@ -350,6 +352,8 @@ pub struct App {
     /// What a small window was last told to be.
     size: Cell<egui::Vec2>,
     job: Option<Job>,
+    /// The job is another Shoko's, and this one only shows it.
+    link: Option<late::Link>,
     /// Files that are already there, while the job waits for what to do with them.
     asked: Option<Asked>,
     /// The finished job's outcome and when it arrived.
@@ -402,6 +406,7 @@ impl App {
             Start::AskCreate(files) => app.dialog = Some(Dialog::create(&app.settings, files)),
             Start::Question(question, archive) => app.dialog = Some(Dialog::question(question, &archive)),
             Start::Job(job) => app.job = Some(*job),
+            Start::Elsewhere(job) => (app.job, app.link) = (Some(*job), Some(Default::default())),
         }
         if crashed && !small {
             app.say(tr("Shoko didn't close properly last time. Settings, Problems says more."));
@@ -420,6 +425,10 @@ impl App {
                     shoko_shell::restore(window.hwnd.get(), place);
                 }
             }
+        }
+        // The other Shoko ends that one at any moment.
+        if app.link.is_some() {
+            return app;
         }
         let ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -452,6 +461,7 @@ impl App {
             preview: None,
             size: Cell::default(),
             job: None,
+            link: None,
             asked: None,
             outcome: None,
             called: false,
@@ -1307,6 +1317,17 @@ impl App {
         }
     }
 
+    /// Tells the Shoko whose job this is what was pressed.
+    fn report(&mut self, ctx: &egui::Context) {
+        let (Some(link), Some(job)) = (&mut self.link, &self.job) else { return };
+        if ctx.input(|i| i.viewport().close_requested()) {
+            job.control.cancel();
+        }
+        if link.tell(&job.control, !self.fresh, std::io::stdout().lock()) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
     fn close_job(&mut self, ctx: &egui::Context) {
         self.job = None;
         self.outcome = None;
@@ -1401,6 +1422,7 @@ impl eframe::App for App {
     /// Before each `ui`, and alone while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.job_over(ctx);
+        self.report(ctx);
         // Another window may have changed something meanwhile, like what happens to an archive after unpacking.
         let focused = ctx.input(|i| i.raw.focused);
         if focused && !std::mem::replace(&mut self.focused, focused) {
@@ -1429,6 +1451,9 @@ impl eframe::App for App {
                 _ => {}
             }
             letters(ui.ctx(), text.iter().map(String::as_str));
+        }
+        if let (Some(_), Some(job)) = (&self.link, &self.job) {
+            letters(ui.ctx(), std::iter::once(job.control.current().as_str()));
         }
         if let Some((loading, _)) = &mut self.loading
             && let Ok(result) = loading.result.try_recv()
@@ -1503,6 +1528,7 @@ impl eframe::App for App {
         self.preview_ui(ui, frame);
         self.dialog_ui(ui, frame);
         self.job_ui(ui);
+        self.report(ui.ctx());
         self.message_ui(ui);
     }
 
@@ -1521,7 +1547,8 @@ impl eframe::App for App {
         if let Some(place) = self.main_window.and_then(shoko_shell::placement) {
             Settings::remember_window(place);
         }
-        if let Some(job) = &self.job {
+        // Nothing to wait for if it is another Shoko's.
+        if let (Some(job), None) = (&self.job, &self.link) {
             job.stop();
         }
     }
