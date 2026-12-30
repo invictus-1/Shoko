@@ -85,3 +85,7 @@ test = false
 doc = false
 
 [workspace]
+
+# The same changed copy as in the workspace: without it the core has no search on all cores.
+[patch.crates-io]
+lzma-rust2 = { path = "../vendor/lzma-rust2" }
