@@ -57,11 +57,11 @@ Seconds to pack / unpack, lower is better. NanaZip 7.0 at its default settings, 
 | **Shoko Fast** | 1.1 / 1.2 (71%) | 1.3 / 0.8 | 1.2 / 4.5 (29%) |
 | **Shoko zip** | 2.2 / 4.0 (78%) | 1.5 / 1.3 | 1.2 / 5.4 (59%) |
 | NanaZip zip | 109 / 8.0 (77%) | 4.1 / 2.3 | 5.1 / 72 (63%) |
-| **Shoko 7z** | 78 / 2.2 (68%) | 4.4 / 0.6 | 34 / 5.1 (1%) |
+| **Shoko 7z** | 78 / 2.2 (68%) | 4.4 / 0.6 | 10 / 5.1 (1%) |
 | NanaZip 7z | 97 / 2.5 (68%) | 40 / 3.3 | 23 / 63 (1%) |
 
-One run on a Ryzen 9 9950X3D (16 cores, 94 GB) with Bitdefender on, using made-up test files. Packing many small files
-as 7z is the one place NanaZip is quicker. Try it yourself: `bench/run.ps1 -Scale 0.3`.
+One run on a Ryzen 9 9950X3D (16 cores, 94 GB) with Bitdefender on, using made-up test files. Shoko 7z on
+small files is from 0.15.0, the rest from earlier. Try it yourself: `bench/run.ps1 -Scale 0.3`.
 
 ## More
 
